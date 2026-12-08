@@ -44,6 +44,31 @@
     <string name="device_spoofing_samsung_loaded">Samsung Galaxy S26+ values loaded. Tap Accept Change to save them.</string>
     <string name="device_spoofing_invalid_android_id">Android ID must be 16 hexadecimal characters</string>
     <string name="device_spoofing_fill_required">Device Manufacturer and Device Model are required</string>
+    <string name="device_spoofing_sim_section">SIM Card Spoofing</string>
+    <string name="device_spoofing_sim_enabled">Enable SIM spoofing</string>
+    <string name="device_spoofing_country_preset">Country preset</string>
+    <string name="device_spoofing_sim_country_iso">SIM Country ISO</string>
+    <string name="device_spoofing_network_country_iso">Network Country ISO</string>
+    <string name="device_spoofing_operator_code">MCC + MNC Operator Code</string>
+    <string name="device_spoofing_carrier_name">Carrier / Operator Name</string>
+    <string name="device_spoofing_imsi">IMSI</string>
+    <string name="device_spoofing_iccid">ICCID (SIM Serial Number)</string>
+    <string name="device_spoofing_phone_number">Phone Number</string>
+    <string name="device_spoofing_randomize_imsi">Randomize IMSI</string>
+    <string name="device_spoofing_randomize_iccid">Randomize ICCID</string>
+    <string name="device_spoofing_invalid_sim_config">Enter two-letter country codes, a 5-6 digit operator code, a 15-digit IMSI starting with that code, an 18-22 digit ICCID, and a valid phone number.</string>
+    <string name="device_spoofing_save_failed">Could not save device spoofing settings</string>
+    <string-array name="device_spoofing_country_presets">
+        <item>United States</item>
+        <item>United Kingdom</item>
+        <item>Germany</item>
+        <item>France</item>
+        <item>Canada</item>
+        <item>Australia</item>
+        <item>Japan</item>
+        <item>United Arab Emirates</item>
+        <item>Custom</item>
+    </string-array>
     <string name="real_location">Real Location</string>
     <string name="set_location">Set Fake Location Successfully:%1$s-%2$s</string>
     <string name="close_fake_location">Disable FakeLocation</string>

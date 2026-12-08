@@ -19,6 +19,8 @@ import top.niunaijun.blackbox.BlackBoxCore;
 import top.niunaijun.blackbox.app.BActivityThread;
 import top.niunaijun.blackbox.entity.location.BCell;
 import top.niunaijun.blackbox.fake.frameworks.BLocationManager;
+import top.niunaijun.blackbox.fake.device.DeviceSpoofManager;
+import top.niunaijun.blackbox.fake.device.DeviceSpoofProfile;
 import top.niunaijun.blackbox.fake.hook.BinderInvocationStub;
 import top.niunaijun.blackbox.fake.hook.MethodHook;
 import top.niunaijun.blackbox.fake.hook.ProxyMethod;
@@ -169,7 +171,17 @@ public class ITelephonyManagerProxy extends BinderInvocationStub {
     public static class getLine1NumberForDisplay extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            return "";
+            DeviceSpoofProfile profile = enabledSimProfile();
+            return profile != null ? profile.phoneNumber : "";
+        }
+    }
+
+    @ProxyMethod("getLine1Number")
+    public static class GetLine1Number extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            DeviceSpoofProfile profile = enabledSimProfile();
+            return profile != null ? profile.phoneNumber : method.invoke(who, args);
         }
     }
 
@@ -177,7 +189,110 @@ public class ITelephonyManagerProxy extends BinderInvocationStub {
     public static class GetSubscriberId extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            DeviceSpoofProfile profile = enabledSimProfile();
+            if (profile != null) {
+                return profile.imsi;
+            }
             return Md5Utils.md5(BlackBoxCore.getHostPkg());
+        }
+    }
+
+    @ProxyMethod("getSubscriberIdForSubscriber")
+    public static class GetSubscriberIdForSubscriber extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            DeviceSpoofProfile profile = enabledSimProfile();
+            return profile != null ? profile.imsi : method.invoke(who, args);
+        }
+    }
+
+    @ProxyMethod("getIccSerialNumber")
+    public static class GetIccSerialNumber extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            DeviceSpoofProfile profile = enabledSimProfile();
+            return profile != null ? profile.iccid : method.invoke(who, args);
+        }
+    }
+
+    @ProxyMethod("getIccSerialNumberForSubscriber")
+    public static class GetIccSerialNumberForSubscriber extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            DeviceSpoofProfile profile = enabledSimProfile();
+            return profile != null ? profile.iccid : method.invoke(who, args);
+        }
+    }
+
+    @ProxyMethod("getLine1NumberForSubscriber")
+    public static class GetLine1NumberForSubscriber extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            DeviceSpoofProfile profile = enabledSimProfile();
+            return profile != null ? profile.phoneNumber : method.invoke(who, args);
+        }
+    }
+
+    @ProxyMethod("getSimCountryIsoForPhone")
+    public static class GetSimCountryIsoForPhone extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            DeviceSpoofProfile profile = enabledSimProfile();
+            return profile != null ? profile.simCountryIso : method.invoke(who, args);
+        }
+    }
+
+    @ProxyMethod("getNetworkCountryIsoForPhone")
+    public static class GetNetworkCountryIsoForPhone extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            DeviceSpoofProfile profile = enabledSimProfile();
+            return profile != null ? profile.networkCountryIso : method.invoke(who, args);
+        }
+    }
+
+    @ProxyMethod("getSimOperatorNumericForPhone")
+    public static class GetSimOperatorNumericForPhone extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            DeviceSpoofProfile profile = enabledSimProfile();
+            return profile != null ? profile.operatorCode : method.invoke(who, args);
+        }
+    }
+
+    @ProxyMethod("getNetworkOperatorForPhone")
+    public static class GetNetworkOperatorForPhone extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            DeviceSpoofProfile profile = enabledSimProfile();
+            return profile != null ? profile.operatorCode : method.invoke(who, args);
+        }
+    }
+
+    @ProxyMethod("getSimOperatorNameForPhone")
+    public static class GetSimOperatorNameForPhone extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            DeviceSpoofProfile profile = enabledSimProfile();
+            return profile != null ? profile.carrierName : method.invoke(who, args);
+        }
+    }
+
+    @ProxyMethod("getNetworkOperatorNameForPhone")
+    public static class GetNetworkOperatorNameForPhone extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            DeviceSpoofProfile profile = enabledSimProfile();
+            return profile != null ? profile.carrierName : method.invoke(who, args);
+        }
+    }
+
+    @ProxyMethod("getSimStateForSlotIndex")
+    public static class GetSimStateForSlotIndex extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            DeviceSpoofProfile profile = enabledSimProfile();
+            return profile != null ? profile.simState : method.invoke(who, args);
         }
     }
 
@@ -226,9 +341,68 @@ public class ITelephonyManagerProxy extends BinderInvocationStub {
     public static class GetNetworkOperator extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            Log.d(TAG, "getNetworkOperator");
-            return method.invoke(who, args);
+            DeviceSpoofProfile profile = enabledSimProfile();
+            return profile != null ? profile.operatorCode : method.invoke(who, args);
         }
+    }
+
+    @ProxyMethod("getSimOperator")
+    public static class GetSimOperator extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            DeviceSpoofProfile profile = enabledSimProfile();
+            return profile != null ? profile.operatorCode : method.invoke(who, args);
+        }
+    }
+
+    @ProxyMethod("getSimOperatorName")
+    public static class GetSimOperatorName extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            DeviceSpoofProfile profile = enabledSimProfile();
+            return profile != null ? profile.carrierName : method.invoke(who, args);
+        }
+    }
+
+    @ProxyMethod("getNetworkOperatorName")
+    public static class GetNetworkOperatorName extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            DeviceSpoofProfile profile = enabledSimProfile();
+            return profile != null ? profile.carrierName : method.invoke(who, args);
+        }
+    }
+
+    @ProxyMethod("getSimCountryIso")
+    public static class GetSimCountryIso extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            DeviceSpoofProfile profile = enabledSimProfile();
+            return profile != null ? profile.simCountryIso : method.invoke(who, args);
+        }
+    }
+
+    @ProxyMethod("getNetworkCountryIso")
+    public static class GetNetworkCountryIso extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            DeviceSpoofProfile profile = enabledSimProfile();
+            return profile != null ? profile.networkCountryIso : method.invoke(who, args);
+        }
+    }
+
+    @ProxyMethod("getSimState")
+    public static class GetSimState extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            DeviceSpoofProfile profile = enabledSimProfile();
+            return profile != null ? profile.simState : method.invoke(who, args);
+        }
+    }
+
+    private static DeviceSpoofProfile enabledSimProfile() {
+        DeviceSpoofProfile profile = DeviceSpoofManager.getProfileForCurrentUser();
+        return profile.simSpoofingEnabled ? profile : null;
     }
 
     @ProxyMethod("getNetworkTypeForSubscriber")

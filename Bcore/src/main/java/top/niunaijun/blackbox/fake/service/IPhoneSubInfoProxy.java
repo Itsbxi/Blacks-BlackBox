@@ -14,6 +14,8 @@ import top.niunaijun.blackbox.app.BActivityThread;
 import top.niunaijun.blackbox.fake.hook.ClassInvocationStub;
 import top.niunaijun.blackbox.fake.hook.MethodHook;
 import top.niunaijun.blackbox.fake.hook.ProxyMethod;
+import top.niunaijun.blackbox.fake.device.DeviceSpoofManager;
+import top.niunaijun.blackbox.fake.device.DeviceSpoofProfile;
 import top.niunaijun.blackbox.utils.MethodParameterUtils;
 import top.niunaijun.blackbox.utils.Slog;
 
@@ -131,7 +133,58 @@ public class IPhoneSubInfoProxy extends ClassInvocationStub {
     public static class getLine1NumberForSubscriber extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            return null;
+            DeviceSpoofProfile profile = enabledSimProfile();
+            return profile != null ? profile.phoneNumber : null;
         }
+    }
+
+    @ProxyMethod("getLine1Number")
+    public static class GetLine1Number extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            DeviceSpoofProfile profile = enabledSimProfile();
+            return profile != null ? profile.phoneNumber : method.invoke(who, args);
+        }
+    }
+
+    @ProxyMethod("getSubscriberIdForSubscriber")
+    public static class GetSubscriberIdForSubscriber extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            DeviceSpoofProfile profile = enabledSimProfile();
+            return profile != null ? profile.imsi : method.invoke(who, args);
+        }
+    }
+
+    @ProxyMethod("getSubscriberId")
+    public static class GetSubscriberId extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            DeviceSpoofProfile profile = enabledSimProfile();
+            return profile != null ? profile.imsi : method.invoke(who, args);
+        }
+    }
+
+    @ProxyMethod("getIccSerialNumberForSubscriber")
+    public static class GetIccSerialNumberForSubscriber extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            DeviceSpoofProfile profile = enabledSimProfile();
+            return profile != null ? profile.iccid : method.invoke(who, args);
+        }
+    }
+
+    @ProxyMethod("getIccSerialNumber")
+    public static class GetIccSerialNumber extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            DeviceSpoofProfile profile = enabledSimProfile();
+            return profile != null ? profile.iccid : method.invoke(who, args);
+        }
+    }
+
+    private static DeviceSpoofProfile enabledSimProfile() {
+        DeviceSpoofProfile profile = DeviceSpoofManager.getProfileForCurrentUser();
+        return profile.simSpoofingEnabled ? profile : null;
     }
 }
