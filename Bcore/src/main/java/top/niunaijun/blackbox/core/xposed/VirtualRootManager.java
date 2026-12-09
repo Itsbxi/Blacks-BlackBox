@@ -1,12 +1,19 @@
 package top.niunaijun.blackbox.core.xposed;
 
 import android.content.Context;
+import android.content.BroadcastReceiver;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.os.Build;
 
 import top.niunaijun.blackbox.BlackBoxCore;
 import top.niunaijun.blackbox.app.BActivityThread;
+import top.niunaijun.blackbox.core.NativeCore;
 
 public final class VirtualRootManager {
     private static final String PREF_NAME = "virtual_root_manager";
+    private static final String ACTION_ROOT_SETTING_CHANGED =
+            "top.niunaijun.blackbox.action.VIRTUAL_ROOT_SETTING_CHANGED";
     private VirtualRootManager() {}
 
     private static String key(int userId, String packageName) {
@@ -35,6 +42,33 @@ public final class VirtualRootManager {
                 .putBoolean(key(userId, packageName), enabled)
                 .commit();
         if (!saved) throw new IllegalStateException("Unable to persist virtual root setting");
+        Intent intent = new Intent(ACTION_ROOT_SETTING_CHANGED)
+                .setPackage(context.getPackageName());
+        context.sendBroadcast(intent);
+        if (BActivityThread.isThreadInit()
+                && BActivityThread.getUserId() == userId
+                && packageName.equals(BActivityThread.getAppPackageName())) {
+            NativeCore.updateVirtualRootState(enabled);
+        }
+    }
+
+    public static void registerCurrentProcess(Context processContext) {
+        if (processContext == null) return;
+        Context context = processContext.getApplicationContext();
+        if (context == null) context = processContext;
+        IntentFilter filter = new IntentFilter(ACTION_ROOT_SETTING_CHANGED);
+        BroadcastReceiver receiver = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context ignored, Intent intent) {
+                NativeCore.updateVirtualRootState(isCurrentProcessEnabled());
+            }
+        };
+        if (Build.VERSION.SDK_INT >= 33) {
+            context.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED);
+        } else {
+            context.registerReceiver(receiver, filter);
+        }
+        NativeCore.updateVirtualRootState(isCurrentProcessEnabled());
     }
 
     public static boolean isSuCommand(String command) {

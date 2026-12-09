@@ -22,36 +22,51 @@ static bool isSuPath(const char *path) {
 }
 
 static int new_execve(const char *filename, char *const argv[], char *const envp[]) {
-    JNIEnv *env = nullptr;
-    JavaVM *vm = BoxCore::getJavaVM();
-    bool attached = false;
-    if (vm != nullptr) {
-        if (vm->GetEnv(reinterpret_cast<void **>(&env), JNI_VERSION_1_6) != JNI_OK) {
-            if (vm->AttachCurrentThread(&env, nullptr) == JNI_OK) attached = true;
-        }
-    }
-    bool virtualRootEnabled = false;
-    if (env != nullptr) {
-        virtualRootEnabled = BoxCore::isVirtualRootEnabled(env);
-        if (env->ExceptionCheck()) {
-            env->ExceptionClear();
-            virtualRootEnabled = false;
-        }
-    }
-    if (attached && vm != nullptr) vm->DetachCurrentThread();
-
-    if (virtualRootEnabled && (isSuPath(filename) || (argv != nullptr && isSuPath(argv[0])))) {
+    const bool suPath = isSuPath(filename) || (argv != nullptr && isSuPath(argv[0]));
+    if (suPath && BoxCore::isVirtualRootEnabled()) {
         std::vector<char *> shellArgs;
         shellArgs.push_back(const_cast<char *>("sh"));
-        if (argv != nullptr && argv[1] != nullptr) {
-            if (strcmp(argv[1], "-c") == 0) {
-                shellArgs.push_back(const_cast<char *>("-c"));
-                shellArgs.push_back(const_cast<char *>(argv[2] == nullptr ? "" : argv[2]));
-                for (int i = 3; argv[i] != nullptr; ++i) shellArgs.push_back(argv[i]);
-            } else {
-                errno = EACCES;
-                return -1;
+        bool userConsumed = false;
+        bool invalid = false;
+        for (int i = 1; argv != nullptr && argv[i] != nullptr; ++i) {
+            const char *argument = argv[i];
+            if (strcmp(argument, "--mount-master") == 0 || strcmp(argument, "-") == 0
+                    || strcmp(argument, "--") == 0) {
+                continue;
             }
+            if (strcmp(argument, "-v") == 0 || strcmp(argument, "-V") == 0) {
+                shellArgs.push_back(const_cast<char *>("-c"));
+                shellArgs.push_back(const_cast<char *>(
+                        "echo 'VirtualRoot su compatibility shim'"));
+                break;
+            }
+            if (strcmp(argument, "-c") == 0) {
+                if (argv[i + 1] == nullptr) {
+                    invalid = true;
+                    break;
+                }
+                shellArgs.push_back(const_cast<char *>("-c"));
+                shellArgs.push_back(argv[++i]);
+                while (argv[++i] != nullptr) shellArgs.push_back(argv[i]);
+                break;
+            }
+            if (argument[0] == '-') {
+                invalid = true;
+                break;
+            }
+            if (!userConsumed) {
+                userConsumed = true;
+                continue;
+            }
+            invalid = true;
+            break;
+        }
+        if (invalid) {
+            shellArgs.clear();
+            shellArgs.push_back(const_cast<char *>("sh"));
+            shellArgs.push_back(const_cast<char *>("-c"));
+            shellArgs.push_back(const_cast<char *>(
+                    "echo 'su: invalid or unsupported arguments' >&2; exit 2"));
         }
         shellArgs.push_back(nullptr);
         return orig_execve == nullptr

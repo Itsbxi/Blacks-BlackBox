@@ -17,7 +17,7 @@ public:
     static jstring redirectPathString(JNIEnv *env, jstring path);
     static jobject redirectPathFile(JNIEnv *env, jobject path);
     static jlongArray loadEmptyDex(JNIEnv *env);
-    static bool isVirtualRootEnabled(JNIEnv *env);
+    static bool isVirtualRootEnabled();
 };
 
 

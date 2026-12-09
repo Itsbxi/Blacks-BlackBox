@@ -16,6 +16,7 @@
 #include "Utils/HexDump.h"
 #include "Utils/VirtualSpoof.h"
 #include "hidden_api.h"
+#include <atomic>
 
 struct {
     JavaVM *vm;
@@ -24,11 +25,11 @@ struct {
     jmethodID redirectPathString;
     jmethodID redirectPathFile;
     jmethodID loadEmptyDex;
-    jmethodID isVirtualRootEnabledId;
     jmethodID loadEmptyDexL;
     int api_level;
 } VMEnv;
 
+std::atomic<bool> virtualRootEnabled(false);
 
 JNIEnv *getEnv() {
     JNIEnv *env;
@@ -64,9 +65,8 @@ jlongArray BoxCore::loadEmptyDex(JNIEnv *env) {
     return (jlongArray) env->CallStaticObjectMethod(VMEnv.NativeCoreClass, VMEnv.loadEmptyDex);
 }
 
-bool BoxCore::isVirtualRootEnabled(JNIEnv *env) {
-    env = ensureEnvCreated();
-    return env->CallStaticBooleanMethod(VMEnv.NativeCoreClass, VMEnv.isVirtualRootEnabledId) == JNI_TRUE;
+bool BoxCore::isVirtualRootEnabled() {
+    return virtualRootEnabled.load(std::memory_order_acquire);
 }
 
 int BoxCore::getApiLevel() {
@@ -104,10 +104,11 @@ void init(JNIEnv *env, jobject clazz, jint api_level) {
                                                     "(Ljava/io/File;)Ljava/io/File;");
     VMEnv.loadEmptyDex = env->GetStaticMethodID(VMEnv.NativeCoreClass, "loadEmptyDex",
                                                 "()[J");
-    VMEnv.isVirtualRootEnabledId = env->GetStaticMethodID(VMEnv.NativeCoreClass,
-                                                          "isVirtualRootEnabled", "()Z");
-
     JniHook::InitJniHook(env, api_level);
+}
+
+void nativeSetVirtualRootEnabled(JNIEnv *env, jclass clazz, jboolean enabled) {
+    virtualRootEnabled.store(enabled == JNI_TRUE, std::memory_order_release);
 }
 
 void addIORule(JNIEnv *env, jclass clazz, jstring target_path,
@@ -174,7 +175,8 @@ static JNINativeMethod gMethods[] = {
         {"hideXposed", "()V",                                     (void *) hideXposed},
         {"addIORule",  "(Ljava/lang/String;Ljava/lang/String;)V", (void *) addIORule},
         {"enableIO",   "()V",                                     (void *) enableIO},
-        {"init",       "(I)V",                                    (void *) init},
+        {"nativeInit", "(I)V",                                    (void *) init},
+        {"nativeSetVirtualRootEnabled", "(Z)V",                   (void *) nativeSetVirtualRootEnabled},
         {"setDeviceSpoof", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V", (void *) setDeviceSpoof},
 };
 

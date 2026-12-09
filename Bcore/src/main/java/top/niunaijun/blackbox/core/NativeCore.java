@@ -21,6 +21,7 @@ import top.niunaijun.blackbox.utils.Slog;
 
 public class NativeCore {
     public static final String TAG = "NativeCore";
+    private static volatile boolean nativeInitialized;
 
     static {
 
@@ -31,7 +32,21 @@ public class NativeCore {
         return VirtualRootManager.isCurrentProcessEnabled();
     }
 
-    public static native void init(int apiLevel);
+    public static void init(int apiLevel) {
+        nativeInit(apiLevel);
+        nativeInitialized = true;
+        updateVirtualRootState(isVirtualRootEnabled());
+    }
+
+    @Keep
+    private static native void nativeInit(int apiLevel);
+
+    @Keep
+    private static native void nativeSetVirtualRootEnabled(boolean enabled);
+
+    public static void updateVirtualRootState(boolean enabled) {
+        if (nativeInitialized) nativeSetVirtualRootEnabled(enabled);
+    }
 
     public static native void enableIO();
 

@@ -14,6 +14,7 @@ import top.niunaijun.blackbox.fake.hook.MethodHook;
 import top.niunaijun.blackbox.fake.hook.ProxyMethod;
 import top.niunaijun.blackbox.utils.Reflector;
 import top.niunaijun.blackbox.core.xposed.VirtualRootManager;
+import top.niunaijun.blackbox.core.xposed.VirtualSuCommand;
 
 
 public class OsStub extends ClassInvocationStub {
@@ -78,23 +79,7 @@ public class OsStub extends ClassInvocationStub {
     }
 
     private static String[] makeVirtualShellArgs(String[] suArgs) {
-        if (suArgs == null || suArgs.length <= 1) return new String[]{"sh"};
-        if ("-c".equals(suArgs[1])) {
-            String[] shellArgs = new String[Math.max(3, suArgs.length)];
-            shellArgs[0] = "sh";
-            shellArgs[1] = "-c";
-            shellArgs[2] = suArgs.length > 2 ? suArgs[2] : "";
-            if (suArgs.length > 3) {
-                System.arraycopy(suArgs, 3, shellArgs, 3, suArgs.length - 3);
-            }
-            return shellArgs;
-        }
-        StringBuilder command = new StringBuilder();
-        for (int i = 1; i < suArgs.length; i++) {
-            if (i > 1) command.append(' ');
-            command.append(suArgs[i]);
-        }
-        return new String[]{"sh", "-c", command.toString()};
+        return VirtualSuCommand.toShellArguments(suArgs);
     }
 
     @ProxyMethod("getuid")
