@@ -19,6 +19,7 @@ import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Properties;
+import java.util.regex.Pattern;
 import java.util.Set;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
@@ -41,6 +42,9 @@ public final class ModuleManager {
     public static final String TAG = "ModernLSPosed";
     private static final String PREF_NAME = "modern_lsposed_modules";
     private static final String KEY_LOG = "activation_logs";
+    private static final int MAX_MODULE_FAILURES = 3;
+    private static final Pattern PACKAGE_NAME_PATTERN =
+            Pattern.compile("[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)+");
 
     private ModuleManager() {}
 
@@ -50,9 +54,12 @@ public final class ModuleManager {
         public String version;
         public String description;
         public String apkPath;
+        public int apiLevel = -1;
         public boolean enabled;
         public Set<String> scopes = new LinkedHashSet<>();
         public Set<String> defaultScopes = new LinkedHashSet<>();
+        public String lastLoadStatus = "";
+        public String failureReason = "";
     }
 
     public static File getModuleDirectory() {
@@ -79,6 +86,7 @@ public final class ModuleManager {
         Context context = BlackBoxCore.getContext();
         if (context == null) throw new IllegalStateException("BlackBoxCore context is not initialized");
         File temp = File.createTempFile("lsposed_import_", ".apk", getModuleDirectory());
+        try {
         try (FileOutputStream out = new FileOutputStream(temp)) {
             byte[] buffer = new byte[8192];
             int count;
@@ -88,7 +96,7 @@ public final class ModuleManager {
         android.content.pm.PackageInfo pi = pm.getPackageArchiveInfo(temp.getAbsolutePath(), 0);
         if (pi == null) throw new IllegalArgumentException("Invalid APK package");
         String packageName = pi.packageName;
-        if (TextUtils.isEmpty(packageName)) throw new IllegalArgumentException("APK has no package name");
+        if (!isValidPackageName(packageName)) throw new IllegalArgumentException("APK has no valid package name");
         if (pi.applicationInfo != null) {
             pi.applicationInfo.sourceDir = temp.getAbsolutePath();
             pi.applicationInfo.publicSourceDir = temp.getAbsolutePath();
@@ -96,9 +104,11 @@ public final class ModuleManager {
 
         Properties prop = new Properties();
         Set<String> scope = new LinkedHashSet<>();
+        boolean hasModuleProperties = false;
         try (ZipFile zip = new ZipFile(temp)) {
             ZipEntry propEntry = zip.getEntry("META-INF/xposed/module.prop");
             if (propEntry != null) {
+                hasModuleProperties = true;
                 try (InputStream in = zip.getInputStream(propEntry);
                      InputStreamReader reader = new InputStreamReader(in, StandardCharsets.UTF_8)) {
                     prop.load(reader);
@@ -112,15 +122,34 @@ public final class ModuleManager {
                     String line;
                     while ((line = reader.readLine()) != null) {
                         line = line.trim();
-                        if (!line.isEmpty()) scope.add(line);
+                        if (!line.isEmpty()) {
+                            if (!isValidPackageName(line)) {
+                                throw new IllegalArgumentException("Invalid package in scope.list: " + line);
+                            }
+                            scope.add(line);
+                        }
                     }
                 }
             }
         }
+        if (!hasModuleProperties || TextUtils.isEmpty(prop.getProperty("name"))) {
+            throw new IllegalArgumentException("APK is missing a valid META-INF/xposed/module.prop");
+        }
+        List<String> entries = readEntryList(temp);
+        if (entries.isEmpty()) entries = readLegacyEntries(temp);
+        if (entries.isEmpty()) {
+            throw new IllegalArgumentException(
+                    "APK has no META-INF/xposed/java_init.list or xposed_init entry");
+        }
+        for (String entry : entries) {
+            if (!isValidEntryClass(entry)) {
+                throw new IllegalArgumentException("Invalid module entry class: " + entry);
+            }
+        }
 
         File installed = new File(getModuleDirectory(), packageName + ".apk");
-        if (installed.exists()) installed.delete();
-        java.nio.file.Files.move(temp.toPath(), installed.toPath());
+        java.nio.file.Files.move(temp.toPath(), installed.toPath(),
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING);
 
         try {
             for (BUserInfo user : BlackBoxCore.get().getUsers()) {
@@ -140,12 +169,37 @@ public final class ModuleManager {
                 pi.applicationInfo != null ? pi.applicationInfo.loadLabel(pm).toString() : packageName));
         editor.putString(packageName + "|version", first(prop.getProperty("version"), pi.versionName));
         editor.putString(packageName + "|description", prop.getProperty("description", ""));
+        editor.putInt(packageName + "|apiLevel", parseApiLevel(prop));
         editor.putBoolean(packageName + "|enabled", true);
         editor.putStringSet(packageName + "|defaultScopes", scope);
         if (!prefs.contains(packageName + "|scopes")) editor.putStringSet(packageName + "|scopes", scope);
         if (!editor.commit()) throw new IllegalStateException("Unable to persist imported module");
         appendLog("Imported " + packageName);
         return readModule(prefs, packageName);
+        } finally {
+            if (temp.exists() && !temp.delete()) {
+                Log.w(TAG, "Unable to delete temporary module APK " + temp);
+            }
+        }
+    }
+
+    static boolean isValidPackageName(String packageName) {
+        return packageName != null && PACKAGE_NAME_PATTERN.matcher(packageName).matches();
+    }
+
+    static boolean isValidEntryClass(String entry) {
+        return entry != null
+                && entry.matches("[A-Za-z_$][A-Za-z0-9_$]*(\\.[A-Za-z_$][A-Za-z0-9_$]*)+");
+    }
+
+    private static int parseApiLevel(Properties properties) {
+        String targetApi = properties.getProperty("targetApiVersion",
+                properties.getProperty("minApiVersion", ""));
+        try {
+            return Integer.parseInt(targetApi);
+        } catch (NumberFormatException ignored) {
+            return -1;
+        }
     }
 
     private static String first(String a, String b) {
@@ -160,9 +214,12 @@ public final class ModuleManager {
         info.name = prefs.getString(packageName + "|name", packageName);
         info.version = prefs.getString(packageName + "|version", "");
         info.description = prefs.getString(packageName + "|description", "");
+        info.apiLevel = prefs.getInt(packageName + "|apiLevel", -1);
         info.enabled = prefs.getBoolean(packageName + "|enabled", true);
         info.defaultScopes = new LinkedHashSet<>(prefs.getStringSet(packageName + "|defaultScopes", Collections.emptySet()));
         info.scopes = new LinkedHashSet<>(prefs.getStringSet(packageName + "|scopes", info.defaultScopes));
+        info.lastLoadStatus = prefs.getString(packageName + "|lastStatus", "");
+        info.failureReason = prefs.getString(packageName + "|failureReason", "");
         return info;
     }
 
@@ -196,9 +253,17 @@ public final class ModuleManager {
         if (context == null || TextUtils.isEmpty(modulePackage) || TextUtils.isEmpty(targetPackage)) return false;
         SharedPreferences prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
         String overrideKey = scopeOverrideKey(modulePackage, targetPackage, userId);
-        if (prefs.contains(overrideKey)) return prefs.getBoolean(overrideKey, false);
         ModuleInfo module = readModule(prefs, modulePackage);
-        return module != null && module.scopes.contains(targetPackage);
+        Boolean override = prefs.contains(overrideKey)
+                ? prefs.getBoolean(overrideKey, false)
+                : null;
+        return module != null && resolveScope(module.scopes, override, targetPackage);
+    }
+
+    static boolean resolveScope(Set<String> scopes, Boolean userOverride, String targetPackage) {
+        if (targetPackage == null || targetPackage.isEmpty()) return false;
+        if (userOverride != null) return userOverride;
+        return scopes != null && scopes.contains(targetPackage);
     }
 
     public static void setScopeForApplication(String modulePackage, String targetPackage, int userId, boolean enabled) {
@@ -264,7 +329,8 @@ public final class ModuleManager {
     private static void loadModule(Context targetContext, ModuleInfo module, String targetPackage) {
         File apk = new File(module.apkPath);
         if (!apk.isFile()) {
-            appendLog(module.packageName + ": APK missing");
+            recordModuleFailure(module.packageName, targetPackage, "module APK",
+                    new IllegalStateException("APK missing"));
             return;
         }
         try {
@@ -293,7 +359,8 @@ public final class ModuleManager {
             List<String> entries = readEntryList(apk);
             if (entries.isEmpty()) entries.addAll(readLegacyEntries(apk));
             if (entries.isEmpty()) {
-                appendLog(module.packageName + ": no entry class found");
+                recordModuleFailure(module.packageName, targetPackage, "module entry list",
+                        new IllegalStateException("No entry class found"));
                 return;
             }
 
@@ -319,20 +386,67 @@ public final class ModuleManager {
                                 entryClass, instance, targetPackage,
                                 BActivityThread.getAppProcessName(), targetLoader);
                         if (!invoked && !(instance instanceof XposedModuleInterface)) {
-                            appendLog(module.packageName + ": unsupported entry class " + entry);
+                            recordModuleFailure(module.packageName, targetPackage, entry,
+                                    new IllegalArgumentException("Unsupported entry class"));
                             continue;
                         }
                     }
+                    recordModuleSuccess(module.packageName, targetPackage);
                     appendLog(module.packageName + ": loaded " + entry + " for " + targetPackage);
                 } catch (Throwable t) {
-                    appendLog(module.packageName + ": failed " + entry + " (" + t.getClass().getSimpleName() + ")");
+                    recordModuleFailure(module.packageName, targetPackage, entry, t);
                     Log.e(TAG, "Failed to load " + entry + " for " + targetPackage, t);
+                    if (!isEnabled(module.packageName)) break;
                 }
             }
         } catch (Throwable t) {
-            appendLog(module.packageName + ": loader failure (" + t.getClass().getSimpleName() + ")");
+            recordModuleFailure(module.packageName, targetPackage, "module loader", t);
             Log.e(TAG, "Unable to load module " + module.packageName, t);
         }
+    }
+
+    private static void recordModuleFailure(String packageName, String targetPackage,
+                                            String entry, Throwable failure) {
+        Context context = BlackBoxCore.getContext();
+        if (context == null) return;
+        SharedPreferences prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
+        String countKey = packageName + "|failureCount";
+        int failures = prefs.getInt(countKey, 0) + 1;
+        String reason = entry + " for " + targetPackage + ": "
+                + failure.getClass().getSimpleName()
+                + (TextUtils.isEmpty(failure.getMessage()) ? "" : " - " + failure.getMessage());
+        if (reason.length() > 240) reason = reason.substring(0, 240);
+        SharedPreferences.Editor editor = prefs.edit()
+                .putInt(countKey, failures)
+                .putString(packageName + "|lastStatus", "Load failed (" + failures + " failures)")
+                .putString(packageName + "|failureReason", reason);
+        if (failures >= MAX_MODULE_FAILURES) {
+            editor.putBoolean(packageName + "|enabled", false);
+        }
+        if (!editor.commit()) {
+            Log.e(TAG, "Unable to save module failure state for " + packageName);
+        }
+        appendLog(packageName + ": failed " + entry + " (" + failure.getClass().getSimpleName() + ")");
+        if (failures == MAX_MODULE_FAILURES) {
+            appendLog(packageName + ": disabled after repeated load failures");
+        }
+    }
+
+    private static void recordModuleSuccess(String packageName, String targetPackage) {
+        Context context = BlackBoxCore.getContext();
+        if (context == null) return;
+        boolean saved = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).edit()
+                .putInt(packageName + "|failureCount", 0)
+                .putString(packageName + "|lastStatus", "Loaded for " + targetPackage)
+                .remove(packageName + "|failureReason")
+                .commit();
+        if (!saved) Log.e(TAG, "Unable to save module success state for " + packageName);
+    }
+
+    private static boolean isEnabled(String packageName) {
+        Context context = BlackBoxCore.getContext();
+        return context != null && context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+                .getBoolean(packageName + "|enabled", false);
     }
 
     private static List<String> readEntryList(File apk) throws Exception {
@@ -357,6 +471,7 @@ public final class ModuleManager {
         List<String> result = new ArrayList<>();
         try (ZipFile zip = new ZipFile(apk)) {
             ZipEntry entry = zip.getEntry("assets/xposed_init");
+            if (entry == null) entry = zip.getEntry("META-INF/xposed/xposed_init");
             if (entry == null) return result;
             try (InputStream in = zip.getInputStream(entry)) {
                 java.io.BufferedReader reader = new java.io.BufferedReader(

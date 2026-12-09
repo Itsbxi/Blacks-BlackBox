@@ -12,7 +12,7 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:padding="16dp"
-        android:text="Sandboxed su access is routed to /system/bin/sh. It does not grant host-root privileges."
+        android:text="Virtual apps share the host UID. A virtual su grant is a compatibility toggle, not UID isolation or host-root access."
         android:textColor="@color/secondary_text" />
 
     <androidx.recyclerview.widget.RecyclerView

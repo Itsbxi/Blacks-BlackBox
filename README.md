@@ -30,7 +30,7 @@ I made this fork to make the apps I actually care about usable in a virtualized 
 
 - Built-in Modern LSPosed module importing and sandboxed module scope, with a `libxposed` API compatibility bridge for modern and legacy Xposed entry points
 
-- Per-app Virtual Root (`su`) control that routes shell commands inside the sandbox without requiring host-device root
+- Per-app Virtual Root (`su`) compatibility control that routes shell commands inside the sandbox without requiring host-device root. Virtual apps share the host UID: `id` continues to report that UID, and a grant is not privilege escalation or UID isolation.
 
 - GitHub Actions debug APK builds with downloadable artifacts
 
@@ -42,6 +42,12 @@ I made this fork to make the apps I actually care about usable in a virtualized 
 Extended Device Spoofing with optional SIM and carrier values: country presets, SIM/network country ISO, MCC+MNC, carrier name, SIM state, IMSI, ICCID, and phone number. Virtualized telephony and active subscription info calls return the configured values when SIM spoofing is enabled.
 
 Added a GitHub Actions workflow that builds the debug APK on pushes to `main` and uploads it as the `Blacks-BlackBox-debug-apk` artifact.
+
+### 09.12.26 - Virtual su and module-manager hardening
+
+The native `execve` hook now checks the su executable before consulting a cached atomic virtual-root flag; it no longer attaches to the VM or calls Java from the exec hook. Root-setting changes are broadcast to running virtual-app processes. The `su` shim supports command mode, optional user selection, version flags, and `--mount-master` compatibility, but always executes with the virtual app's own UID.
+
+Module APK imports now require module metadata and an entry list, reject malformed scope package names, and report actionable import errors. Repeated module-load failures are isolated and disable that module after three failures, with the last failure reason visible in the module list. Module imports and manager list queries run off the UI thread.
 
 ### 10.05.26 - 4.71 Update: .apks support and gallery reworked and updated slightly
 

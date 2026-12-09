@@ -14,12 +14,16 @@ import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
+import androidx.lifecycle.lifecycleScope
 import com.onebitmonochrome.blacksbbox.R
 import com.onebitmonochrome.blacksbbox.databinding.ActivityXpBinding
 import com.onebitmonochrome.blacksbbox.util.inflate
 import com.onebitmonochrome.blacksbbox.view.base.BaseActivity
 import top.niunaijun.blackbox.BlackBoxCore
 import top.niunaijun.blackbox.core.xposed.ModuleManager
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class LSPosedModulesActivity : BaseActivity() {
     private val binding: ActivityXpBinding by inflate()
@@ -29,14 +33,24 @@ class LSPosedModulesActivity : BaseActivity() {
         ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
         if (uri == null) return@registerForActivityResult
-        try {
-            contentResolver.openInputStream(uri)?.use {
-                ModuleManager.importModule(it)
+        val progress = AlertDialog.Builder(this)
+            .setMessage(R.string.module_import)
+            .setCancelable(false)
+            .create()
+        progress.show()
+        lifecycleScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    contentResolver.openInputStream(uri)?.use { ModuleManager.importModule(it) }
+                        ?: throw IllegalStateException("Unable to open the selected APK")
+                }
                 refresh()
-                Toast.makeText(this, "Module imported", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this@LSPosedModulesActivity, "Module imported", Toast.LENGTH_SHORT).show()
+            } catch (t: Exception) {
+                Toast.makeText(this@LSPosedModulesActivity, "Import failed: ${t.message}", Toast.LENGTH_LONG).show()
+            } finally {
+                progress.dismiss()
             }
-        } catch (t: Throwable) {
-            Toast.makeText(this, "Import failed: ${t.message}", Toast.LENGTH_LONG).show()
         }
     }
 
@@ -47,11 +61,14 @@ class LSPosedModulesActivity : BaseActivity() {
         binding.recyclerView.layoutManager = LinearLayoutManager(this)
         adapter = ModuleAdapter(
             onToggle = { info, enabled ->
-                try {
-                    ModuleManager.setEnabled(info.packageName, enabled)
-                    refresh()
-                } catch (e: Exception) {
-                    Toast.makeText(this, "Could not update module state: ${e.message}", Toast.LENGTH_LONG).show()
+                lifecycleScope.launch {
+                    try {
+                        withContext(Dispatchers.IO) {
+                            ModuleManager.setEnabled(info.packageName, enabled)
+                        }
+                    } catch (e: Exception) {
+                        Toast.makeText(this@LSPosedModulesActivity, "Could not update module state: ${e.message}", Toast.LENGTH_LONG).show()
+                    }
                     refresh()
                 }
             },
@@ -66,7 +83,14 @@ class LSPosedModulesActivity : BaseActivity() {
     }
 
     private fun refresh() {
-        adapter.submit(ArrayList(ModuleManager.getModules()))
+        lifecycleScope.launch {
+            try {
+                val modules = withContext(Dispatchers.IO) { ModuleManager.getModules() }
+                adapter.submit(ArrayList(modules))
+            } catch (e: Exception) {
+                Toast.makeText(this@LSPosedModulesActivity, "Could not load modules: ${e.message}", Toast.LENGTH_LONG).show()
+            }
+        }
     }
 
     private fun removeModule(info: ModuleManager.ModuleInfo) {
@@ -74,48 +98,70 @@ class LSPosedModulesActivity : BaseActivity() {
             .setTitle(R.string.module_remove)
             .setMessage(info.name)
             .setPositiveButton(R.string.done) { _, _ ->
-                ModuleManager.removeModule(info.packageName)
-                refresh()
+                lifecycleScope.launch {
+                    try {
+                        withContext(Dispatchers.IO) { ModuleManager.removeModule(info.packageName) }
+                        refresh()
+                    } catch (e: Exception) {
+                        Toast.makeText(this@LSPosedModulesActivity, "Could not remove module: ${e.message}", Toast.LENGTH_LONG).show()
+                    }
+                }
             }
             .setNegativeButton(R.string.cancel, null)
             .show()
     }
 
     private fun showLogs() {
-        val logs = ModuleManager.getLogs()
-        AlertDialog.Builder(this)
-            .setTitle(R.string.module_logs)
-            .setMessage(if (logs.isEmpty()) "No activation logs" else logs.joinToString("\n"))
-            .setPositiveButton(R.string.done, null)
-            .show()
+        lifecycleScope.launch {
+            try {
+                val logs = withContext(Dispatchers.IO) { ModuleManager.getLogs() }
+                AlertDialog.Builder(this@LSPosedModulesActivity)
+                    .setTitle(R.string.module_logs)
+                    .setMessage(if (logs.isEmpty()) "No activation logs" else logs.joinToString("\n"))
+                    .setPositiveButton(R.string.done, null)
+                    .show()
+            } catch (e: Exception) {
+                Toast.makeText(this@LSPosedModulesActivity, "Could not load module logs: ${e.message}", Toast.LENGTH_LONG).show()
+            }
+        }
     }
 
     private fun showScope(info: ModuleManager.ModuleInfo) {
-        val packages = LinkedHashSet<String>()
-        try {
-            for (user in BlackBoxCore.get().users) {
-                for (app in BlackBoxCore.get().getInstalledApplications(0, user.id)) {
-                    packages.add(app.packageName)
+        lifecycleScope.launch {
+            val packages = try {
+                withContext(Dispatchers.IO) {
+                    val result = LinkedHashSet<String>()
+                    for (user in BlackBoxCore.get().users) {
+                        for (app in BlackBoxCore.get().getInstalledApplications(0, user.id)) {
+                            result.add(app.packageName)
+                        }
+                    }
+                    result
                 }
+            } catch (e: Exception) {
+                Toast.makeText(this@LSPosedModulesActivity, "Could not load module scope: ${e.message}", Toast.LENGTH_LONG).show()
+                return@launch
             }
-        } catch (_: Throwable) {}
-        val names = packages.sorted().toTypedArray()
-        val checked = BooleanArray(names.size) { index -> names[index] in info.scopes }
-        AlertDialog.Builder(this)
-            .setTitle(R.string.module_scope)
-            .setMultiChoiceItems(names, checked) { _, index, value -> checked[index] = value }
-            .setPositiveButton(R.string.done) { _, _ ->
-                try {
-                    val selected = LinkedHashSet<String>()
-                    names.forEachIndexed { index, name -> if (checked[index]) selected.add(name) }
-                    ModuleManager.setScopes(info.packageName, selected)
-                    refresh()
-                } catch (e: Exception) {
-                    Toast.makeText(this, "Could not save module scope: ${e.message}", Toast.LENGTH_LONG).show()
+            val names = packages.sorted().toTypedArray()
+            val checked = BooleanArray(names.size) { index -> names[index] in info.scopes }
+            AlertDialog.Builder(this@LSPosedModulesActivity)
+                .setTitle(R.string.module_scope)
+                .setMultiChoiceItems(names, checked) { _, index, value -> checked[index] = value }
+                .setPositiveButton(R.string.done) { _, _ ->
+                    lifecycleScope.launch {
+                        try {
+                            val selected = LinkedHashSet<String>()
+                            names.forEachIndexed { index, name -> if (checked[index]) selected.add(name) }
+                            withContext(Dispatchers.IO) { ModuleManager.setScopes(info.packageName, selected) }
+                            refresh()
+                        } catch (e: Exception) {
+                            Toast.makeText(this@LSPosedModulesActivity, "Could not save module scope: ${e.message}", Toast.LENGTH_LONG).show()
+                        }
+                    }
                 }
-            }
-            .setNegativeButton(R.string.cancel, null)
-            .show()
+                .setNegativeButton(R.string.cancel, null)
+                .show()
+        }
     }
 
     companion object {
@@ -150,7 +196,12 @@ class LSPosedModulesActivity : BaseActivity() {
         override fun onBindViewHolder(holder: Holder, position: Int) {
             val info = items[position]
             holder.name.text = info.name
-            holder.desc.text = "${info.version}\n${info.description.ifBlank { info.packageName }} • ${info.scopes.size} scoped app(s)"
+            holder.desc.text = buildString {
+                val api = if (info.apiLevel >= 0) "API ${info.apiLevel}" else "legacy API"
+                append("$api • ${info.version}\n${info.description.ifBlank { info.packageName }} • ${info.scopes.size} scoped app(s)")
+                if (info.lastLoadStatus.isNotBlank()) append("\n${info.lastLoadStatus}")
+                if (info.failureReason.isNotBlank()) append("\n${info.failureReason}")
+            }
             holder.enable.isChecked = info.enabled
             holder.enable.setOnCheckedChangeListener { _, checked -> onToggle(info, checked) }
             holder.itemView.setOnLongClickListener {
