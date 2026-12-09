@@ -156,6 +156,9 @@ class BlackBoxLoader {
                                                 TAG,
                                                 "beforeApplicationOnCreate: pkg $packageName, processName $processName"
                                         )
+                                        if (packageName != null && application != null) {
+                                            ModuleManager.loadForApplication(application, packageName, userId)
+                                        }
                                     } catch (e: Exception) {
                                         Log.e(
                                                 TAG,
@@ -175,9 +178,6 @@ class BlackBoxLoader {
                                                 TAG,
                                                 "afterApplicationOnCreate: pkg $packageName, processName $processName"
                                         )
-                                        if (packageName != null && application != null) {
-                                            ModuleManager.loadForApplication(application, packageName, userId)
-                                        }
                                         RockerManager.init(application, userId)
                                     } catch (e: Exception) {
                                         Log.e(

@@ -45,45 +45,56 @@ public class OsStub extends ClassInvocationStub {
 
     @Override
     public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
+        Object[] invokeArgs = args;
         if (method != null && (method.getName().equals("execve") || method.getName().equals("execv"))) {
-            try {
-                if (VirtualRootManager.isCurrentProcessEnabled()) {
-                    String filename = null;
-                    if (args != null && args.length > 0 && args[0] instanceof String) {
-                        filename = (String) args[0];
-                    }
-                    String[] argv = null;
-                    if (args != null && args.length > 1 && args[1] instanceof String[]) {
-                        argv = (String[]) args[1];
-                    }
-                    boolean su = VirtualRootManager.isSuCommand(filename);
-                    if (!su && argv != null && argv.length > 0) {
-                        su = VirtualRootManager.isSuCommand(argv[0]);
-                    }
-                    if (su) {
-                        if (args != null && args.length > 0) args[0] = "/system/bin/sh";
-                        if (argv != null) {
-                            argv[0] = "sh";
-                        }
-                    }
+            if (VirtualRootManager.isCurrentProcessEnabled() && args != null && args.length > 1) {
+                String filename = args[0] instanceof String ? (String) args[0] : null;
+                String[] argv = args[1] instanceof String[] ? (String[]) args[1] : null;
+                boolean su = VirtualRootManager.isSuCommand(filename);
+                if (!su && argv != null && argv.length > 0) {
+                    su = VirtualRootManager.isSuCommand(argv[0]);
                 }
-            } catch (Throwable ignored) {
+                if (su) {
+                    invokeArgs = args.clone();
+                    invokeArgs[0] = "/system/bin/sh";
+                    invokeArgs[1] = makeVirtualShellArgs(argv);
+                }
             }
         }
-        if (args != null) {
-            for (int i = 0; i < args.length; i++) {
-                if (args[i] == null)
+        if (invokeArgs != null) {
+            for (int i = 0; i < invokeArgs.length; i++) {
+                if (invokeArgs[i] == null)
                     continue;
-                if (args[i] instanceof String && ((String) args[i]).startsWith("/")) {
-                    String orig = (String) args[i];
-                    args[i] = IOCore.get().redirectPath(orig);
+                if (invokeArgs[i] instanceof String && ((String) invokeArgs[i]).startsWith("/")) {
+                    String orig = (String) invokeArgs[i];
+                    invokeArgs[i] = IOCore.get().redirectPath(orig);
 
 
 
                 }
             }
         }
-        return super.invoke(proxy, method, args);
+        return super.invoke(proxy, method, invokeArgs);
+    }
+
+    private static String[] makeVirtualShellArgs(String[] suArgs) {
+        if (suArgs == null || suArgs.length <= 1) return new String[]{"sh"};
+        if ("-c".equals(suArgs[1])) {
+            String[] shellArgs = new String[Math.max(3, suArgs.length)];
+            shellArgs[0] = "sh";
+            shellArgs[1] = "-c";
+            shellArgs[2] = suArgs.length > 2 ? suArgs[2] : "";
+            if (suArgs.length > 3) {
+                System.arraycopy(suArgs, 3, shellArgs, 3, suArgs.length - 3);
+            }
+            return shellArgs;
+        }
+        StringBuilder command = new StringBuilder();
+        for (int i = 1; i < suArgs.length; i++) {
+            if (i > 1) command.append(' ');
+            command.append(suArgs[i]);
+        }
+        return new String[]{"sh", "-c", command.toString()};
     }
 
     @ProxyMethod("getuid")

@@ -6,39 +6,59 @@
 #import "JniHook/JniHook.h"
 #include "BoxCore.h"
 #include "Dobby/dobby.h"
-#include <dlfcn.h>
+#include "xdl.h"
+#include <errno.h>
 #include <string.h>
+#include <vector>
 
 typedef int (*execve_t)(const char *, char *const[], char *const[]);
 static execve_t orig_execve = nullptr;
+static void *libcHandle = nullptr;
+
+static bool isSuPath(const char *path) {
+    if (path == nullptr) return false;
+    const char *base = strrchr(path, '/');
+    return strcmp(base == nullptr ? path : base + 1, "su") == 0;
+}
 
 static int new_execve(const char *filename, char *const argv[], char *const envp[]) {
     JNIEnv *env = nullptr;
     JavaVM *vm = BoxCore::getJavaVM();
+    bool attached = false;
     if (vm != nullptr) {
-        vm->AttachCurrentThread(&env, nullptr);
+        if (vm->GetEnv(reinterpret_cast<void **>(&env), JNI_VERSION_1_6) != JNI_OK) {
+            if (vm->AttachCurrentThread(&env, nullptr) == JNI_OK) attached = true;
+        }
     }
-    if (env != nullptr && BoxCore::isVirtualRootEnabled(env)) {
-        bool isSu = false;
-        if (filename != nullptr) {
-            const char *base = strrchr(filename, '/');
-            isSu = ((base != nullptr && strcmp(base + 1, "su") == 0) ||
-                    strcmp(filename, "su") == 0);
+    bool virtualRootEnabled = false;
+    if (env != nullptr) {
+        virtualRootEnabled = BoxCore::isVirtualRootEnabled(env);
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+            virtualRootEnabled = false;
         }
-        if (!isSu && argv != nullptr && argv[0] != nullptr) {
-            const char *base = strrchr(argv[0], '/');
-            isSu = ((base != nullptr && strcmp(base + 1, "su") == 0) ||
-                    strcmp(argv[0], "su") == 0);
-        }
-        if (isSu) {
-            if (argv != nullptr && argv[0] != nullptr) {
-                char **mutableArgv = const_cast<char **>(argv);
-                mutableArgv[0] = const_cast<char *>("sh");
+    }
+    if (attached && vm != nullptr) vm->DetachCurrentThread();
+
+    if (virtualRootEnabled && (isSuPath(filename) || (argv != nullptr && isSuPath(argv[0])))) {
+        std::vector<char *> shellArgs;
+        shellArgs.push_back(const_cast<char *>("sh"));
+        if (argv != nullptr && argv[1] != nullptr) {
+            if (strcmp(argv[1], "-c") == 0) {
+                shellArgs.push_back(const_cast<char *>("-c"));
+                shellArgs.push_back(const_cast<char *>(argv[2] == nullptr ? "" : argv[2]));
+                for (int i = 3; argv[i] != nullptr; ++i) shellArgs.push_back(argv[i]);
+            } else {
+                errno = EACCES;
+                return -1;
             }
-            return orig_execve("/system/bin/sh", argv, envp);
         }
+        shellArgs.push_back(nullptr);
+        return orig_execve == nullptr
+                ? (errno = ENOSYS, -1)
+                : orig_execve("/system/bin/sh", shellArgs.data(), envp);
     }
-    return orig_execve(filename, argv, envp);
+    return orig_execve == nullptr ? (errno = ENOSYS, -1) : orig_execve(filename, argv, envp);
 }
 
 HOOK_JNI(jstring, nativeLoad, JNIEnv *env, jobject obj, jstring name, jobject class_loader) {
@@ -59,9 +79,16 @@ HOOK_JNI(jstring, nativeLoad2, JNIEnv *env, jobject obj, jstring name, jobject c
 }
 
 void RuntimeHook::init(JNIEnv *env) {
-    void *execveSymbol = dlsym(RTLD_DEFAULT, "execve");
+    libcHandle = xdl_open("libc.so", XDL_DEFAULT);
+    void *execveSymbol = libcHandle == nullptr ? nullptr : xdl_sym(libcHandle, "execve", nullptr);
     if (execveSymbol != nullptr) {
-        DobbyHook(execveSymbol, (void *) new_execve, (void **) &orig_execve);
+        int hookResult = DobbyHook(execveSymbol, (void *) new_execve, (void **) &orig_execve);
+        if (hookResult != 0) {
+            ALOGE("Unable to install execve hook: %d", hookResult);
+            orig_execve = nullptr;
+        }
+    } else {
+        ALOGE("Unable to resolve execve from libc with xDL");
     }
     const char *className = "java/lang/Runtime";
     if (BoxCore::getApiLevel() >= __ANDROID_API_Q__) {

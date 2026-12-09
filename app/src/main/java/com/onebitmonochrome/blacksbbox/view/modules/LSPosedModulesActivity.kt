@@ -46,7 +46,15 @@ class LSPosedModulesActivity : BaseActivity() {
         initToolbar(binding.toolbarLayout.toolbar, R.string.modules_lsposed, true)
         binding.recyclerView.layoutManager = LinearLayoutManager(this)
         adapter = ModuleAdapter(
-            onToggle = { info, enabled -> ModuleManager.setEnabled(info.packageName, enabled); refresh() },
+            onToggle = { info, enabled ->
+                try {
+                    ModuleManager.setEnabled(info.packageName, enabled)
+                    refresh()
+                } catch (e: Exception) {
+                    Toast.makeText(this, "Could not update module state: ${e.message}", Toast.LENGTH_LONG).show()
+                    refresh()
+                }
+            },
             onScope = ::showScope,
             onRemove = ::removeModule,
             onLogs = ::showLogs
@@ -97,10 +105,14 @@ class LSPosedModulesActivity : BaseActivity() {
             .setTitle(R.string.module_scope)
             .setMultiChoiceItems(names, checked) { _, index, value -> checked[index] = value }
             .setPositiveButton(R.string.done) { _, _ ->
-                val selected = LinkedHashSet<String>()
-                names.forEachIndexed { index, name -> if (checked[index]) selected.add(name) }
-                ModuleManager.setScopes(info.packageName, selected)
-                refresh()
+                try {
+                    val selected = LinkedHashSet<String>()
+                    names.forEachIndexed { index, name -> if (checked[index]) selected.add(name) }
+                    ModuleManager.setScopes(info.packageName, selected)
+                    refresh()
+                } catch (e: Exception) {
+                    Toast.makeText(this, "Could not save module scope: ${e.message}", Toast.LENGTH_LONG).show()
+                }
             }
             .setNegativeButton(R.string.cancel, null)
             .show()

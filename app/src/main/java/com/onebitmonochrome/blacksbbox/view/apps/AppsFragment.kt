@@ -20,6 +20,7 @@ import cbfg.rvadapter.RVAdapter
 import com.afollestad.materialdialogs.MaterialDialog
 import top.niunaijun.blackbox.BlackBoxCore
 import top.niunaijun.blackbox.core.env.SamsungHealthCompat
+import top.niunaijun.blackbox.core.xposed.ModuleManager
 import com.onebitmonochrome.blacksbbox.R
 import com.onebitmonochrome.blacksbbox.app.AppFreezeManager
 import com.onebitmonochrome.blacksbbox.bean.AppInfo
@@ -339,6 +340,9 @@ class AppsFragment : Fragment() {
                         if (!AppFreezeManager.isGlobalAutoFreezeEnabled()) {
                             it.menu.removeItem(R.id.app_freeze_options)
                         }
+                        if (BlackBoxCore.get().users.none { user -> user.id == userID }) {
+                            it.menu.removeItem(R.id.app_lsposed_modules)
+                        }
 
                         val isSamsungHealth = data.packageName == "com.sec.android.app.shealth"
                         if (!isSamsungHealth) {
@@ -378,6 +382,10 @@ class AppsFragment : Fragment() {
 
                                     R.id.app_freeze_options -> {
                                         showFreezeOptions(data)
+                                    }
+
+                                    R.id.app_lsposed_modules -> {
+                                        showModuleScopes(data)
                                     }
 
                                     R.id.app_shealth_login_fallback -> {
@@ -601,6 +609,46 @@ class AppsFragment : Fragment() {
                     .show()
         } catch (e: Exception) {
             Log.e(TAG, "Error showing freeze options: ${e.message}")
+        }
+    }
+
+    private fun showModuleScopes(info: AppInfo) {
+        try {
+            val modules = ModuleManager.getModules()
+            if (modules.isEmpty()) {
+                toast(R.string.module_scope_no_modules)
+                return
+            }
+
+            val labels = modules.map { "${it.name} (${it.packageName})" }.toTypedArray()
+            val checked = BooleanArray(modules.size) { index ->
+                ModuleManager.isScopedForApplication(modules[index].packageName, info.packageName, userID)
+            }
+            AlertDialog.Builder(requireContext())
+                .setTitle(R.string.module_scope_for_app)
+                .setMessage(getString(R.string.module_scope_for_app_hint, info.name, userID))
+                .setMultiChoiceItems(labels, checked) { _, index, enabled -> checked[index] = enabled }
+                .setPositiveButton(R.string.done) { _, _ ->
+                    try {
+                        modules.forEachIndexed { index, module ->
+                            ModuleManager.setScopeForApplication(
+                                module.packageName,
+                                info.packageName,
+                                userID,
+                                checked[index]
+                            )
+                        }
+                        toast(R.string.module_scope_saved)
+                    } catch (e: Exception) {
+                        Log.e(TAG, "Error saving module scope: ${e.message}", e)
+                        toast(R.string.module_scope_failed)
+                    }
+                }
+                .setNegativeButton(R.string.cancel, null)
+                .show()
+        } catch (e: Exception) {
+            Log.e(TAG, "Error showing module scope dialog: ${e.message}", e)
+            toast(R.string.module_scope_failed)
         }
     }
 

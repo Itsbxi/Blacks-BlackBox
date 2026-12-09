@@ -19,6 +19,12 @@
     <string name="app_virtual_root_disable">Disable Virtual Root</string>
     <string name="module_import">Import module APK</string>
     <string name="module_scope">Configure module scope</string>
+    <string name="app_lsposed_modules">LSPosed Modules</string>
+    <string name="module_scope_for_app">LSPosed Modules for %1$s</string>
+    <string name="module_scope_for_app_hint">Select modules for %1$s in BlackBox user %2$d. Changes take effect the next time the app starts.</string>
+    <string name="module_scope_no_modules">Import an LSPosed module before configuring app scope.</string>
+    <string name="module_scope_saved">Module scope saved for this app and user.</string>
+    <string name="module_scope_failed">Could not update module scope.</string>
     <string name="module_logs">Activation logs</string>
     <string name="module_remove">Remove module</string>
     <string name="blackbox_gallery_title">Black\'s BlackBox Gallery</string>

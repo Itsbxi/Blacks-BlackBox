@@ -5,13 +5,14 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
-import android.content.res.AssetManager;
 import android.text.TextUtils;
 import android.util.Log;
 
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -27,6 +28,8 @@ import io.github.libxposed.api.PackageLoadedParam;
 import io.github.libxposed.api.XposedInterface;
 import io.github.libxposed.api.XposedModule;
 import io.github.libxposed.api.XposedModuleInterface;
+import de.robv.android.xposed.IXposedHookLoadPackage;
+import de.robv.android.xposed.XC_LoadPackage;
 import top.niunaijun.blackbox.BlackBoxCore;
 import top.niunaijun.blackbox.app.BActivityThread;
 import top.niunaijun.blackbox.core.env.BEnvironment;
@@ -82,23 +85,30 @@ public final class ModuleManager {
             while ((count = source.read(buffer)) != -1) out.write(buffer, 0, count);
         }
         PackageManager pm = context.getPackageManager();
-        ApplicationInfo ai = pm.getApplicationInfo(context.getPackageName(), 0);
         android.content.pm.PackageInfo pi = pm.getPackageArchiveInfo(temp.getAbsolutePath(), 0);
         if (pi == null) throw new IllegalArgumentException("Invalid APK package");
         String packageName = pi.packageName;
         if (TextUtils.isEmpty(packageName)) throw new IllegalArgumentException("APK has no package name");
+        if (pi.applicationInfo != null) {
+            pi.applicationInfo.sourceDir = temp.getAbsolutePath();
+            pi.applicationInfo.publicSourceDir = temp.getAbsolutePath();
+        }
 
         Properties prop = new Properties();
         Set<String> scope = new LinkedHashSet<>();
         try (ZipFile zip = new ZipFile(temp)) {
             ZipEntry propEntry = zip.getEntry("META-INF/xposed/module.prop");
             if (propEntry != null) {
-                try (InputStream in = zip.getInputStream(propEntry)) { prop.load(in); }
+                try (InputStream in = zip.getInputStream(propEntry);
+                     InputStreamReader reader = new InputStreamReader(in, StandardCharsets.UTF_8)) {
+                    prop.load(reader);
+                }
             }
             ZipEntry scopeEntry = zip.getEntry("META-INF/xposed/scope.list");
             if (scopeEntry != null) {
                 try (InputStream in = zip.getInputStream(scopeEntry)) {
-                    java.io.BufferedReader reader = new java.io.BufferedReader(new java.io.InputStreamReader(in));
+                    java.io.BufferedReader reader = new java.io.BufferedReader(
+                            new InputStreamReader(in, StandardCharsets.UTF_8));
                     String line;
                     while ((line = reader.readLine()) != null) {
                         line = line.trim();
@@ -126,13 +136,14 @@ public final class ModuleManager {
         SharedPreferences prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
         SharedPreferences.Editor editor = prefs.edit();
         editor.putString(packageName + "|apk", installed.getAbsolutePath());
-        editor.putString(packageName + "|name", first(prop.getProperty("name"), pi.applicationInfo != null ? pi.applicationInfo.loadLabel(pm).toString() : packageName));
+        editor.putString(packageName + "|name", first(prop.getProperty("name"),
+                pi.applicationInfo != null ? pi.applicationInfo.loadLabel(pm).toString() : packageName));
         editor.putString(packageName + "|version", first(prop.getProperty("version"), pi.versionName));
         editor.putString(packageName + "|description", prop.getProperty("description", ""));
         editor.putBoolean(packageName + "|enabled", true);
         editor.putStringSet(packageName + "|defaultScopes", scope);
         if (!prefs.contains(packageName + "|scopes")) editor.putStringSet(packageName + "|scopes", scope);
-        editor.apply();
+        if (!editor.commit()) throw new IllegalStateException("Unable to persist imported module");
         appendLog("Imported " + packageName);
         return readModule(prefs, packageName);
     }
@@ -156,13 +167,50 @@ public final class ModuleManager {
     }
 
     public static void setEnabled(String packageName, boolean enabled) {
-        BlackBoxCore.getContext().getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).edit()
-                .putBoolean(packageName + "|enabled", enabled).apply();
+        Context context = BlackBoxCore.getContext();
+        if (context == null) throw new IllegalStateException("BlackBoxCore context is not initialized");
+        boolean saved = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).edit()
+                .putBoolean(packageName + "|enabled", enabled)
+                .commit();
+        if (!saved) throw new IllegalStateException("Unable to persist module enabled state");
     }
 
     public static void setScopes(String packageName, Set<String> scopes) {
-        BlackBoxCore.getContext().getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).edit()
-                .putStringSet(packageName + "|scopes", new LinkedHashSet<>(scopes)).apply();
+        Context context = BlackBoxCore.getContext();
+        if (context == null) throw new IllegalStateException("BlackBoxCore context is not initialized");
+        if (TextUtils.isEmpty(packageName) || scopes == null) {
+            throw new IllegalArgumentException("Module package and scopes are required");
+        }
+        boolean saved = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).edit()
+                .putStringSet(packageName + "|scopes", new LinkedHashSet<>(scopes))
+                .commit();
+        if (!saved) throw new IllegalStateException("Unable to persist module scopes");
+    }
+
+    private static String scopeOverrideKey(String modulePackage, String targetPackage, int userId) {
+        return modulePackage + "|scopeOverride|" + userId + "|" + targetPackage;
+    }
+
+    public static boolean isScopedForApplication(String modulePackage, String targetPackage, int userId) {
+        Context context = BlackBoxCore.getContext();
+        if (context == null || TextUtils.isEmpty(modulePackage) || TextUtils.isEmpty(targetPackage)) return false;
+        SharedPreferences prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
+        String overrideKey = scopeOverrideKey(modulePackage, targetPackage, userId);
+        if (prefs.contains(overrideKey)) return prefs.getBoolean(overrideKey, false);
+        ModuleInfo module = readModule(prefs, modulePackage);
+        return module != null && module.scopes.contains(targetPackage);
+    }
+
+    public static void setScopeForApplication(String modulePackage, String targetPackage, int userId, boolean enabled) {
+        Context context = BlackBoxCore.getContext();
+        if (context == null) throw new IllegalStateException("BlackBoxCore context is not initialized");
+        if (TextUtils.isEmpty(modulePackage) || TextUtils.isEmpty(targetPackage) || userId < 0) {
+            throw new IllegalArgumentException("Module, target package, and user ID are required");
+        }
+        boolean saved = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).edit()
+                .putBoolean(scopeOverrideKey(modulePackage, targetPackage, userId), enabled)
+                .commit();
+        if (!saved) throw new IllegalStateException("Unable to persist LSPosed module scope");
     }
 
     public static void removeModule(String packageName) {
@@ -207,14 +255,13 @@ public final class ModuleManager {
 
     public static void loadForApplication(Application application, String targetPackage, int userId) {
         if (application == null || TextUtils.isEmpty(targetPackage)) return;
-        Context context = application;
         for (ModuleInfo module : getModules()) {
-            if (!module.enabled || !module.scopes.contains(targetPackage)) continue;
-            loadModule(context, module, targetPackage, userId);
+            if (!module.enabled || !isScopedForApplication(module.packageName, targetPackage, userId)) continue;
+            loadModule(application, module, targetPackage);
         }
     }
 
-    private static void loadModule(Context targetContext, ModuleInfo module, String targetPackage, int userId) {
+    private static void loadModule(Context targetContext, ModuleInfo module, String targetPackage) {
         File apk = new File(module.apkPath);
         if (!apk.isFile()) {
             appendLog(module.packageName + ": APK missing");
@@ -224,42 +271,57 @@ public final class ModuleManager {
             File optimized = new File(targetContext.getCacheDir(), "lsposed_dex/" + module.packageName);
             BzFileUtils.mkdirs(optimized);
             ClassLoader targetLoader = targetContext.getClassLoader();
-            DexClassLoader loader = new DexClassLoader(apk.getAbsolutePath(), optimized.getAbsolutePath(),
-                    apk.getParent(), targetLoader);
-
+            Context moduleContext = null;
             try {
-                AssetManager assets = targetContext.getAssets();
-                Method addAssetPath = AssetManager.class.getMethod("addAssetPath", String.class);
-                addAssetPath.invoke(assets, apk.getAbsolutePath());
-            } catch (Throwable ignored) {}
-
-            try {
-                Context moduleContext = targetContext.createPackageContext(module.packageName,
+                moduleContext = targetContext.createPackageContext(module.packageName,
                         Context.CONTEXT_INCLUDE_CODE | Context.CONTEXT_IGNORE_SECURITY);
-                PackageManager pm = moduleContext.getPackageManager();
-                pm.getApplicationInfo(module.packageName, 0);
-            } catch (Throwable ignored) {}
+                XposedInterface.registerModuleContext(module.packageName, moduleContext);
+            } catch (Throwable t) {
+                appendLog(module.packageName + ": module context unavailable (" + t.getClass().getSimpleName() + ")");
+            }
+
+            String nativeLibraryPath = apk.getParent();
+            if (moduleContext != null) {
+                String installedNativeLibraryPath = moduleContext.getApplicationInfo().nativeLibraryDir;
+                if (!TextUtils.isEmpty(installedNativeLibraryPath)) {
+                    nativeLibraryPath = installedNativeLibraryPath + File.pathSeparator + nativeLibraryPath;
+                }
+            }
+            DexClassLoader loader = new DexClassLoader(apk.getAbsolutePath(), optimized.getAbsolutePath(),
+                    nativeLibraryPath, targetLoader);
 
             List<String> entries = readEntryList(apk);
             if (entries.isEmpty()) entries.addAll(readLegacyEntries(apk));
-            if (entries.isEmpty()) appendLog(module.packageName + ": no entry class found");
+            if (entries.isEmpty()) {
+                appendLog(module.packageName + ": no entry class found");
+                return;
+            }
 
             for (String entry : entries) {
                 try {
                     Class<?> entryClass = loader.loadClass(entry);
-                    Object instance = entryClass.getDeclaredConstructor().newInstance();
+                    java.lang.reflect.Constructor<?> constructor = entryClass.getDeclaredConstructor();
+                    constructor.setAccessible(true);
+                    Object instance = constructor.newInstance();
                     if (instance instanceof XposedModuleInterface) {
-                        ((XposedModuleInterface) instance).init(new XposedInterface(module.packageName));
+                        ((XposedModuleInterface) instance).init(
+                                new XposedInterface(module.packageName, moduleContext));
                     }
                     if (instance instanceof XposedModule) {
                         PackageLoadedParam param = new PackageLoadedParam();
                         param.packageName = targetPackage;
                         param.processName = BActivityThread.getAppProcessName();
                         param.classLoader = targetLoader;
-                        param.isFirstApplication = true;
+                        param.isFirstApplication = targetPackage.equals(param.processName);
                         ((XposedModule) instance).onPackageLoaded(param);
                     } else {
-                        invokeLegacy(entryClass, instance, targetPackage, targetLoader);
+                        boolean invoked = invokeLegacy(
+                                entryClass, instance, targetPackage,
+                                BActivityThread.getAppProcessName(), targetLoader);
+                        if (!invoked && !(instance instanceof XposedModuleInterface)) {
+                            appendLog(module.packageName + ": unsupported entry class " + entry);
+                            continue;
+                        }
                     }
                     appendLog(module.packageName + ": loaded " + entry + " for " + targetPackage);
                 } catch (Throwable t) {
@@ -279,7 +341,8 @@ public final class ModuleManager {
             ZipEntry entry = zip.getEntry("META-INF/xposed/java_init.list");
             if (entry == null) return result;
             try (InputStream in = zip.getInputStream(entry)) {
-                java.io.BufferedReader reader = new java.io.BufferedReader(new java.io.InputStreamReader(in));
+                java.io.BufferedReader reader = new java.io.BufferedReader(
+                        new InputStreamReader(in, StandardCharsets.UTF_8));
                 String line;
                 while ((line = reader.readLine()) != null) {
                     line = line.trim();
@@ -296,7 +359,8 @@ public final class ModuleManager {
             ZipEntry entry = zip.getEntry("assets/xposed_init");
             if (entry == null) return result;
             try (InputStream in = zip.getInputStream(entry)) {
-                java.io.BufferedReader reader = new java.io.BufferedReader(new java.io.InputStreamReader(in));
+                java.io.BufferedReader reader = new java.io.BufferedReader(
+                        new InputStreamReader(in, StandardCharsets.UTF_8));
                 String line;
                 while ((line = reader.readLine()) != null) {
                     line = line.trim();
@@ -307,25 +371,42 @@ public final class ModuleManager {
         return result;
     }
 
-    private static void invokeLegacy(Class<?> entryClass, Object instance, String targetPackage, ClassLoader loader) {
+    private static boolean invokeLegacy(Class<?> entryClass, Object instance, String targetPackage,
+                                        String processName, ClassLoader loader) throws Exception {
+        if (instance instanceof IXposedHookLoadPackage) {
+            XC_LoadPackage.LoadPackageParam param = new XC_LoadPackage.LoadPackageParam();
+            param.packageName = targetPackage;
+            param.processName = processName;
+            param.classLoader = loader;
+            param.isFirstApplication = targetPackage.equals(processName);
+            ((IXposedHookLoadPackage) instance).handleLoadPackage(param);
+            return true;
+        }
         try {
             for (Method method : entryClass.getMethods()) {
                 if (!method.getName().equals("handleLoadPackage")) continue;
                 if (method.getParameterTypes().length == 1) {
                     Class<?> paramType = method.getParameterTypes()[0];
-                    try {
-                        Object param = paramType.getDeclaredConstructor().newInstance();
-                        try {
-                            paramType.getField("packageName").set(param, targetPackage);
-                            paramType.getField("classLoader").set(param, loader);
-                        } catch (NoSuchFieldException ignored) {}
-                        method.invoke(instance, param);
-                        return;
-                    } catch (Throwable ignored) {}
+                    Object param = paramType.getDeclaredConstructor().newInstance();
+                    setFieldIfPresent(paramType, param, "packageName", targetPackage);
+                    setFieldIfPresent(paramType, param, "processName", processName);
+                    setFieldIfPresent(paramType, param, "classLoader", loader);
+                    setFieldIfPresent(paramType, param, "isFirstApplication", targetPackage.equals(processName));
+                    method.invoke(instance, param);
+                    return true;
                 }
             }
         } catch (Throwable t) {
+            if (t instanceof Exception) throw (Exception) t;
             throw new RuntimeException(t);
+        }
+        return false;
+    }
+
+    private static void setFieldIfPresent(Class<?> type, Object instance, String name, Object value) throws Exception {
+        try {
+            type.getField(name).set(instance, value);
+        } catch (NoSuchFieldException ignored) {
         }
     }
 }

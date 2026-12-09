@@ -1,7 +1,6 @@
 package top.niunaijun.blackbox.core.xposed;
 
 import android.content.Context;
-import android.content.SharedPreferences;
 
 import top.niunaijun.blackbox.BlackBoxCore;
 import top.niunaijun.blackbox.app.BActivityThread;
@@ -28,15 +27,25 @@ public final class VirtualRootManager {
 
     public static void setEnabled(int userId, String packageName, boolean enabled) {
         Context context = BlackBoxCore.getContext();
-        if (context == null || packageName == null) return;
-        context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).edit()
-                .putBoolean(key(userId, packageName), enabled).apply();
+        if (context == null) throw new IllegalStateException("BlackBoxCore context is not initialized");
+        if (userId < 0 || packageName == null || packageName.isEmpty()) {
+            throw new IllegalArgumentException("Package name and user ID are required");
+        }
+        boolean saved = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).edit()
+                .putBoolean(key(userId, packageName), enabled)
+                .commit();
+        if (!saved) throw new IllegalStateException("Unable to persist virtual root setting");
     }
 
     public static boolean isSuCommand(String command) {
         if (command == null) return false;
         String value = command.trim();
-        return value.equals("su") || value.startsWith("/su ") || value.endsWith("/su") ||
-                value.equals("su ") || value.startsWith("su ");
+        if (value.isEmpty()) return false;
+        int separator = 0;
+        while (separator < value.length() && !Character.isWhitespace(value.charAt(separator))) separator++;
+        String executable = value.substring(0, separator);
+        int slash = executable.lastIndexOf('/');
+        String name = slash < 0 ? executable : executable.substring(slash + 1);
+        return "su".equals(name);
     }
 }
