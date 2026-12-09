@@ -72,6 +72,7 @@ class MainActivity : LoadingActivity() {
             initFab()
             initFreezeFab()
             initToolbarSubTitle()
+            invalidateOptionsMenu()
 
             
             checkStoragePermission()

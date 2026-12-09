@@ -25,9 +25,9 @@
     <item
         android:id="@+id/modules_lsposed"
         android:title="@string/modules_lsposed"
-        app:showAsAction="never" />
+        app:showAsAction="ifRoom|withText" />
     <item
         android:id="@+id/superuser_manager"
         android:title="@string/superuser_manager"
-        app:showAsAction="never" />
+        app:showAsAction="ifRoom|withText" />
 </menu>
