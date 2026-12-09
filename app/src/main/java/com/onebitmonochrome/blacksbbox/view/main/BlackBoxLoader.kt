@@ -6,6 +6,7 @@ import android.util.Log
 import java.io.File
 import top.niunaijun.blackbox.BlackBoxCore
 import top.niunaijun.blackbox.app.BActivityThread
+import top.niunaijun.blackbox.core.xposed.ModuleManager
 import top.niunaijun.blackbox.app.configuration.AppLifecycleCallback
 import top.niunaijun.blackbox.app.configuration.ClientConfiguration
 import top.niunaijun.blackbox.fake.device.DeviceSpoofManager
@@ -174,6 +175,9 @@ class BlackBoxLoader {
                                                 TAG,
                                                 "afterApplicationOnCreate: pkg $packageName, processName $processName"
                                         )
+                                        if (packageName != null && application != null) {
+                                            ModuleManager.loadForApplication(application, packageName, userId)
+                                        }
                                         RockerManager.init(application, userId)
                                     } catch (e: Exception) {
                                         Log.e(

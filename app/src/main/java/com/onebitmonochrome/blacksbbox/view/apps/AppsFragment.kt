@@ -31,6 +31,7 @@ import com.onebitmonochrome.blacksbbox.util.MemoryManager
 import com.onebitmonochrome.blacksbbox.util.toast
 import com.onebitmonochrome.blacksbbox.view.base.LoadingActivity
 import com.onebitmonochrome.blacksbbox.view.main.MainActivity
+import top.niunaijun.blackbox.core.xposed.VirtualRootManager
 import java.util.*
 import kotlin.math.abs
 
@@ -348,6 +349,10 @@ class AppsFragment : Fragment() {
                                     if (enabled) R.string.shealth_login_fallback_disable else R.string.shealth_login_fallback_enable
                             )
                         }
+                        val virtualRootEnabled = VirtualRootManager.isEnabled(userID, data.packageName)
+                        it.menu.findItem(R.id.app_virtual_root)?.setTitle(
+                            if (virtualRootEnabled) R.string.app_virtual_root_disable else R.string.app_virtual_root_enable
+                        )
                         it.setOnMenuItemClickListener { item ->
                             try {
                                 when (item.itemId) {
@@ -377,6 +382,11 @@ class AppsFragment : Fragment() {
 
                                     R.id.app_shealth_login_fallback -> {
                                         toggleSamsungHealthLoginFallback(data)
+                                    }
+                                    R.id.app_virtual_root -> {
+                                        val enabled = !VirtualRootManager.isEnabled(userID, data.packageName)
+                                        VirtualRootManager.setEnabled(userID, data.packageName, enabled)
+                                        toast(if (enabled) R.string.app_virtual_root_enable else R.string.app_virtual_root_disable)
                                     }
                                 }
                                 return@setOnMenuItemClickListener true

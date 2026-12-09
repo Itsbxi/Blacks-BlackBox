@@ -13,6 +13,14 @@
     <string name="fake_location">Fake Location(Preview)</string>
     <string name="fake_location_pick">Pick fake location</string>
     <string name="device_spoofing">Device Spoofing</string>
+    <string name="modules_lsposed">Modules (LSPosed)</string>
+    <string name="superuser_manager">Superuser</string>
+    <string name="app_virtual_root_enable">Enable Virtual Root</string>
+    <string name="app_virtual_root_disable">Disable Virtual Root</string>
+    <string name="module_import">Import module APK</string>
+    <string name="module_scope">Configure module scope</string>
+    <string name="module_logs">Activation logs</string>
+    <string name="module_remove">Remove module</string>
     <string name="blackbox_gallery_title">Black\'s BlackBox Gallery</string>
     <string name="blackbox_gallery_menu">Black\'s BlackBox Gallery</string>
     <string name="blackbox_gallery_choose_user">Choose Black\'s BlackBox user</string>

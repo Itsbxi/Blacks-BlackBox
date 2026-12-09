@@ -13,6 +13,7 @@ import top.niunaijun.blackbox.fake.hook.ClassInvocationStub;
 import top.niunaijun.blackbox.fake.hook.MethodHook;
 import top.niunaijun.blackbox.fake.hook.ProxyMethod;
 import top.niunaijun.blackbox.utils.Reflector;
+import top.niunaijun.blackbox.core.xposed.VirtualRootManager;
 
 
 public class OsStub extends ClassInvocationStub {
@@ -44,6 +45,31 @@ public class OsStub extends ClassInvocationStub {
 
     @Override
     public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
+        if (method != null && (method.getName().equals("execve") || method.getName().equals("execv"))) {
+            try {
+                if (VirtualRootManager.isCurrentProcessEnabled()) {
+                    String filename = null;
+                    if (args != null && args.length > 0 && args[0] instanceof String) {
+                        filename = (String) args[0];
+                    }
+                    String[] argv = null;
+                    if (args != null && args.length > 1 && args[1] instanceof String[]) {
+                        argv = (String[]) args[1];
+                    }
+                    boolean su = VirtualRootManager.isSuCommand(filename);
+                    if (!su && argv != null && argv.length > 0) {
+                        su = VirtualRootManager.isSuCommand(argv[0]);
+                    }
+                    if (su) {
+                        if (args != null && args.length > 0) args[0] = "/system/bin/sh";
+                        if (argv != null) {
+                            argv[0] = "sh";
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }
         if (args != null) {
             for (int i = 0; i < args.length; i++) {
                 if (args[i] == null)

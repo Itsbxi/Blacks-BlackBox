@@ -2,7 +2,7 @@
 
 Android app virtualization fork focused on modern Android compatibility and practical validation workflows.
 
-**In short**: Android 14+ support, Android 16 network/compat hardening, QoL improvements, and slight privacy hardening!
+**In short**: Android 14+ support, Android 16 network/compat hardening, device and SIM spoofing, QoL improvements, and slight privacy hardening!
 
 
 ## Why this fork? + Scope
@@ -26,9 +26,23 @@ I made this fork to make the apps I actually care about usable in a virtualized 
 
 - Android 14+/16 compatibility hardening via additional/updated system-service hooks (e.g. Credential Manager, IME/InputMethodManager, telephony registry)
 
+- Per-profile device and SIM spoofing, including country presets, carrier details, and virtualized telephony identifiers
+
+- Built-in Modern LSPosed module importing and sandboxed module scope, with a `libxposed` API compatibility bridge for modern and legacy Xposed entry points
+
+- Per-app Virtual Root (`su`) control that routes shell commands inside the sandbox without requiring host-device root
+
+- GitHub Actions debug APK builds with downloadable artifacts
+
 - Privacy-first behavior tightened in PackageManager surfaces, with an explicit opt-in compatibility fallback toggle (`host_signing_fallback`)
 
 ## Changelog
+### 08.12.26 - SIM/carrier spoofing and APK builds
+
+Extended Device Spoofing with optional SIM and carrier values: country presets, SIM/network country ISO, MCC+MNC, carrier name, SIM state, IMSI, ICCID, and phone number. Virtualized telephony and active subscription info calls return the configured values when SIM spoofing is enabled.
+
+Added a GitHub Actions workflow that builds the debug APK on pushes to `main` and uploads it as the `Blacks-BlackBox-debug-apk` artifact.
+
 ### 10.05.26 - 4.71 Update: .apks support and gallery reworked and updated slightly
 
 #### Gallery . ݁₊ ⊹ . ݁˖ . ݁
@@ -101,6 +115,7 @@ bash tools/smoke_install_launch.sh \
 
 ## Credits
 
+- Itsbxi - Fork maintainer; Android compatibility work, device/SIM spoofing, and APK build workflow
 - Black00Z - Blacks BlackBox
 - ALEX5402 - NewBlackbox
 - asLody - VirtualApp

@@ -22,4 +22,12 @@
         android:id="@+id/blackbox_gallery"
         android:title="@string/blackbox_gallery_menu"
         app:showAsAction="never" />
+    <item
+        android:id="@+id/modules_lsposed"
+        android:title="@string/modules_lsposed"
+        app:showAsAction="never" />
+    <item
+        android:id="@+id/superuser_manager"
+        android:title="@string/superuser_manager"
+        app:showAsAction="never" />
 </menu>

@@ -24,6 +24,7 @@ struct {
     jmethodID redirectPathString;
     jmethodID redirectPathFile;
     jmethodID loadEmptyDex;
+    jmethodID isVirtualRootEnabledId;
     jmethodID loadEmptyDexL;
     int api_level;
 } VMEnv;
@@ -63,6 +64,11 @@ jlongArray BoxCore::loadEmptyDex(JNIEnv *env) {
     return (jlongArray) env->CallStaticObjectMethod(VMEnv.NativeCoreClass, VMEnv.loadEmptyDex);
 }
 
+bool BoxCore::isVirtualRootEnabled(JNIEnv *env) {
+    env = ensureEnvCreated();
+    return env->CallStaticBooleanMethod(VMEnv.NativeCoreClass, VMEnv.isVirtualRootEnabledId) == JNI_TRUE;
+}
+
 int BoxCore::getApiLevel() {
     return VMEnv.api_level;
 }
@@ -79,6 +85,7 @@ void nativeHook(JNIEnv *env) {
 
     BinderHook::init(env);
     DexFileHook::init(env);
+    RuntimeHook::init(env);
 }
 
 void hideXposed(JNIEnv *env, jclass clazz) {
@@ -97,6 +104,8 @@ void init(JNIEnv *env, jobject clazz, jint api_level) {
                                                     "(Ljava/io/File;)Ljava/io/File;");
     VMEnv.loadEmptyDex = env->GetStaticMethodID(VMEnv.NativeCoreClass, "loadEmptyDex",
                                                 "()[J");
+    VMEnv.isVirtualRootEnabledId = env->GetStaticMethodID(VMEnv.NativeCoreClass,
+                                                          "isVirtualRootEnabled", "()Z");
 
     JniHook::InitJniHook(env, api_level);
 }

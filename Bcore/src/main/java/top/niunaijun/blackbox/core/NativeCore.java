@@ -15,6 +15,7 @@ import top.niunaijun.blackbox.app.BActivityThread;
 import top.niunaijun.blackbox.utils.compat.DexFileCompat;
 
 import top.niunaijun.blackbox.core.system.JarManager;
+import top.niunaijun.blackbox.core.xposed.VirtualRootManager;
 import top.niunaijun.blackbox.utils.Slog;
 
 
@@ -24,6 +25,10 @@ public class NativeCore {
     static {
 
         System.loadLibrary("blackbox");
+    }
+
+    public static boolean isVirtualRootEnabled() {
+        return VirtualRootManager.isCurrentProcessEnabled();
     }
 
     public static native void init(int apiLevel);

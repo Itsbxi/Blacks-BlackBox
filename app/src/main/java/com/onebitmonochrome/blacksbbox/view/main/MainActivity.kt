@@ -32,6 +32,8 @@ import com.onebitmonochrome.blacksbbox.view.gallery.BlackBoxGalleryActivity
 import com.onebitmonochrome.blacksbbox.view.list.ListActivity
 import com.onebitmonochrome.blacksbbox.view.spoof.DeviceSpoofingActivity
 import com.onebitmonochrome.blacksbbox.view.setting.SettingActivity
+import com.onebitmonochrome.blacksbbox.view.modules.LSPosedModulesActivity
+import com.onebitmonochrome.blacksbbox.view.superuser.SuperuserManagerActivity
 
 class MainActivity : LoadingActivity() {
 
@@ -550,6 +552,12 @@ class MainActivity : LoadingActivity() {
                 }
                 R.id.blackbox_gallery -> {
                     BlackBoxGalleryActivity.start(this, currentUser)
+                }
+                R.id.modules_lsposed -> {
+                    LSPosedModulesActivity.start(this, currentUser)
+                }
+                R.id.superuser_manager -> {
+                    SuperuserManagerActivity.start(this, currentUser)
                 }
             }
 
