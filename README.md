@@ -45,7 +45,7 @@ Added a GitHub Actions workflow that builds the debug APK on pushes to `main` an
 
 ### 09.12.26 - Virtual su and module-manager hardening
 
-The native `execve` hook now checks the su executable before consulting a cached atomic virtual-root flag; it no longer attaches to the VM or calls Java from the exec hook. Root-setting changes are broadcast to running virtual-app processes. The `su` shim supports command mode, optional user selection, version flags, and `--mount-master` compatibility, but always executes with the virtual app's own UID.
+The native `execve` hook checks the su executable before consulting a cached atomic virtual-root flag; it never attaches to the VM or calls Java from the exec hook. Root-setting changes are broadcast to running virtual-app processes. The `su` shim supports command mode, optional user selection, version flags, and `--mount-master` compatibility, but always executes with the virtual app's own UID. `id` therefore reports the app process UID, not UID 0; a disabled virtual-root setting blocks `su` instead of falling through to a host binary.
 
 Module APK imports now require module metadata and an entry list, reject malformed scope package names, and report actionable import errors. Repeated module-load failures are isolated and disable that module after three failures, with the last failure reason visible in the module list. Module imports and manager list queries run off the UI thread.
 

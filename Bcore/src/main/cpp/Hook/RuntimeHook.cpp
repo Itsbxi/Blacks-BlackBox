@@ -5,6 +5,7 @@
 #include "RuntimeHook.h"
 #import "JniHook/JniHook.h"
 #include "BoxCore.h"
+#include "Hook/VirtualSuCommand.h"
 #include "Dobby/dobby.h"
 #include "xdl.h"
 #include <errno.h>
@@ -23,50 +24,17 @@ static bool isSuPath(const char *path) {
 
 static int new_execve(const char *filename, char *const argv[], char *const envp[]) {
     const bool suPath = isSuPath(filename) || (argv != nullptr && isSuPath(argv[0]));
-    if (suPath && virtualRootEnabled.load(std::memory_order_acquire)) {
-        std::vector<char *> shellArgs;
-        shellArgs.push_back(const_cast<char *>("sh"));
-        bool userConsumed = false;
-        bool invalid = false;
-        for (int i = 1; argv != nullptr && argv[i] != nullptr; ++i) {
-            const char *argument = argv[i];
-            if (strcmp(argument, "--mount-master") == 0 || strcmp(argument, "-") == 0
-                    || strcmp(argument, "--") == 0) {
-                continue;
-            }
-            if (strcmp(argument, "-v") == 0 || strcmp(argument, "-V") == 0) {
-                shellArgs.push_back(const_cast<char *>("-c"));
-                shellArgs.push_back(const_cast<char *>(
-                        "echo 'VirtualRoot su compatibility shim'"));
-                break;
-            }
-            if (strcmp(argument, "-c") == 0) {
-                if (argv[i + 1] == nullptr) {
-                    invalid = true;
-                    break;
-                }
-                shellArgs.push_back(const_cast<char *>("-c"));
-                shellArgs.push_back(argv[++i]);
-                while (argv[++i] != nullptr) shellArgs.push_back(argv[i]);
-                break;
-            }
-            if (argument[0] == '-') {
-                invalid = true;
-                break;
-            }
-            if (!userConsumed) {
-                userConsumed = true;
-                continue;
-            }
-            invalid = true;
-            break;
+    if (suPath) {
+        if (!virtualRootEnabled.load(std::memory_order_acquire)) {
+            errno = EPERM;
+            return -1;
         }
-        if (invalid) {
-            shellArgs.clear();
-            shellArgs.push_back(const_cast<char *>("sh"));
-            shellArgs.push_back(const_cast<char *>("-c"));
-            shellArgs.push_back(const_cast<char *>(
-                    "echo 'su: invalid or unsupported arguments' >&2; exit 2"));
+        std::vector<std::string> parsedArguments =
+                blackbox::virtualroot::makeSuShellArguments(argv);
+        std::vector<char *> shellArgs;
+        shellArgs.reserve(parsedArguments.size() + 1);
+        for (std::string &argument : parsedArguments) {
+            shellArgs.push_back(const_cast<char *>(argument.c_str()));
         }
         shellArgs.push_back(nullptr);
         return orig_execve == nullptr

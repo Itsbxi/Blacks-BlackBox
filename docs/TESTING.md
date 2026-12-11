@@ -41,4 +41,15 @@ On a supported device:
 
 ## T6: native execve virtual-root flag
 
-On a supported device, run a virtual app process with virtual root disabled, then enable it while the process remains alive. Confirm the Java setting update reaches the native atomic flag and subsequent `su` exec attempts use the shim. Disable virtual root again and confirm subsequent `su` exec attempts pass through unchanged. Also relaunch the process with virtual root enabled and confirm the startup state is applied before the first exec attempt.
+On a supported device, run a virtual app process with virtual root disabled, then enable it while the process remains alive. Confirm the Java setting update reaches the native atomic flag and subsequent `su` exec attempts use the shim. Disable virtual root again and confirm subsequent `su` exec attempts fail with `EPERM` rather than reaching a host `su` binary. Also relaunch the process with virtual root enabled and confirm the startup state is applied before the first exec attempt.
+
+## T7: virtual su command behavior
+
+Run the native parser tests with:
+
+```sh
+g++ -std=c++20 -I Bcore/src/main/cpp Bcore/src/test/cpp/VirtualSuCommandTest.cpp -o /tmp/VirtualSuCommandTest
+/tmp/VirtualSuCommandTest
+```
+
+On a supported device, try `su -c id`, `su root -c id`, `su -V`, `su --mount-master -c id`, and an unsupported option. Confirm command status is preserved, unsupported input exits with status 2, and `id` reports the invoking app process UID rather than UID 0. With virtual root disabled, confirm `su` fails with `EPERM`; it must not fall through to a host `su` binary. The shim accepts the user argument and `--mount-master` for compatibility but does not change UID or mount namespaces. Android `Os.execve` and `Os.execv` both reach the native `execve` hook through Bionic, so OsStub does not implement a second su shim.

@@ -14,7 +14,6 @@ import top.niunaijun.blackbox.fake.hook.MethodHook;
 import top.niunaijun.blackbox.fake.hook.ProxyMethod;
 import top.niunaijun.blackbox.utils.Reflector;
 import top.niunaijun.blackbox.core.xposed.VirtualRootManager;
-import top.niunaijun.blackbox.core.xposed.VirtualSuCommand;
 
 
 public class OsStub extends ClassInvocationStub {
@@ -47,22 +46,17 @@ public class OsStub extends ClassInvocationStub {
     @Override
     public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
         Object[] invokeArgs = args;
+        boolean suExec = false;
         if (method != null && (method.getName().equals("execve") || method.getName().equals("execv"))) {
-            if (VirtualRootManager.isCurrentProcessEnabled() && args != null && args.length > 1) {
+            if (args != null && args.length > 1) {
                 String filename = args[0] instanceof String ? (String) args[0] : null;
                 String[] argv = args[1] instanceof String[] ? (String[]) args[1] : null;
-                boolean su = VirtualRootManager.isSuCommand(filename);
-                if (!su && argv != null && argv.length > 0) {
-                    su = VirtualRootManager.isSuCommand(argv[0]);
-                }
-                if (su) {
-                    invokeArgs = args.clone();
-                    invokeArgs[0] = "/system/bin/sh";
-                    invokeArgs[1] = makeVirtualShellArgs(argv);
-                }
+                suExec = VirtualRootManager.isSuCommand(filename)
+                        || (argv != null && argv.length > 0
+                        && VirtualRootManager.isSuCommand(argv[0]));
             }
         }
-        if (invokeArgs != null) {
+        if (!suExec && invokeArgs != null) {
             for (int i = 0; i < invokeArgs.length; i++) {
                 if (invokeArgs[i] == null)
                     continue;
@@ -76,10 +70,6 @@ public class OsStub extends ClassInvocationStub {
             }
         }
         return super.invoke(proxy, method, invokeArgs);
-    }
-
-    private static String[] makeVirtualShellArgs(String[] suArgs) {
-        return VirtualSuCommand.toShellArguments(suArgs);
     }
 
     @ProxyMethod("getuid")
