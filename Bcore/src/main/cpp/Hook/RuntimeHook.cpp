@@ -23,7 +23,7 @@ static bool isSuPath(const char *path) {
 
 static int new_execve(const char *filename, char *const argv[], char *const envp[]) {
     const bool suPath = isSuPath(filename) || (argv != nullptr && isSuPath(argv[0]));
-    if (suPath && BoxCore::isVirtualRootEnabled()) {
+    if (suPath && virtualRootEnabled.load(std::memory_order_acquire)) {
         std::vector<char *> shellArgs;
         shellArgs.push_back(const_cast<char *>("sh"));
         bool userConsumed = false;

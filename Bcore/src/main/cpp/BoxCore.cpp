@@ -128,10 +128,6 @@ jlongArray BoxCore::loadEmptyDex(JNIEnv *env) {
     return (jlongArray) env->CallStaticObjectMethod(VMEnv.NativeCoreClass, VMEnv.loadEmptyDex);
 }
 
-bool BoxCore::isVirtualRootEnabled() {
-    return virtualRootEnabled.load(std::memory_order_acquire);
-}
-
 int BoxCore::getApiLevel() {
     return VMEnv.api_level;
 }

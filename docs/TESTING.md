@@ -38,3 +38,7 @@ On a supported device:
 4. With the manager and a target app in separate processes, change a module scope and confirm the target process observes the service-backed state on its next module load.
 
 `ModuleManager` and `VirtualRootManager` should not read manager state directly from `SharedPreferences`; persistence is accessed through the system Binder services.
+
+## T6: native execve virtual-root flag
+
+On a supported device, run a virtual app process with virtual root disabled, then enable it while the process remains alive. Confirm the Java setting update reaches the native atomic flag and subsequent `su` exec attempts use the shim. Disable virtual root again and confirm subsequent `su` exec attempts pass through unchanged. Also relaunch the process with virtual root enabled and confirm the startup state is applied before the first exec attempt.

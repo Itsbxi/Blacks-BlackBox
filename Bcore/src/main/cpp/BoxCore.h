@@ -6,8 +6,11 @@
 #define VIRTUALM_VMCORE_H
 
 #include <jni.h>
+#include <atomic>
 
 #define VMCORE_CLASS "top/niunaijun/blackbox/core/NativeCore"
+
+extern std::atomic<bool> virtualRootEnabled;
 
 class BoxCore {
 public:
@@ -17,7 +20,6 @@ public:
     static jstring redirectPathString(JNIEnv *env, jstring path);
     static jobject redirectPathFile(JNIEnv *env, jobject path);
     static jlongArray loadEmptyDex(JNIEnv *env);
-    static bool isVirtualRootEnabled();
 };
 
 
