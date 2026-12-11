@@ -1,6 +1,6 @@
 APP_ABI := armeabi-v7a arm64-v8a
 APP_PLATFORM := android-24
-APP_STL := c++_static
+APP_STL := c++_shared
 APP_OPTIM := release
 APP_THIN_ARCHIVE := true
 APP_PIE := true

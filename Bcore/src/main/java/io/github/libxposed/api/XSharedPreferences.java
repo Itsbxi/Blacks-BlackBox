@@ -22,7 +22,7 @@ public class XSharedPreferences {
     }
 
     public XSharedPreferences(String modulePackageName, String preferenceName, Context moduleContext) {
-        Context context = XposedInterface.resolveModuleContext(modulePackageName, moduleContext);
+        Context context = ModuleContextRegistry.resolve(modulePackageName, moduleContext);
         preferences = context == null ? null : context.getSharedPreferences(
                 preferenceName == null || preferenceName.isEmpty()
                         ? defaultFileName(modulePackageName)

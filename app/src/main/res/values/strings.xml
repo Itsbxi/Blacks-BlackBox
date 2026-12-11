@@ -15,9 +15,26 @@
     <string name="device_spoofing">Device Spoofing</string>
     <string name="modules_lsposed">Modules (LSPosed)</string>
     <string name="superuser_manager">Superuser</string>
+    <string name="superuser_search">Search apps</string>
+    <string name="superuser_granted">Granted</string>
+    <string name="superuser_denied">Denied</string>
+    <string name="superuser_prompt_first_use">Prompt on first use</string>
+    <string name="superuser_allow_once">Allow once</string>
+    <string name="superuser_timed_grant">Allow until %1$s</string>
+    <string name="superuser_always_allow">Always allow</string>
+    <string name="superuser_app_details">Virtual su access: %1$s\n\nRecent requests:\n%2$s</string>
+    <string name="superuser_no_recent_requests">No recent requests</string>
+    <string name="superuser_revoke">Revoke</string>
+    <string-array name="superuser_filters">
+        <item>All apps</item>
+        <item>Granted</item>
+        <item>Denied</item>
+        <item>Recent</item>
+    </string-array>
     <string name="app_virtual_root_enable">Enable Virtual Root</string>
     <string name="app_virtual_root_disable">Disable Virtual Root</string>
     <string name="module_import">Import module APK</string>
+    <string name="module_importing">Validating and installing module…</string>
     <string name="module_scope">Configure module scope</string>
     <string name="app_lsposed_modules">LSPosed Modules</string>
     <string name="module_scope_for_app">LSPosed Modules for %1$s</string>
@@ -26,6 +43,17 @@
     <string name="module_scope_saved">Module scope saved for this app and user.</string>
     <string name="module_scope_failed">Could not update module scope.</string>
     <string name="module_logs">Activation logs</string>
+    <string name="module_filter_logs">Filter activation logs</string>
+    <string name="module_no_logs">No activation logs</string>
+    <string name="module_no_matching_logs">No matching logs</string>
+    <string name="module_copy_logs">Copy</string>
+    <string name="module_export_logs">Export</string>
+    <string name="module_logs_copied">Logs copied</string>
+    <string name="module_backup">Backup</string>
+    <string name="module_restore">Restore</string>
+    <string name="module_restart_selected">Restart selected apps</string>
+    <string name="module_select_apps_to_restart">Select apps to restart</string>
+    <string name="module_restart_requested">Restart requested for %1$d app(s)</string>
     <string name="module_remove">Remove module</string>
     <string name="blackbox_gallery_title">Black\'s BlackBox Gallery</string>
     <string name="blackbox_gallery_menu">Black\'s BlackBox Gallery</string>

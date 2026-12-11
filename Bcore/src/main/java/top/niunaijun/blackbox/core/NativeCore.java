@@ -7,6 +7,7 @@ import android.util.Log;
 import androidx.annotation.Keep;
 
 import java.io.File;
+import java.lang.reflect.Method;
 import java.util.List;
 
 import dalvik.system.DexFile;
@@ -21,6 +22,7 @@ import top.niunaijun.blackbox.utils.Slog;
 
 public class NativeCore {
     public static final String TAG = "NativeCore";
+    private static volatile boolean nativeInitialized;
 
     static {
 
@@ -31,7 +33,34 @@ public class NativeCore {
         return VirtualRootManager.isCurrentProcessEnabled();
     }
 
-    public static native void init(int apiLevel);
+    public static void init(int apiLevel) {
+        nativeInit(apiLevel);
+        nativeInitialized = true;
+        updateVirtualRootState(isVirtualRootEnabled());
+    }
+
+    @Keep
+    private static native void nativeInit(int apiLevel);
+
+    @Keep
+    private static native void nativeSetVirtualRootEnabled(boolean enabled, boolean oneShot);
+
+    @Keep
+    public static native Method hookMethod(Method target, Object hooker, Method callback);
+
+    @Keep
+    public static native boolean unhookMethod(Method target);
+
+    @Keep
+    public static native boolean deoptimizeMethod(Method target);
+
+    public static void updateVirtualRootState(boolean enabled) {
+        updateVirtualRootState(enabled, false);
+    }
+
+    public static void updateVirtualRootState(boolean enabled, boolean oneShot) {
+        if (nativeInitialized) nativeSetVirtualRootEnabled(enabled, oneShot);
+    }
 
     public static native void enableIO();
 

@@ -66,6 +66,7 @@ void *xdl_open(const char *filename, int flags);
 void *xdl_close(void *handle);
 void *xdl_sym(void *handle, const char *symbol, size_t *symbol_size);
 void *xdl_dsym(void *handle, const char *symbol, size_t *symbol_size);
+void *xdl_dsym_prefix(void *handle, const char *symbol, size_t *symbol_size);
 
 
 

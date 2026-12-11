@@ -12,8 +12,43 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:padding="16dp"
-        android:text="Sandboxed su access is routed to /system/bin/sh. It does not grant host-root privileges."
+        android:text="Virtual apps share the host UID. A virtual su grant is a compatibility toggle, not UID isolation or host-root access."
         android:textColor="@color/secondary_text" />
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingHorizontal="16dp"
+        android:paddingVertical="8dp">
+
+        <TextView
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:text="Notify on virtual su requests" />
+
+        <Switch
+            android:id="@+id/notifyOnSu"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content" />
+    </LinearLayout>
+
+    <EditText
+        android:id="@+id/search"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:hint="@string/superuser_search"
+        android:inputType="text"
+        android:paddingHorizontal="16dp" />
+
+    <Spinner
+        android:id="@+id/filter"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:entries="@array/superuser_filters"
+        android:paddingHorizontal="16dp" />
 
     <androidx.recyclerview.widget.RecyclerView
         android:id="@+id/recyclerView"

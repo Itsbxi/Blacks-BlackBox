@@ -3,6 +3,8 @@ package top.niunaijun.blackbox.fake.service.libcore;
 import android.os.Process;
 
 import java.lang.reflect.Method;
+import java.io.IOException;
+import java.util.Arrays;
 
 import black.libcore.io.BRLibcore;
 import top.niunaijun.blackbox.BlackBoxCore;
@@ -13,6 +15,9 @@ import top.niunaijun.blackbox.fake.hook.ClassInvocationStub;
 import top.niunaijun.blackbox.fake.hook.MethodHook;
 import top.niunaijun.blackbox.fake.hook.ProxyMethod;
 import top.niunaijun.blackbox.utils.Reflector;
+import top.niunaijun.blackbox.core.NativeCore;
+import top.niunaijun.blackbox.core.xposed.SuAuthorizationHooks;
+import top.niunaijun.blackbox.core.xposed.SuGrantPolicy;
 import top.niunaijun.blackbox.core.xposed.VirtualRootManager;
 
 
@@ -46,22 +51,34 @@ public class OsStub extends ClassInvocationStub {
     @Override
     public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
         Object[] invokeArgs = args;
+        boolean suExec = false;
+        String suCommand = "";
         if (method != null && (method.getName().equals("execve") || method.getName().equals("execv"))) {
-            if (VirtualRootManager.isCurrentProcessEnabled() && args != null && args.length > 1) {
+            if (args != null && args.length > 1) {
                 String filename = args[0] instanceof String ? (String) args[0] : null;
                 String[] argv = args[1] instanceof String[] ? (String[]) args[1] : null;
-                boolean su = VirtualRootManager.isSuCommand(filename);
-                if (!su && argv != null && argv.length > 0) {
-                    su = VirtualRootManager.isSuCommand(argv[0]);
-                }
-                if (su) {
-                    invokeArgs = args.clone();
-                    invokeArgs[0] = "/system/bin/sh";
-                    invokeArgs[1] = makeVirtualShellArgs(argv);
+                suExec = VirtualRootManager.isSuCommand(filename)
+                        || (argv != null && argv.length > 0
+                        && VirtualRootManager.isSuCommand(argv[0]));
+                if (suExec) {
+                    suCommand = (filename == null ? "" : filename) + " "
+                            + (argv == null ? "" : Arrays.toString(argv));
                 }
             }
         }
-        if (invokeArgs != null) {
+        if (suExec && !SuAuthorizationHooks.isAuthorizedExecInProgress()) {
+            SuGrantPolicy policy = VirtualRootManager.requestSuAuthorization(suCommand);
+            if (policy == SuGrantPolicy.DENY) throw new IOException("Virtual su request denied");
+            boolean previousState = VirtualRootManager.isCurrentProcessEnabled();
+            NativeCore.updateVirtualRootState(true,
+                    policy == SuGrantPolicy.ONCE || !previousState);
+            try {
+                return super.invoke(proxy, method, invokeArgs);
+            } finally {
+                NativeCore.updateVirtualRootState(previousState, false);
+            }
+        }
+        if (!suExec && invokeArgs != null) {
             for (int i = 0; i < invokeArgs.length; i++) {
                 if (invokeArgs[i] == null)
                     continue;
@@ -75,26 +92,6 @@ public class OsStub extends ClassInvocationStub {
             }
         }
         return super.invoke(proxy, method, invokeArgs);
-    }
-
-    private static String[] makeVirtualShellArgs(String[] suArgs) {
-        if (suArgs == null || suArgs.length <= 1) return new String[]{"sh"};
-        if ("-c".equals(suArgs[1])) {
-            String[] shellArgs = new String[Math.max(3, suArgs.length)];
-            shellArgs[0] = "sh";
-            shellArgs[1] = "-c";
-            shellArgs[2] = suArgs.length > 2 ? suArgs[2] : "";
-            if (suArgs.length > 3) {
-                System.arraycopy(suArgs, 3, shellArgs, 3, suArgs.length - 3);
-            }
-            return shellArgs;
-        }
-        StringBuilder command = new StringBuilder();
-        for (int i = 1; i < suArgs.length; i++) {
-            if (i > 1) command.append(' ');
-            command.append(suArgs[i]);
-        }
-        return new String[]{"sh", "-c", command.toString()};
     }
 
     @ProxyMethod("getuid")
