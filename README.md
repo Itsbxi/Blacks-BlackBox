@@ -28,11 +28,11 @@ I made this fork to make the apps I actually care about usable in a virtualized 
 
 - Per-profile device and SIM spoofing, including country presets, carrier details, and virtualized telephony identifiers
 
-- Built-in Modern LSPosed module importing and sandboxed module scope, with a `libxposed` API compatibility bridge for modern and legacy Xposed entry points
+- Built-in Modern LSPosed module manager with validated background imports, per-user/per-app scope, restart actions, searchable logs, and JSON settings backup/restore. Imported module APKs are not included in settings backups.
 
 - Per-app Virtual Root (`su`) compatibility control that routes shell commands inside the sandbox without requiring host-device root. Virtual apps share the host UID: `id` continues to report that UID, and a grant is not privilege escalation or UID isolation.
 
-- GitHub Actions debug APK builds with downloadable artifacts
+- GitHub Actions signed release APK builds with downloadable artifacts
 
 - Privacy-first behavior tightened in PackageManager surfaces, with an explicit opt-in compatibility fallback toggle (`host_signing_fallback`)
 
@@ -48,6 +48,8 @@ Added a GitHub Actions workflow that builds the debug APK on pushes to `main` an
 The native `execve` hook checks the su executable before consulting a cached atomic virtual-root flag; it never attaches to the VM or calls Java from the exec hook. Root-setting changes are broadcast to running virtual-app processes. The `su` shim supports command mode, optional user selection, version flags, and `--mount-master` compatibility, but always executes with the virtual app's own UID. `id` therefore reports the app process UID, not UID 0; a disabled virtual-root setting blocks `su` instead of falling through to a host binary.
 
 Module APK imports now require module metadata and an entry list, reject malformed scope package names, and report actionable import errors. Repeated module-load failures are isolated and disable that module after three failures, with the last failure reason visible in the module list. Module imports and manager list queries run off the UI thread.
+
+Virtual su now supports per-user/app timed grants, approval prompts, capped audit logs, optional notifications, and a manager with search, filters, request history, and revoke controls. The module manager adds per-user/per-app scope controls, app restart, filtered/copyable/exportable logs, and versioned JSON settings backup/restore. Backups restore settings for modules already imported; APKs remain separate. The manual Android workflow produces signed release APKs.
 
 ### 10.05.26 - 4.71 Update: .apks support and gallery reworked and updated slightly
 

@@ -32,4 +32,12 @@ public class BModuleStateServiceFailureTest {
 
         assertEquals(240, update.reason.length());
     }
+
+    @Test
+    public void acceptsOnlyWellFormedPerApplicationScopeFields() {
+        assertTrue(BModuleStateService.isValidStateField("scopeOverride|2|com.example.target"));
+        assertFalse(BModuleStateService.isValidStateField("scopeOverride|-1|com.example.target"));
+        assertFalse(BModuleStateService.isValidStateField("scopeOverride|2|invalid"));
+        assertFalse(BModuleStateService.isValidStateField("enabled|2|com.example.target"));
+    }
 }

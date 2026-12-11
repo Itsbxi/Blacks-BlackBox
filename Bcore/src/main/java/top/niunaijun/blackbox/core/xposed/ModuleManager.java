@@ -29,6 +29,9 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 
 import dalvik.system.DexClassLoader;
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
 import io.github.libxposed.api.ModuleContextRegistry;
 import io.github.libxposed.api.ModuleLoadedParam;
 import io.github.libxposed.api.ModuleXposedInterface;
@@ -179,15 +182,18 @@ public final class ModuleManager {
         java.nio.file.Files.move(temp.toPath(), installed.toPath(),
                 java.nio.file.StandardCopyOption.REPLACE_EXISTING);
 
-        try {
-            for (BUserInfo user : BlackBoxCore.get().getUsers()) {
-                BlackBoxCore.get().installPackageAsUser(installed, user.id);
+        List<BUserInfo> users = BlackBoxCore.get().getUsers();
+        List<Integer> userIds = new ArrayList<>();
+        for (BUserInfo user : users) userIds.add(user.id);
+        if (userIds.isEmpty()) userIds.add(BUserHandle.USER_OWNER);
+        for (int userId : userIds) {
+            top.niunaijun.blackbox.entity.pm.InstallResult installResult =
+                    BlackBoxCore.get().installPackageAsUser(installed, userId);
+            if (installResult == null || !installResult.success) {
+                String reason = installResult == null ? "no install result" : installResult.msg;
+                throw new IllegalStateException(
+                        "Could not install module package for user " + userId + ": " + reason);
             }
-            if (BlackBoxCore.get().getUsers().isEmpty()) {
-                BlackBoxCore.get().installPackageAsUser(installed, BUserHandle.USER_OWNER);
-            }
-        } catch (Throwable t) {
-            appendLog("Could not install module package " + packageName + ": " + t.getClass().getSimpleName());
         }
 
         IModuleStateService stateService = stateService();
@@ -348,6 +354,102 @@ public final class ModuleManager {
             return result;
         } catch (RemoteException e) {
             throw new IllegalStateException("Unable to read module logs", e);
+        }
+    }
+
+    public static String createBackupJson() {
+        try {
+            JSONObject root = new JSONObject();
+            root.put("schemaVersion", 1);
+            JSONArray modules = new JSONArray();
+            for (ModuleInfo info : getModules()) {
+                Bundle state = stateService().getModuleState(info.packageName);
+                JSONObject module = new JSONObject();
+                module.put("packageName", info.packageName);
+                module.put("enabled", info.enabled);
+                module.put("scopes", new JSONArray(
+                        state.getStringArrayList("scopes") == null
+                                ? new ArrayList<>() : state.getStringArrayList("scopes")));
+                JSONArray overrides = new JSONArray();
+                for (String key : state.keySet()) {
+                    if (!key.startsWith("scopeOverride|")) continue;
+                    String[] parts = key.substring("scopeOverride|".length()).split("\\|", 2);
+                    if (parts.length != 2) continue;
+                    JSONObject override = new JSONObject();
+                    override.put("userId", Integer.parseInt(parts[0]));
+                    override.put("packageName", parts[1]);
+                    override.put("enabled", state.getBoolean(key));
+                    overrides.put(override);
+                }
+                module.put("scopeOverrides", overrides);
+                modules.put(module);
+            }
+            root.put("modules", modules);
+            return root.toString(2);
+        } catch (RemoteException | JSONException | NumberFormatException e) {
+            throw new IllegalStateException("Unable to create module settings backup", e);
+        }
+    }
+
+    public static int restoreBackupJson(String json) {
+        if (TextUtils.isEmpty(json)) throw new IllegalArgumentException("Backup file is empty");
+        try {
+            JSONObject root = new JSONObject(json);
+            if (root.getInt("schemaVersion") != 1) {
+                throw new IllegalArgumentException("Unsupported module backup version");
+            }
+            JSONArray modules = root.getJSONArray("modules");
+            Set<String> installed = new LinkedHashSet<>();
+            for (ModuleInfo info : getModules()) installed.add(info.packageName);
+            int restored = 0;
+            IModuleStateService service = stateService();
+            for (int i = 0; i < modules.length(); i++) {
+                JSONObject module = modules.getJSONObject(i);
+                String packageName = module.getString("packageName");
+                if (!isValidPackageName(packageName)) {
+                    throw new IllegalArgumentException("Invalid module package in backup");
+                }
+                if (!installed.contains(packageName)) continue;
+
+                Bundle current = service.getModuleState(packageName);
+                Bundle update = new Bundle();
+                for (String key : current.keySet()) {
+                    if (key.startsWith("scopeOverride|")) update.putString(key, null);
+                }
+                boolean enabled = module.getBoolean("enabled");
+                update.putBoolean("enabled", enabled);
+                JSONArray scopesJson = module.getJSONArray("scopes");
+                ArrayList<String> scopes = new ArrayList<>();
+                for (int j = 0; j < scopesJson.length(); j++) {
+                    String scope = scopesJson.getString(j);
+                    if (!isValidPackageName(scope)) {
+                        throw new IllegalArgumentException("Invalid module scope in backup: " + scope);
+                    }
+                    scopes.add(scope);
+                }
+                update.putStringArrayList("scopes", scopes);
+
+                JSONArray overrides = module.getJSONArray("scopeOverrides");
+                for (int j = 0; j < overrides.length(); j++) {
+                    JSONObject override = overrides.getJSONObject(j);
+                    int userId = override.getInt("userId");
+                    String targetPackage = override.getString("packageName");
+                    if (userId < 0 || !isValidPackageName(targetPackage)) {
+                        throw new IllegalArgumentException("Invalid per-app scope in backup");
+                    }
+                    update.putBoolean("scopeOverride|" + userId + "|" + targetPackage,
+                            override.getBoolean("enabled"));
+                }
+                if (!service.saveModuleState(packageName, update)) {
+                    throw new IllegalStateException("Unable to restore settings for " + packageName);
+                }
+                LSPlantHookBackend.setModuleEnabled(packageName, enabled);
+                restored++;
+            }
+            appendLog("Restored settings for " + restored + " module(s)");
+            return restored;
+        } catch (JSONException | RemoteException e) {
+            throw new IllegalArgumentException("Invalid module backup: " + e.getMessage(), e);
         }
     }
 

@@ -349,6 +349,20 @@ public class BActivityManagerService extends IBActivityManagerService.Stub imple
     }
 
     @Override
+    public void restartApp(String packageName, int userId) {
+        if (packageName == null || packageName.isEmpty() || userId < 0) {
+            throw new IllegalArgumentException("Package name and user ID are required");
+        }
+        Intent launchIntent = BlackBoxCore.getBPackageManager()
+                .getLaunchIntentForPackage(packageName, userId);
+        if (launchIntent == null) {
+            throw new IllegalStateException("No launch activity found for " + packageName);
+        }
+        BProcessManagerService.get().killPackageAsUser(packageName, userId);
+        startActivity(launchIntent, userId);
+    }
+
+    @Override
     public void startActivity(Intent intent, int userId) {
         UserSpace userSpace = getOrCreateSpaceLocked(userId);
         synchronized (userSpace.mStack) {

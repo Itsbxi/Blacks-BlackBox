@@ -63,3 +63,7 @@ Try the same command through Android `Os.execve`/`Os.execv` and confirm it follo
 ## T9: superuser manager
 
 On a supported device, open Superuser and confirm search matches labels and package names; Granted, Denied, and Recent filters show the matching virtual apps. Open an app's details and confirm its grant state and recent request log, then revoke access and confirm the app moves to Denied. Confirm system apps/stubs and imported module APKs are hidden, and that loading the list does not block the UI. The screen must state that virtual apps share the host UID and a grant does not provide isolation.
+
+## T10: Modern LSPosed module manager
+
+On a supported device, import a valid module APK and confirm progress is shown; try APKs missing `module.prop`, both supported entry-list formats, or valid `scope.list` package names and confirm import fails with an actionable error. Configure scope for apps in multiple virtual users, restart a selected app, and confirm the module takes effect on its next launch. Filter activation logs, copy the filtered text, and export it. Export settings to JSON, change module enable/scope values, restore the file, and confirm settings return; module APKs must already be imported because JSON backups contain settings only.

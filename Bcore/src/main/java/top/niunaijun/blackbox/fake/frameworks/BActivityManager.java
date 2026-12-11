@@ -84,6 +84,16 @@ public class BActivityManager extends BlackManager<IBActivityManagerService> {
         }
     }
 
+    public void restartApp(String packageName, int userId) {
+        try {
+            IBActivityManagerService service = getService();
+            if (service == null) throw new IllegalStateException("Activity manager service is unavailable");
+            service.restartApp(packageName, userId);
+        } catch (RemoteException e) {
+            throw new IllegalStateException("Unable to restart " + packageName, e);
+        }
+    }
+
     public void startActivity(Intent intent, int userId) {
         int retryCount = 0;
         final int maxRetries = 3;

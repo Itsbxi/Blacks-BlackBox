@@ -10,6 +10,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 import top.niunaijun.blackbox.BlackBoxCore;
 import top.niunaijun.blackbox.core.system.ISystemService;
@@ -19,6 +20,8 @@ public final class BModuleStateService extends IModuleStateService.Stub implemen
     private static final String KEY_LOG = "activation_logs";
     private static final int MAX_FAILURES = 3;
     private static final int MAX_LOG_LINES = 200;
+    private static final Pattern PACKAGE_NAME_PATTERN =
+            Pattern.compile("[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)+");
     private static final BModuleStateService INSTANCE = new BModuleStateService();
 
     private final Object stateLock = new Object();
@@ -65,7 +68,7 @@ public final class BModuleStateService extends IModuleStateService.Stub implemen
         synchronized (stateLock) {
             SharedPreferences.Editor editor = preferences().edit();
             for (String field : state.keySet()) {
-                if (field == null || field.isEmpty() || field.contains("|")) {
+                if (!isValidStateField(field)) {
                     throw new IllegalArgumentException("Invalid module state field");
                 }
                 String key = packageName + "|" + field;
@@ -285,6 +288,21 @@ public final class BModuleStateService extends IModuleStateService.Stub implemen
     private static void validatePackage(String packageName) {
         if (packageName == null || packageName.isEmpty()) {
             throw new IllegalArgumentException("Module package name is required");
+        }
+    }
+
+    static boolean isValidStateField(String field) {
+        if (field == null || field.isEmpty()) return false;
+        if (!field.contains("|")) return true;
+        String[] parts = field.split("\\|", -1);
+        if (parts.length != 3 || !"scopeOverride".equals(parts[0])
+                || !PACKAGE_NAME_PATTERN.matcher(parts[2]).matches()) {
+            return false;
+        }
+        try {
+            return Integer.parseInt(parts[1]) >= 0;
+        } catch (NumberFormatException e) {
+            return false;
         }
     }
 
