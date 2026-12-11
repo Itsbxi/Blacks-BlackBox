@@ -1,10 +1,12 @@
 package top.niunaijun.blackbox.core.xposed;
 
 import android.app.Application;
+import android.app.AppComponentFactory;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
+import android.os.Build;
 import android.text.TextUtils;
 import android.util.Log;
 
@@ -19,13 +21,18 @@ import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Properties;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Pattern;
 import java.util.Set;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 
 import dalvik.system.DexClassLoader;
+import io.github.libxposed.api.ModuleContextRegistry;
+import io.github.libxposed.api.ModuleLoadedParam;
+import io.github.libxposed.api.ModuleXposedInterface;
 import io.github.libxposed.api.PackageLoadedParam;
+import io.github.libxposed.api.PackageReadyParam;
 import io.github.libxposed.api.XposedInterface;
 import io.github.libxposed.api.XposedModule;
 import io.github.libxposed.api.XposedModuleInterface;
@@ -45,6 +52,8 @@ public final class ModuleManager {
     private static final int MAX_MODULE_FAILURES = 3;
     private static final Pattern PACKAGE_NAME_PATTERN =
             Pattern.compile("[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)+");
+    private static final ConcurrentHashMap<String, List<XposedModuleInterface>> LOADED_MODULES =
+            new ConcurrentHashMap<>();
 
     private ModuleManager() {}
 
@@ -322,11 +331,53 @@ public final class ModuleManager {
         if (application == null || TextUtils.isEmpty(targetPackage)) return;
         for (ModuleInfo module : getModules()) {
             if (!module.enabled || !isScopedForApplication(module.packageName, targetPackage, userId)) continue;
-            loadModule(application, module, targetPackage);
+            loadModule(application, module, targetPackage, userId);
         }
     }
 
-    private static void loadModule(Context targetContext, ModuleInfo module, String targetPackage) {
+    public static void onApplicationCreated(Application application, String targetPackage, int userId) {
+        if (application == null || TextUtils.isEmpty(targetPackage)) return;
+        List<XposedModuleInterface> loaded = LOADED_MODULES.get(processKey(targetPackage, userId));
+        if (loaded == null) return;
+
+        PackageReadyParam param = new PackageReadyParam();
+        param.packageName = targetPackage;
+        param.processName = BActivityThread.getAppProcessName();
+        param.isFirstApplication = targetPackage.equals(param.processName);
+        param.applicationInfo = application.getApplicationInfo();
+        param.classLoader = application.getClassLoader();
+        param.appComponentFactory = getAppComponentFactory(application);
+
+        List<XposedModuleInterface> snapshot;
+        synchronized (loaded) {
+            snapshot = new ArrayList<>(loaded);
+        }
+        for (XposedModuleInterface module : snapshot) {
+            try {
+                module.onPackageReady(param);
+            } catch (Throwable t) {
+                Log.e(TAG, "Module onPackageReady callback failed for " + targetPackage, t);
+            }
+        }
+    }
+
+    private static String processKey(String packageName, int userId) {
+        return userId + ":" + BActivityThread.getAppProcessName() + ":" + packageName;
+    }
+
+    private static AppComponentFactory getAppComponentFactory(Application application) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return null;
+        String className = application.getApplicationInfo().appComponentFactory;
+        if (TextUtils.isEmpty(className)) return new AppComponentFactory();
+        try {
+            Class<?> factoryClass = application.getClassLoader().loadClass(className);
+            return (AppComponentFactory) factoryClass.getDeclaredConstructor().newInstance();
+        } catch (ReflectiveOperationException | ClassCastException e) {
+            throw new IllegalStateException("Unable to create the app component factory", e);
+        }
+    }
+
+    private static void loadModule(Context targetContext, ModuleInfo module, String targetPackage, int userId) {
         File apk = new File(module.apkPath);
         if (!apk.isFile()) {
             recordModuleFailure(module.packageName, targetPackage, "module APK",
@@ -341,7 +392,7 @@ public final class ModuleManager {
             try {
                 moduleContext = targetContext.createPackageContext(module.packageName,
                         Context.CONTEXT_INCLUDE_CODE | Context.CONTEXT_IGNORE_SECURITY);
-                XposedInterface.registerModuleContext(module.packageName, moduleContext);
+                ModuleContextRegistry.register(module.packageName, moduleContext);
             } catch (Throwable t) {
                 appendLog(module.packageName + ": module context unavailable (" + t.getClass().getSimpleName() + ")");
             }
@@ -365,22 +416,41 @@ public final class ModuleManager {
             }
 
             for (String entry : entries) {
+                XposedModuleInterface moduleEntry = null;
+                String lifecycleKey = processKey(targetPackage, userId);
                 try {
                     Class<?> entryClass = loader.loadClass(entry);
                     java.lang.reflect.Constructor<?> constructor = entryClass.getDeclaredConstructor();
                     constructor.setAccessible(true);
                     Object instance = constructor.newInstance();
                     if (instance instanceof XposedModuleInterface) {
-                        ((XposedModuleInterface) instance).init(
-                                new XposedInterface(module.packageName, moduleContext));
-                    }
-                    if (instance instanceof XposedModule) {
+                        moduleEntry = (XposedModuleInterface) instance;
+                        XposedInterface framework = new ModuleXposedInterface(
+                                module.packageName, moduleContext, userId, targetPackage);
+                        List<XposedModuleInterface> loaded = LOADED_MODULES.computeIfAbsent(
+                                lifecycleKey, ignored -> Collections.synchronizedList(new ArrayList<>()));
+                        loaded.add(moduleEntry);
+                        if (instance instanceof XposedModule) {
+                            XposedModuleInterface loadedEntry = moduleEntry;
+                            ((XposedModule) instance).attachFramework(
+                                    framework, () -> loaded.remove(loadedEntry));
+                        }
+                        moduleEntry.init(framework);
+
+                        ModuleLoadedParam moduleParam = new ModuleLoadedParam();
+                        moduleParam.modulePackageName = module.packageName;
+                        moduleParam.modulePath = apk.getAbsolutePath();
+                        moduleParam.processName = BActivityThread.getAppProcessName();
+                        moduleParam.classLoader = loader;
+                        moduleEntry.onModuleLoaded(moduleParam);
+
                         PackageLoadedParam param = new PackageLoadedParam();
                         param.packageName = targetPackage;
                         param.processName = BActivityThread.getAppProcessName();
                         param.classLoader = targetLoader;
                         param.isFirstApplication = targetPackage.equals(param.processName);
-                        ((XposedModule) instance).onPackageLoaded(param);
+                        param.applicationInfo = targetContext.getApplicationInfo();
+                        moduleEntry.onPackageLoaded(param);
                     } else {
                         boolean invoked = invokeLegacy(
                                 entryClass, instance, targetPackage,
@@ -394,6 +464,10 @@ public final class ModuleManager {
                     recordModuleSuccess(module.packageName, targetPackage);
                     appendLog(module.packageName + ": loaded " + entry + " for " + targetPackage);
                 } catch (Throwable t) {
+                    if (moduleEntry != null) {
+                        List<XposedModuleInterface> loaded = LOADED_MODULES.get(lifecycleKey);
+                        if (loaded != null) loaded.remove(moduleEntry);
+                    }
                     recordModuleFailure(module.packageName, targetPackage, entry, t);
                     Log.e(TAG, "Failed to load " + entry + " for " + targetPackage, t);
                     if (!isEnabled(module.packageName)) break;

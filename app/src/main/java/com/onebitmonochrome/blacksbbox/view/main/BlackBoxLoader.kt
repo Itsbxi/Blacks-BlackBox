@@ -180,6 +180,9 @@ class BlackBoxLoader {
                                                 TAG,
                                                 "afterApplicationOnCreate: pkg $packageName, processName $processName"
                                         )
+                                        if (packageName != null && application != null) {
+                                            ModuleManager.onApplicationCreated(application, packageName, userId)
+                                        }
                                         RockerManager.init(application, userId)
                                     } catch (e: Exception) {
                                         Log.e(

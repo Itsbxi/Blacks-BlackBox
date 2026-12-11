@@ -1,5 +1,5 @@
 T1 DONE — XposedInterface.hook() delegates to LSPlant 6.4; Java, native, APK packaging, and instrumentation-test compilation pass. Device test pending (see docs/TESTING.md).
-T2 PARTIAL — Partial libxposed compatibility changes are preserved in stash@{0}; API 101/102 alignment and callbacks are incomplete.
+T2 DONE — API 101/102 hook-builder bridge, API-compiled sample module, and module/package-ready callbacks are wired; instrumentation test compiles (device execution remains pending).
 T3 PARTIAL — Legacy load-package adapter types exist; XposedBridge, XposedHelpers, XC_MethodHook, and zygote-init mapping are incomplete.
 T4 PARTIAL — Failure state/reason handling exists, but failure-counter tests and complete per-module isolation are missing.
 T5 TODO — VirtualRootManager and ModuleManager still store shared state/logs in SharedPreferences.

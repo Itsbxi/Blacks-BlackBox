@@ -13,20 +13,11 @@ import org.junit.runner.RunWith;
 public class HookBackendInstrumentedTest {
     @Test
     public void interceptsAndUnhooksAnArtMethod() throws Throwable {
-        XposedInterface framework = new XposedInterface();
+        XposedInterface framework = new ModuleXposedInterface("test.module", null, 0, "test.target");
         Sample target = new Sample();
         Method invocation = Sample.class.getDeclaredMethod("value", int.class);
-        XposedInterface.HookUnhook handle = framework.hook(
-                invocation,
-                new XposedInterface.MethodHook() {
-                    @Override
-                    public void beforeHookedMethod(XposedInterface.MethodHookParam param) {
-                        param.setResult((Integer) param.args[0] + 41);
-                    }
-
-                    @Override
-                    public void afterHookedMethod(XposedInterface.MethodHookParam param) {}
-                });
+        XposedInterface.HookHandle handle = framework.hook(invocation)
+                .intercept(chain -> (Integer) chain.getArg(0) + 41);
         try {
             assertEquals(42, invocation.invoke(target, 1));
         } finally {
