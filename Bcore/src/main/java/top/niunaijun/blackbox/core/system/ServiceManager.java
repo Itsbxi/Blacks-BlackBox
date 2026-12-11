@@ -16,6 +16,7 @@ import top.niunaijun.blackbox.core.system.pm.BPackageManagerService;
 
 import top.niunaijun.blackbox.core.system.user.BUserManagerService;
 import top.niunaijun.blackbox.core.system.xposed.BVirtualRootSettingsService;
+import top.niunaijun.blackbox.core.system.xposed.BModuleStateService;
 
 
 public class ServiceManager {
@@ -30,6 +31,7 @@ public class ServiceManager {
     public static final String LOCATION_MANAGER = "location_manager";
     public static final String NOTIFICATION_MANAGER = "notification_manager";
     public static final String VIRTUAL_ROOT_SETTINGS = "virtual_root_settings";
+    public static final String MODULE_STATE = "module_state";
 
     private final Map<String, IBinder> mCaches = new HashMap<>();
 
@@ -59,6 +61,7 @@ public class ServiceManager {
         mCaches.put(LOCATION_MANAGER, BLocationManagerService.get());
         mCaches.put(NOTIFICATION_MANAGER, BNotificationManagerService.get());
         mCaches.put(VIRTUAL_ROOT_SETTINGS, BVirtualRootSettingsService.get());
+        mCaches.put(MODULE_STATE, BModuleStateService.get());
     }
 
     public IBinder getServiceInternal(String name) {
@@ -76,5 +79,6 @@ public class ServiceManager {
         BlackBoxCore.get().getService(LOCATION_MANAGER);
         BlackBoxCore.get().getService(NOTIFICATION_MANAGER);
         BlackBoxCore.get().getService(VIRTUAL_ROOT_SETTINGS);
+        BlackBoxCore.get().getService(MODULE_STATE);
     }
 }

@@ -3,10 +3,11 @@ package top.niunaijun.blackbox.core.xposed;
 import android.app.Application;
 import android.app.AppComponentFactory;
 import android.content.Context;
-import android.content.SharedPreferences;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.os.Build;
+import android.os.Bundle;
+import android.os.RemoteException;
 import android.text.TextUtils;
 import android.util.Log;
 
@@ -37,6 +38,8 @@ import io.github.libxposed.api.PackageReadyParam;
 import io.github.libxposed.api.XposedInterface;
 import io.github.libxposed.api.XposedModule;
 import io.github.libxposed.api.XposedModuleInterface;
+import top.niunaijun.blackbox.core.system.ServiceManager;
+import top.niunaijun.blackbox.core.system.xposed.IModuleStateService;
 import de.robv.android.xposed.IXposedHookLoadPackage;
 import de.robv.android.xposed.IXposedHookZygoteInit;
 import de.robv.android.xposed.XC_LoadPackage;
@@ -50,9 +53,6 @@ import top.niunaijun.blackbox.utils.BzFileUtils;
 
 public final class ModuleManager {
     public static final String TAG = "ModernLSPosed";
-    private static final String PREF_NAME = "modern_lsposed_modules";
-    private static final String KEY_LOG = "activation_logs";
-    private static final int MAX_MODULE_FAILURES = 3;
     private static final Pattern PACKAGE_NAME_PATTERN =
             Pattern.compile("[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)+");
     private static final ConcurrentHashMap<String, List<LoadedModule>> LOADED_MODULES =
@@ -88,20 +88,6 @@ public final class ModuleManager {
         }
     }
 
-    static final class FailureUpdate {
-        final int count;
-        final boolean disable;
-        final String status;
-        final String reason;
-
-        private FailureUpdate(int count, boolean disable, String status, String reason) {
-            this.count = count;
-            this.disable = disable;
-            this.status = status;
-            this.reason = reason;
-        }
-    }
-
     public static File getModuleDirectory() {
         File dir = new File(BEnvironment.getCacheDir(), "lsposed_modules");
         BzFileUtils.mkdirs(dir);
@@ -109,17 +95,19 @@ public final class ModuleManager {
     }
 
     public static List<ModuleInfo> getModules() {
-        Context context = BlackBoxCore.getContext();
-        if (context == null) return Collections.emptyList();
-        SharedPreferences prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
-        List<ModuleInfo> result = new ArrayList<>();
-        for (String packageName : prefs.getAll().keySet()) {
-            if (packageName.equals(KEY_LOG)) continue;
-            ModuleInfo info = readModule(prefs, packageName);
-            if (info != null && info.apkPath != null) result.add(info);
+        try {
+            Bundle modules = stateService().getModules();
+            List<ModuleInfo> result = new ArrayList<>();
+            for (String packageName : modules.keySet()) {
+                Bundle state = modules.getBundle(packageName);
+                ModuleInfo info = readModule(state, packageName);
+                if (info != null && info.apkPath != null) result.add(info);
+            }
+            Collections.sort(result, (a, b) -> a.name.compareToIgnoreCase(b.name));
+            return result;
+        } catch (RemoteException e) {
+            throw new IllegalStateException("Unable to read module state", e);
         }
-        Collections.sort(result, (a, b) -> a.name.compareToIgnoreCase(b.name));
-        return result;
     }
 
     public static ModuleInfo importModule(InputStream source) throws Exception {
@@ -202,20 +190,25 @@ public final class ModuleManager {
             appendLog("Could not install module package " + packageName + ": " + t.getClass().getSimpleName());
         }
 
-        SharedPreferences prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
-        SharedPreferences.Editor editor = prefs.edit();
-        editor.putString(packageName + "|apk", installed.getAbsolutePath());
-        editor.putString(packageName + "|name", first(prop.getProperty("name"),
+        IModuleStateService stateService = stateService();
+        Bundle existingState = stateService.getModuleState(packageName);
+        Bundle state = new Bundle();
+        state.putString("apk", installed.getAbsolutePath());
+        state.putString("name", first(prop.getProperty("name"),
                 pi.applicationInfo != null ? pi.applicationInfo.loadLabel(pm).toString() : packageName));
-        editor.putString(packageName + "|version", first(prop.getProperty("version"), pi.versionName));
-        editor.putString(packageName + "|description", prop.getProperty("description", ""));
-        editor.putInt(packageName + "|apiLevel", parseApiLevel(prop));
-        editor.putBoolean(packageName + "|enabled", true);
-        editor.putStringSet(packageName + "|defaultScopes", scope);
-        if (!prefs.contains(packageName + "|scopes")) editor.putStringSet(packageName + "|scopes", scope);
-        if (!editor.commit()) throw new IllegalStateException("Unable to persist imported module");
+        state.putString("version", first(prop.getProperty("version"), pi.versionName));
+        state.putString("description", prop.getProperty("description", ""));
+        state.putInt("apiLevel", parseApiLevel(prop));
+        state.putBoolean("enabled", true);
+        state.putStringArrayList("defaultScopes", new ArrayList<>(scope));
+        if (!existingState.containsKey("scopes")) {
+            state.putStringArrayList("scopes", new ArrayList<>(scope));
+        }
+        if (!stateService.saveModuleState(packageName, state)) {
+            throw new IllegalStateException("Unable to persist imported module");
+        }
         appendLog("Imported " + packageName);
-        return readModule(prefs, packageName);
+        return readModule(stateService.getModuleState(packageName), packageName);
         } finally {
             if (temp.exists() && !temp.delete()) {
                 Log.w(TAG, "Unable to delete temporary module APK " + temp);
@@ -246,64 +239,53 @@ public final class ModuleManager {
         return TextUtils.isEmpty(a) ? (TextUtils.isEmpty(b) ? "" : b) : a;
     }
 
-    private static ModuleInfo readModule(SharedPreferences prefs, String packageName) {
-        if (!prefs.contains(packageName + "|apk")) return null;
+    private static ModuleInfo readModule(Bundle state, String packageName) {
+        if (state == null || !state.containsKey("apk")) return null;
         ModuleInfo info = new ModuleInfo();
         info.packageName = packageName;
-        info.apkPath = prefs.getString(packageName + "|apk", null);
-        info.name = prefs.getString(packageName + "|name", packageName);
-        info.version = prefs.getString(packageName + "|version", "");
-        info.description = prefs.getString(packageName + "|description", "");
-        info.apiLevel = prefs.getInt(packageName + "|apiLevel", -1);
-        info.enabled = prefs.getBoolean(packageName + "|enabled", true);
-        info.defaultScopes = new LinkedHashSet<>(prefs.getStringSet(packageName + "|defaultScopes", Collections.emptySet()));
-        info.scopes = new LinkedHashSet<>(prefs.getStringSet(packageName + "|scopes", info.defaultScopes));
-        info.lastLoadStatus = prefs.getString(packageName + "|lastStatus", "");
-        info.failureReason = prefs.getString(packageName + "|failureReason", "");
+        info.apkPath = state.getString("apk");
+        info.name = state.getString("name", packageName);
+        info.version = state.getString("version", "");
+        info.description = state.getString("description", "");
+        info.apiLevel = state.getInt("apiLevel", -1);
+        info.enabled = state.getBoolean("enabled", true);
+        ArrayList<String> defaultScopes = state.getStringArrayList("defaultScopes");
+        info.defaultScopes = new LinkedHashSet<>(
+                defaultScopes == null ? Collections.emptyList() : defaultScopes);
+        ArrayList<String> scopes = state.getStringArrayList("scopes");
+        info.scopes = new LinkedHashSet<>(scopes == null ? info.defaultScopes : scopes);
+        info.lastLoadStatus = state.getString("lastStatus", "");
+        info.failureReason = state.getString("failureReason", "");
         return info;
     }
 
     public static void setEnabled(String packageName, boolean enabled) {
-        Context context = BlackBoxCore.getContext();
-        if (context == null) throw new IllegalStateException("BlackBoxCore context is not initialized");
-        SharedPreferences.Editor editor = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).edit()
-                .putBoolean(packageName + "|enabled", enabled);
-        if (enabled) {
-            editor.putInt(packageName + "|failureCount", 0)
-                    .putString(packageName + "|lastStatus", "Enabled; waiting for next app launch")
-                    .remove(packageName + "|failureReason");
+        try {
+            stateService().setModuleEnabled(packageName, enabled);
+        } catch (RemoteException e) {
+            throw new IllegalStateException("Unable to persist module enabled state", e);
         }
-        boolean saved = editor.commit();
-        if (!saved) throw new IllegalStateException("Unable to persist module enabled state");
         LSPlantHookBackend.setModuleEnabled(packageName, enabled);
     }
 
     public static void setScopes(String packageName, Set<String> scopes) {
-        Context context = BlackBoxCore.getContext();
-        if (context == null) throw new IllegalStateException("BlackBoxCore context is not initialized");
         if (TextUtils.isEmpty(packageName) || scopes == null) {
             throw new IllegalArgumentException("Module package and scopes are required");
         }
-        boolean saved = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).edit()
-                .putStringSet(packageName + "|scopes", new LinkedHashSet<>(scopes))
-                .commit();
-        if (!saved) throw new IllegalStateException("Unable to persist module scopes");
-    }
-
-    private static String scopeOverrideKey(String modulePackage, String targetPackage, int userId) {
-        return modulePackage + "|scopeOverride|" + userId + "|" + targetPackage;
+        try {
+            stateService().setScopes(packageName, scopes.toArray(new String[0]));
+        } catch (RemoteException e) {
+            throw new IllegalStateException("Unable to persist module scopes", e);
+        }
     }
 
     public static boolean isScopedForApplication(String modulePackage, String targetPackage, int userId) {
-        Context context = BlackBoxCore.getContext();
-        if (context == null || TextUtils.isEmpty(modulePackage) || TextUtils.isEmpty(targetPackage)) return false;
-        SharedPreferences prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
-        String overrideKey = scopeOverrideKey(modulePackage, targetPackage, userId);
-        ModuleInfo module = readModule(prefs, modulePackage);
-        Boolean override = prefs.contains(overrideKey)
-                ? prefs.getBoolean(overrideKey, false)
-                : null;
-        return module != null && resolveScope(module.scopes, override, targetPackage);
+        if (TextUtils.isEmpty(modulePackage) || TextUtils.isEmpty(targetPackage)) return false;
+        try {
+            return stateService().isScopedForApplication(modulePackage, targetPackage, userId);
+        } catch (RemoteException e) {
+            throw new IllegalStateException("Unable to read module scope", e);
+        }
     }
 
     static boolean resolveScope(Set<String> scopes, Boolean userOverride, String targetPackage) {
@@ -313,55 +295,60 @@ public final class ModuleManager {
     }
 
     public static void setScopeForApplication(String modulePackage, String targetPackage, int userId, boolean enabled) {
-        Context context = BlackBoxCore.getContext();
-        if (context == null) throw new IllegalStateException("BlackBoxCore context is not initialized");
         if (TextUtils.isEmpty(modulePackage) || TextUtils.isEmpty(targetPackage) || userId < 0) {
             throw new IllegalArgumentException("Module, target package, and user ID are required");
         }
-        boolean saved = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).edit()
-                .putBoolean(scopeOverrideKey(modulePackage, targetPackage, userId), enabled)
-                .commit();
-        if (!saved) throw new IllegalStateException("Unable to persist LSPosed module scope");
+        try {
+            stateService().setScopeForApplication(modulePackage, targetPackage, userId, enabled);
+        } catch (RemoteException e) {
+            throw new IllegalStateException("Unable to persist LSPosed module scope", e);
+        }
     }
 
     public static void removeModule(String packageName) {
         Context context = BlackBoxCore.getContext();
-        SharedPreferences prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
-        ModuleInfo info = readModule(prefs, packageName);
+        if (context == null) throw new IllegalStateException("BlackBoxCore context is not initialized");
+        ModuleInfo info;
+        try {
+            info = readModule(stateService().getModuleState(packageName), packageName);
+        } catch (RemoteException e) {
+            throw new IllegalStateException("Unable to read module state", e);
+        }
         if (info != null && info.apkPath != null) new File(info.apkPath).delete();
         try {
             for (BUserInfo user : BlackBoxCore.get().getUsers()) {
                 BlackBoxCore.get().uninstallPackageAsUser(packageName, user.id);
             }
         } catch (Throwable ignored) {}
-        SharedPreferences.Editor editor = prefs.edit();
-        for (String key : new ArrayList<>(prefs.getAll().keySet())) {
-            if (key.startsWith(packageName + "|")) editor.remove(key);
+        try {
+            if (!stateService().removeModuleState(packageName)) {
+                throw new IllegalStateException("Unable to remove module state");
+            }
+        } catch (RemoteException e) {
+            throw new IllegalStateException("Unable to remove module state", e);
         }
-        editor.apply();
         appendLog("Removed " + packageName);
     }
 
     public static void appendLog(String message) {
-        Context context = BlackBoxCore.getContext();
-        if (context == null) return;
-        SharedPreferences prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
-        Set<String> old = prefs.getStringSet(KEY_LOG, Collections.emptySet());
-        List<String> lines = new ArrayList<>(old);
-        lines.add(System.currentTimeMillis() + " " + message);
-        while (lines.size() > 200) lines.remove(0);
-        prefs.edit().putStringSet(KEY_LOG, new LinkedHashSet<>(lines)).apply();
+        try {
+            stateService().appendLog(message);
+        } catch (RemoteException e) {
+            throw new IllegalStateException("Unable to append module log", e);
+        }
     }
 
     public static List<String> getLogs() {
-        Context context = BlackBoxCore.getContext();
-        if (context == null) return Collections.emptyList();
-        Set<String> logs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-                .getStringSet(KEY_LOG, Collections.emptySet());
-        List<String> result = new ArrayList<>(logs);
-        Collections.sort(result);
-        Collections.reverse(result);
-        return result;
+        try {
+            String[] logs = stateService().getLogs();
+            List<String> result = new ArrayList<>();
+            Collections.addAll(result, logs);
+            Collections.sort(result);
+            Collections.reverse(result);
+            return result;
+        } catch (RemoteException e) {
+            throw new IllegalStateException("Unable to read module logs", e);
+        }
     }
 
     public static void loadForApplication(Application application, String targetPackage, int userId) {
@@ -555,57 +542,37 @@ public final class ModuleManager {
 
     private static void recordModuleFailure(String packageName, String targetPackage,
                                             String entry, Throwable failure) {
-        Context context = BlackBoxCore.getContext();
-        if (context == null) return;
-        SharedPreferences prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
-        String countKey = packageName + "|failureCount";
-        FailureUpdate update = nextFailure(prefs.getInt(countKey, 0), entry, targetPackage, failure);
-        SharedPreferences.Editor editor = prefs.edit()
-                .putInt(countKey, update.count)
-                .putString(packageName + "|lastStatus", update.status)
-                .putString(packageName + "|failureReason", update.reason);
-        if (update.disable) {
-            editor.putBoolean(packageName + "|enabled", false);
-        }
-        boolean saved = editor.commit();
-        if (!saved) {
-            Log.e(TAG, "Unable to save module failure state for " + packageName);
-        } else if (update.disable) {
-            LSPlantHookBackend.setModuleEnabled(packageName, false);
-        }
-        appendLog(packageName + ": failed " + entry + " (" + failure.getClass().getSimpleName() + ")");
-        if (update.count == MAX_MODULE_FAILURES) {
-            appendLog(packageName + ": disabled after repeated load failures");
-        }
-    }
-
-    static FailureUpdate nextFailure(int previousCount, String entry, String targetPackage,
-                                     Throwable failure) {
         if (failure == null) throw new IllegalArgumentException("Failure is required");
-        int failures = previousCount + 1;
-        String message = failure.getMessage();
-        String reason = entry + " for " + targetPackage + ": "
-                + failure.getClass().getSimpleName()
-                + (message == null || message.isEmpty() ? "" : " - " + message);
-        if (reason.length() > 240) reason = reason.substring(0, 240);
-        return new FailureUpdate(failures, failures >= MAX_MODULE_FAILURES,
-                "Load failed (" + failures + " failures)", reason);
+        try {
+            stateService().recordFailure(packageName, targetPackage, entry,
+                    failure.getClass().getSimpleName(), failure.getMessage());
+        } catch (RemoteException e) {
+            throw new IllegalStateException("Unable to record module failure for " + packageName, e);
+        }
     }
 
     private static void recordModuleSuccess(String packageName, String targetPackage) {
-        Context context = BlackBoxCore.getContext();
-        if (context == null) return;
-        boolean saved = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).edit()
-                .putString(packageName + "|lastStatus", "Loaded for " + targetPackage)
-                .remove(packageName + "|failureReason")
-                .commit();
-        if (!saved) Log.e(TAG, "Unable to save module success state for " + packageName);
+        try {
+            stateService().recordSuccess(packageName, targetPackage);
+        } catch (RemoteException e) {
+            throw new IllegalStateException("Unable to record module success for " + packageName, e);
+        }
     }
 
     private static boolean isEnabled(String packageName) {
-        Context context = BlackBoxCore.getContext();
-        return context != null && context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-                .getBoolean(packageName + "|enabled", false);
+        try {
+            return stateService().isModuleEnabled(packageName);
+        } catch (RemoteException e) {
+            throw new IllegalStateException("Unable to read module enabled state", e);
+        }
+    }
+
+    private static IModuleStateService stateService() {
+        android.os.IBinder binder = BlackBoxCore.get().getService(ServiceManager.MODULE_STATE);
+        if (binder == null || !binder.isBinderAlive()) {
+            throw new IllegalStateException("Module state service is unavailable");
+        }
+        return IModuleStateService.Stub.asInterface(binder);
     }
 
     private static List<String> readEntryList(File apk) throws Exception {

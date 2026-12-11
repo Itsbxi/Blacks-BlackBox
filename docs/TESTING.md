@@ -27,3 +27,14 @@ On a supported device, install two scoped test modules: one that throws from a l
 ## T5a: virtual-root Binder state
 
 On a supported device, enable and disable virtual root for an app while that app is running in a separate process. Confirm the process receives the Binder callback, updates its cached state and native flag immediately, and that relaunching the app reads the persisted value from the system service.
+
+## T5b: module-state Binder service
+
+On a supported device:
+
+1. Import a module, change its enabled state and scopes, then force-stop and relaunch the manager; confirm the values persist.
+2. Load a test module that fails during initialization three times; confirm the service records the failure reason and disables the module.
+3. Generate module log entries, remove a module, and confirm its metadata/scopes are removed while the activation log remains available.
+4. With the manager and a target app in separate processes, change a module scope and confirm the target process observes the service-backed state on its next module load.
+
+`ModuleManager` and `VirtualRootManager` should not read manager state directly from `SharedPreferences`; persistence is accessed through the system Binder services.
