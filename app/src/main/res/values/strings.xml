@@ -15,6 +15,22 @@
     <string name="device_spoofing">Device Spoofing</string>
     <string name="modules_lsposed">Modules (LSPosed)</string>
     <string name="superuser_manager">Superuser</string>
+    <string name="superuser_search">Search apps</string>
+    <string name="superuser_granted">Granted</string>
+    <string name="superuser_denied">Denied</string>
+    <string name="superuser_prompt_first_use">Prompt on first use</string>
+    <string name="superuser_allow_once">Allow once</string>
+    <string name="superuser_timed_grant">Allow until %1$s</string>
+    <string name="superuser_always_allow">Always allow</string>
+    <string name="superuser_app_details">Virtual su access: %1$s\n\nRecent requests:\n%2$s</string>
+    <string name="superuser_no_recent_requests">No recent requests</string>
+    <string name="superuser_revoke">Revoke</string>
+    <string-array name="superuser_filters">
+        <item>All apps</item>
+        <item>Granted</item>
+        <item>Denied</item>
+        <item>Recent</item>
+    </string-array>
     <string name="app_virtual_root_enable">Enable Virtual Root</string>
     <string name="app_virtual_root_disable">Disable Virtual Root</string>
     <string name="module_import">Import module APK</string>
