@@ -3,6 +3,8 @@ package top.niunaijun.blackbox.fake.service.libcore;
 import android.os.Process;
 
 import java.lang.reflect.Method;
+import java.io.IOException;
+import java.util.Arrays;
 
 import black.libcore.io.BRLibcore;
 import top.niunaijun.blackbox.BlackBoxCore;
@@ -13,6 +15,9 @@ import top.niunaijun.blackbox.fake.hook.ClassInvocationStub;
 import top.niunaijun.blackbox.fake.hook.MethodHook;
 import top.niunaijun.blackbox.fake.hook.ProxyMethod;
 import top.niunaijun.blackbox.utils.Reflector;
+import top.niunaijun.blackbox.core.NativeCore;
+import top.niunaijun.blackbox.core.xposed.SuAuthorizationHooks;
+import top.niunaijun.blackbox.core.xposed.SuGrantPolicy;
 import top.niunaijun.blackbox.core.xposed.VirtualRootManager;
 
 
@@ -47,6 +52,7 @@ public class OsStub extends ClassInvocationStub {
     public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
         Object[] invokeArgs = args;
         boolean suExec = false;
+        String suCommand = "";
         if (method != null && (method.getName().equals("execve") || method.getName().equals("execv"))) {
             if (args != null && args.length > 1) {
                 String filename = args[0] instanceof String ? (String) args[0] : null;
@@ -54,6 +60,22 @@ public class OsStub extends ClassInvocationStub {
                 suExec = VirtualRootManager.isSuCommand(filename)
                         || (argv != null && argv.length > 0
                         && VirtualRootManager.isSuCommand(argv[0]));
+                if (suExec) {
+                    suCommand = (filename == null ? "" : filename) + " "
+                            + (argv == null ? "" : Arrays.toString(argv));
+                }
+            }
+        }
+        if (suExec && !SuAuthorizationHooks.isAuthorizedExecInProgress()) {
+            SuGrantPolicy policy = VirtualRootManager.requestSuAuthorization(suCommand);
+            if (policy == SuGrantPolicy.DENY) throw new IOException("Virtual su request denied");
+            boolean previousState = VirtualRootManager.isCurrentProcessEnabled();
+            NativeCore.updateVirtualRootState(true,
+                    policy == SuGrantPolicy.ONCE || !previousState);
+            try {
+                return super.invoke(proxy, method, invokeArgs);
+            } finally {
+                NativeCore.updateVirtualRootState(previousState, false);
             }
         }
         if (!suExec && invokeArgs != null) {

@@ -29,6 +29,9 @@ static int new_execve(const char *filename, char *const argv[], char *const envp
             errno = EPERM;
             return -1;
         }
+        if (virtualRootOnce.exchange(false, std::memory_order_acq_rel)) {
+            virtualRootEnabled.store(false, std::memory_order_release);
+        }
         std::vector<std::string> parsedArguments =
                 blackbox::virtualroot::makeSuShellArguments(argv);
         std::vector<char *> shellArgs;

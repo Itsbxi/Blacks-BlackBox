@@ -1,8 +1,10 @@
 package top.niunaijun.blackbox.core.xposed;
 
 import android.content.Context;
+import android.content.Intent;
 import android.os.IBinder;
 import android.os.RemoteException;
+import android.os.Bundle;
 import android.util.Log;
 
 import java.util.Map;
@@ -17,6 +19,7 @@ import top.niunaijun.blackbox.core.system.xposed.IVirtualRootSettingsService;
 
 public final class VirtualRootManager {
     private static final String TAG = "VirtualRootManager";
+    public static final long SU_PROMPT_TIMEOUT_MILLIS = 30_000L;
     private static final Map<String, Boolean> ENABLED_CACHE = new ConcurrentHashMap<>();
     private static final Object SERVICE_LOCK = new Object();
     private static volatile IBinder serviceBinder;
@@ -76,6 +79,108 @@ public final class VirtualRootManager {
                 && BActivityThread.getUserId() == userId
                 && packageName.equals(BActivityThread.getAppPackageName())) {
             NativeCore.updateVirtualRootState(enabled);
+        }
+    }
+
+    public static Bundle getSuGrant(int userId, String packageName) {
+        try {
+            return getService().getSuGrant(userId, packageName);
+        } catch (RemoteException e) {
+            throw new IllegalStateException("Unable to read virtual su grant", e);
+        }
+    }
+
+    public static void setSuGrant(
+            int userId, String packageName, SuGrantPolicy policy, int durationMinutes) {
+        if (policy == null) throw new IllegalArgumentException("Grant policy is required");
+        try {
+            getService().setSuGrant(userId, packageName, policy.getValue(), durationMinutes);
+        } catch (RemoteException e) {
+            throw new IllegalStateException("Unable to persist virtual su grant", e);
+        }
+    }
+
+    public static SuGrantPolicy requestSuAuthorization(String command) {
+        if (!BActivityThread.isThreadInit()) {
+            throw new IllegalStateException("Virtual app process is not initialized");
+        }
+        int userId = BActivityThread.getUserId();
+        String packageName = BActivityThread.getAppPackageName();
+        if (packageName == null || packageName.isEmpty()) {
+            throw new IllegalStateException("Virtual app package is unavailable");
+        }
+        try {
+            IVirtualRootSettingsService settings = getService();
+            Bundle request = settings.beginSuRequest(userId, packageName, command);
+            if (!request.getBoolean("promptRequired", false)) {
+                return SuGrantPolicy.fromValue(request.getInt("policy", SuGrantPolicy.DENY.getValue()));
+            }
+
+            String requestId = request.getString("requestId");
+            if (requestId == null || requestId.isEmpty()) {
+                throw new IllegalStateException("Su prompt request has no ID");
+            }
+            Context context = BlackBoxCore.getContext();
+            if (context == null) throw new IllegalStateException("BlackBoxCore context is not initialized");
+            Intent prompt = new Intent()
+                    .setClassName(context.getPackageName(),
+                            context.getPackageName() + ".view.superuser.SuRequestActivity")
+                    .putExtra("requestId", requestId)
+                    .putExtra("userId", userId)
+                    .putExtra("packageName", packageName)
+                    .putExtra("command", command)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            try {
+                context.startActivity(prompt);
+            } catch (RuntimeException e) {
+                try {
+                    settings.resolveSuRequest(
+                            requestId, SuGrantPolicy.DENY.getValue(), 0);
+                } catch (RemoteException resolveFailure) {
+                    e.addSuppressed(resolveFailure);
+                }
+                throw new IllegalStateException("Unable to show virtual su prompt", e);
+            }
+            Bundle decision = settings.awaitSuRequest(requestId);
+            return SuGrantPolicy.fromValue(
+                    decision.getInt("policy", SuGrantPolicy.DENY.getValue()));
+        } catch (RemoteException e) {
+            throw new IllegalStateException("Unable to authorize virtual su request", e);
+        }
+    }
+
+    public static boolean resolveSuRequest(
+            String requestId, SuGrantPolicy policy, int durationMinutes) {
+        if (policy == null) throw new IllegalArgumentException("Grant policy is required");
+        try {
+            return getService().resolveSuRequest(
+                    requestId, policy.getValue(), durationMinutes);
+        } catch (RemoteException e) {
+            throw new IllegalStateException("Unable to resolve virtual su request", e);
+        }
+    }
+
+    public static String[] getSuAuditLog() {
+        try {
+            return getService().getSuAuditLog();
+        } catch (RemoteException e) {
+            throw new IllegalStateException("Unable to read virtual su audit log", e);
+        }
+    }
+
+    public static boolean isNotifyOnSu() {
+        try {
+            return getService().isNotifyOnSu();
+        } catch (RemoteException e) {
+            throw new IllegalStateException("Unable to read notify-on-su setting", e);
+        }
+    }
+
+    public static void setNotifyOnSu(boolean enabled) {
+        try {
+            getService().setNotifyOnSu(enabled);
+        } catch (RemoteException e) {
+            throw new IllegalStateException("Unable to update notify-on-su setting", e);
         }
     }
 

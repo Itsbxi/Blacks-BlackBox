@@ -11,6 +11,7 @@
 #define VMCORE_CLASS "top/niunaijun/blackbox/core/NativeCore"
 
 extern std::atomic<bool> virtualRootEnabled;
+extern std::atomic<bool> virtualRootOnce;
 
 class BoxCore {
 public:

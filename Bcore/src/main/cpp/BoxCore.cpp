@@ -37,6 +37,7 @@ struct {
 } VMEnv;
 
 std::atomic<bool> virtualRootEnabled(false);
+std::atomic<bool> virtualRootOnce(false);
 
 namespace {
 std::once_flag lsplantInitOnce;
@@ -166,8 +167,11 @@ void init(JNIEnv *env, jobject clazz, jint api_level) {
     JniHook::InitJniHook(env, api_level);
 }
 
-void nativeSetVirtualRootEnabled(JNIEnv *env, jclass clazz, jboolean enabled) {
+void nativeSetVirtualRootEnabled(
+        JNIEnv *env, jclass clazz, jboolean enabled, jboolean oneShot) {
     virtualRootEnabled.store(enabled == JNI_TRUE, std::memory_order_release);
+    virtualRootOnce.store(enabled == JNI_TRUE && oneShot == JNI_TRUE,
+                          std::memory_order_release);
 }
 
 jobject nativeHookMethod(JNIEnv *env, jclass clazz, jobject target,
@@ -272,7 +276,7 @@ static JNINativeMethod gMethods[] = {
         {"addIORule",  "(Ljava/lang/String;Ljava/lang/String;)V", (void *) addIORule},
         {"enableIO",   "()V",                                     (void *) enableIO},
         {"nativeInit", "(I)V",                                    (void *) init},
-        {"nativeSetVirtualRootEnabled", "(Z)V",                   (void *) nativeSetVirtualRootEnabled},
+        {"nativeSetVirtualRootEnabled", "(ZZ)V",                  (void *) nativeSetVirtualRootEnabled},
         {"hookMethod", "(Ljava/lang/reflect/Method;Ljava/lang/Object;Ljava/lang/reflect/Method;)Ljava/lang/reflect/Method;", (void *) nativeHookMethod},
         {"unhookMethod", "(Ljava/lang/reflect/Method;)Z", (void *) nativeUnhookMethod},
         {"deoptimizeMethod", "(Ljava/lang/reflect/Method;)Z", (void *) nativeDeoptimizeMethod},

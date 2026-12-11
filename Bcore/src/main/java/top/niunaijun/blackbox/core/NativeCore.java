@@ -43,7 +43,7 @@ public class NativeCore {
     private static native void nativeInit(int apiLevel);
 
     @Keep
-    private static native void nativeSetVirtualRootEnabled(boolean enabled);
+    private static native void nativeSetVirtualRootEnabled(boolean enabled, boolean oneShot);
 
     @Keep
     public static native Method hookMethod(Method target, Object hooker, Method callback);
@@ -55,7 +55,11 @@ public class NativeCore {
     public static native boolean deoptimizeMethod(Method target);
 
     public static void updateVirtualRootState(boolean enabled) {
-        if (nativeInitialized) nativeSetVirtualRootEnabled(enabled);
+        updateVirtualRootState(enabled, false);
+    }
+
+    public static void updateVirtualRootState(boolean enabled, boolean oneShot) {
+        if (nativeInitialized) nativeSetVirtualRootEnabled(enabled, oneShot);
     }
 
     public static native void enableIO();

@@ -3,7 +3,9 @@ package com.onebitmonochrome.blacksbbox.view.superuser
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
+import android.os.Build
 import android.os.Bundle
+import android.content.pm.PackageManager
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
@@ -26,6 +28,7 @@ import top.niunaijun.blackbox.core.xposed.VirtualRootManager
 class SuperuserManagerActivity : BaseActivity() {
     private val binding: ActivitySuperuserBinding by inflate()
     private lateinit var adapter: AppAdapter
+    private var pendingNotifyPermission = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -35,6 +38,7 @@ class SuperuserManagerActivity : BaseActivity() {
         val userId = currentUserID()
         adapter = AppAdapter(userId)
         binding.recyclerView.adapter = adapter
+        bindNotifyOnSuSwitch()
         lifecycleScope.launch {
             try {
                 val apps = withContext(Dispatchers.IO) {
@@ -53,6 +57,75 @@ class SuperuserManagerActivity : BaseActivity() {
                     android.widget.Toast.LENGTH_LONG
                 ).show()
             }
+        }
+    }
+
+    private fun bindNotifyOnSuSwitch() {
+        lifecycleScope.launch {
+            try {
+                val enabled = withContext(Dispatchers.IO) {
+                    VirtualRootManager.isNotifyOnSu()
+                }
+                binding.notifyOnSu.setOnCheckedChangeListener(null)
+                binding.notifyOnSu.isChecked = enabled
+                binding.notifyOnSu.setOnCheckedChangeListener { _, checked ->
+                    if (checked && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                        && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
+                        != PackageManager.PERMISSION_GRANTED) {
+                        pendingNotifyPermission = true
+                        requestPermissions(
+                            arrayOf(android.Manifest.permission.POST_NOTIFICATIONS),
+                            NOTIFY_PERMISSION_REQUEST
+                        )
+                    } else {
+                        updateNotifyOnSu(checked)
+                    }
+                }
+            } catch (e: Exception) {
+                android.widget.Toast.makeText(
+                    this@SuperuserManagerActivity,
+                    "Could not load notification setting: ${e.message}",
+                    android.widget.Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+    }
+
+    private fun updateNotifyOnSu(enabled: Boolean) {
+        lifecycleScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    VirtualRootManager.setNotifyOnSu(enabled)
+                }
+            } catch (e: Exception) {
+                android.widget.Toast.makeText(
+                    this@SuperuserManagerActivity,
+                    "Could not update notification setting: ${e.message}",
+                    android.widget.Toast.LENGTH_LONG
+                ).show()
+                binding.notifyOnSu.setOnCheckedChangeListener(null)
+                binding.notifyOnSu.isChecked = !enabled
+                bindNotifyOnSuSwitch()
+            }
+        }
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode != NOTIFY_PERMISSION_REQUEST || !pendingNotifyPermission) return
+        pendingNotifyPermission = false
+        val granted = grantResults.isNotEmpty()
+            && grantResults[0] == PackageManager.PERMISSION_GRANTED
+        if (granted) {
+            updateNotifyOnSu(true)
+        } else {
+            binding.notifyOnSu.setOnCheckedChangeListener(null)
+            binding.notifyOnSu.isChecked = false
+            bindNotifyOnSuSwitch()
         }
     }
 
@@ -108,6 +181,8 @@ class SuperuserManagerActivity : BaseActivity() {
     }
 
     companion object {
+        private const val NOTIFY_PERMISSION_REQUEST = 602
+
         fun start(context: Context, userId: Int) {
             val intent = Intent(context, SuperuserManagerActivity::class.java)
             intent.putExtra("userID", userId)

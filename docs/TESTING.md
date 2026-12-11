@@ -53,3 +53,9 @@ g++ -std=c++20 -I Bcore/src/main/cpp Bcore/src/test/cpp/VirtualSuCommandTest.cpp
 ```
 
 On a supported device, try `su -c id`, `su root -c id`, `su -V`, `su --mount-master -c id`, and an unsupported option. Confirm command status is preserved, unsupported input exits with status 2, and `id` reports the invoking app process UID rather than UID 0. With virtual root disabled, confirm `su` fails with `EPERM`; it must not fall through to a host `su` binary. The shim accepts the user argument and `--mount-master` for compatibility but does not change UID or mount namespaces. Android `Os.execve` and `Os.execv` both reach the native `execve` hook through Bionic, so OsStub does not implement a second su shim.
+
+## T8: virtual su grants and prompt
+
+On a supported device, keep the existing per-app virtual-root toggle disabled and run a test app that invokes `su -c id` through `Runtime.exec` or `ProcessBuilder.start`. Confirm a prompt appears, and that Deny blocks the command, Allow once authorizes only the request, timed grants expire, and Always allow persists for that user/package. Leave the prompt unanswered and confirm it denies after 30 seconds. Repeat after explicitly saving Deny and confirm no prompt appears.
+
+Try the same command through Android `Os.execve`/`Os.execv` and confirm it follows the same grant flow. A direct native `execve` is not promptable and remains denied while the legacy per-app virtual-root toggle is off. Confirm the audit log records decisions with truncated commands and retains no more than 200 entries. Enable notify-on-su, grant notification permission on Android 13+, and confirm authorization events produce a notification; revoke notification permission and confirm the app logs the unavailable notification rather than breaking authorization.

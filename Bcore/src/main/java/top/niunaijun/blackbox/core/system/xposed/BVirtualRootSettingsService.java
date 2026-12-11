@@ -1,7 +1,14 @@
 package top.niunaijun.blackbox.core.system.xposed;
 
 import android.content.Context;
+import android.content.Intent;
 import android.content.SharedPreferences;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.content.pm.PackageManager;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.RemoteCallbackList;
 import android.os.RemoteException;
@@ -26,6 +33,7 @@ public final class BVirtualRootSettingsService extends IVirtualRootSettingsServi
     private static final String PREF_NAME = "virtual_root_manager";
     private static final String KEY_SU_AUDIT = "su_audit";
     private static final String KEY_NOTIFY_ON_SU = "notify_on_su";
+    private static final String SU_NOTIFICATION_CHANNEL = "virtual_su";
     private static final int MAX_SU_AUDIT_ENTRIES = 200;
     private static final int SU_PROMPT_TIMEOUT_SECONDS = 30;
     private static final BVirtualRootSettingsService INSTANCE = new BVirtualRootSettingsService();
@@ -119,11 +127,6 @@ public final class BVirtualRootSettingsService extends IVirtualRootSettingsServi
         if (command == null) throw new IllegalArgumentException("Command is required");
         synchronized (settingsLock) {
             SharedPreferences prefs = preferences();
-            if (prefs.getBoolean(key(userId, packageName), false)) {
-                appendSuAuditLocked(prefs, userId, packageName, command, "allowed-always");
-                return suDecision(SuGrantPolicy.ALWAYS, null);
-            }
-
             String grantKey = grantKey(userId, packageName);
             if (prefs.contains(grantKey)) {
                 SuGrantPolicy policy = SuGrantPolicy.fromValue(prefs.getInt(grantKey, -1));
@@ -142,6 +145,11 @@ public final class BVirtualRootSettingsService extends IVirtualRootSettingsServi
                     appendSuAuditLocked(prefs, userId, packageName, command, "allowed-" + policy.name().toLowerCase());
                     return suDecision(policy, null);
                 }
+            }
+
+            if (prefs.getBoolean(key(userId, packageName), false)) {
+                appendSuAuditLocked(prefs, userId, packageName, command, "allowed-always");
+                return suDecision(SuGrantPolicy.ALWAYS, null);
             }
 
             String requestId = UUID.randomUUID().toString();
@@ -317,6 +325,52 @@ public final class BVirtualRootSettingsService extends IVirtualRootSettingsServi
         while (ordered.size() > MAX_SU_AUDIT_ENTRIES) ordered.remove(0);
         if (!prefs.edit().putStringSet(KEY_SU_AUDIT, new LinkedHashSet<>(ordered)).commit()) {
             throw new IllegalStateException("Unable to persist su audit log");
+        }
+        if (prefs.getBoolean(KEY_NOTIFY_ON_SU, false)) {
+            notifySu(userId, packageName, sanitizedCommand, result);
+        }
+    }
+
+    private void notifySu(int userId, String packageName, String command, String result) {
+        Context context = requireContext();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                && context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED) {
+            Log.w(TAG, "Notify-on-su is enabled, but notification permission is not granted");
+            return;
+        }
+        NotificationManager manager =
+                (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
+        if (manager == null) {
+            Log.w(TAG, "Notify-on-su is enabled, but NotificationManager is unavailable");
+            return;
+        }
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                manager.createNotificationChannel(new NotificationChannel(
+                        SU_NOTIFICATION_CHANNEL, "Virtual su", NotificationManager.IMPORTANCE_DEFAULT));
+            }
+            Intent intent = new Intent().setClassName(context.getPackageName(),
+                    context.getPackageName() + ".view.superuser.SuperuserManagerActivity")
+                    .putExtra("userID", userId)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            int pendingIntentFlags = PendingIntent.FLAG_UPDATE_CURRENT;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                pendingIntentFlags |= PendingIntent.FLAG_IMMUTABLE;
+            }
+            PendingIntent contentIntent = PendingIntent.getActivity(
+                    context, packageName.hashCode() ^ userId, intent, pendingIntentFlags);
+            Notification.Builder builder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                    ? new Notification.Builder(context, SU_NOTIFICATION_CHANNEL)
+                    : new Notification.Builder(context);
+            builder.setSmallIcon(context.getApplicationInfo().icon)
+                    .setContentTitle("Virtual su request")
+                    .setContentText(packageName + ": " + result + " - " + command)
+                    .setAutoCancel(true)
+                    .setContentIntent(contentIntent);
+            manager.notify(packageName.hashCode() ^ userId, builder.build());
+        } catch (RuntimeException e) {
+            Log.e(TAG, "Unable to deliver notify-on-su notification", e);
         }
     }
 
