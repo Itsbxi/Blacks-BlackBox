@@ -37,7 +37,9 @@ import io.github.libxposed.api.XposedInterface;
 import io.github.libxposed.api.XposedModule;
 import io.github.libxposed.api.XposedModuleInterface;
 import de.robv.android.xposed.IXposedHookLoadPackage;
+import de.robv.android.xposed.IXposedHookZygoteInit;
 import de.robv.android.xposed.XC_LoadPackage;
+import de.robv.android.xposed.XposedBridge;
 import top.niunaijun.blackbox.BlackBoxCore;
 import top.niunaijun.blackbox.app.BActivityThread;
 import top.niunaijun.blackbox.core.env.BEnvironment;
@@ -54,6 +56,8 @@ public final class ModuleManager {
             Pattern.compile("[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)+");
     private static final ConcurrentHashMap<String, List<XposedModuleInterface>> LOADED_MODULES =
             new ConcurrentHashMap<>();
+    private static final Set<String> INITIALIZED_LEGACY_ZYGOTE_MODULES =
+            ConcurrentHashMap.newKeySet();
 
     private ModuleManager() {}
 
@@ -423,10 +427,10 @@ public final class ModuleManager {
                     java.lang.reflect.Constructor<?> constructor = entryClass.getDeclaredConstructor();
                     constructor.setAccessible(true);
                     Object instance = constructor.newInstance();
+                    XposedInterface framework = new ModuleXposedInterface(
+                            module.packageName, moduleContext, userId, targetPackage);
                     if (instance instanceof XposedModuleInterface) {
                         moduleEntry = (XposedModuleInterface) instance;
-                        XposedInterface framework = new ModuleXposedInterface(
-                                module.packageName, moduleContext, userId, targetPackage);
                         List<XposedModuleInterface> loaded = LOADED_MODULES.computeIfAbsent(
                                 lifecycleKey, ignored -> Collections.synchronizedList(new ArrayList<>()));
                         loaded.add(moduleEntry);
@@ -454,7 +458,9 @@ public final class ModuleManager {
                     } else {
                         boolean invoked = invokeLegacy(
                                 entryClass, instance, targetPackage,
-                                BActivityThread.getAppProcessName(), targetLoader);
+                                BActivityThread.getAppProcessName(), targetLoader,
+                                targetContext.getApplicationInfo(), apk.getAbsolutePath(), module.packageName + ":"
+                                        + userId + ":" + BActivityThread.getAppProcessName(), framework);
                         if (!invoked && !(instance instanceof XposedModuleInterface)) {
                             recordModuleFailure(module.packageName, targetPackage, entry,
                                     new IllegalArgumentException("Unsupported entry class"));
@@ -561,17 +567,34 @@ public final class ModuleManager {
     }
 
     private static boolean invokeLegacy(Class<?> entryClass, Object instance, String targetPackage,
-                                        String processName, ClassLoader loader) throws Exception {
-        if (instance instanceof IXposedHookLoadPackage) {
-            XC_LoadPackage.LoadPackageParam param = new XC_LoadPackage.LoadPackageParam();
-            param.packageName = targetPackage;
-            param.processName = processName;
-            param.classLoader = loader;
-            param.isFirstApplication = targetPackage.equals(processName);
-            ((IXposedHookLoadPackage) instance).handleLoadPackage(param);
-            return true;
-        }
-        try {
+                                        String processName, ClassLoader loader, ApplicationInfo appInfo,
+                                        String modulePath,
+                                        String zygoteKey, XposedInterface framework) throws Throwable {
+        return XposedBridge.withModuleInterface(framework, () -> {
+            boolean invoked = false;
+            if (instance instanceof IXposedHookZygoteInit) {
+                synchronized (INITIALIZED_LEGACY_ZYGOTE_MODULES) {
+                    if (!INITIALIZED_LEGACY_ZYGOTE_MODULES.contains(zygoteKey)) {
+                        IXposedHookZygoteInit.StartupParam startupParam =
+                                new IXposedHookZygoteInit.StartupParam();
+                        startupParam.modulePath = modulePath;
+                        startupParam.startsSystemServer = false;
+                        ((IXposedHookZygoteInit) instance).initZygote(startupParam);
+                        INITIALIZED_LEGACY_ZYGOTE_MODULES.add(zygoteKey);
+                        invoked = true;
+                    }
+                }
+            }
+            if (instance instanceof IXposedHookLoadPackage) {
+                XC_LoadPackage.LoadPackageParam param = new XC_LoadPackage.LoadPackageParam();
+                param.packageName = targetPackage;
+                param.processName = processName;
+                param.classLoader = loader;
+                param.appInfo = appInfo;
+                param.isFirstApplication = targetPackage.equals(processName);
+                ((IXposedHookLoadPackage) instance).handleLoadPackage(param);
+                return true;
+            }
             for (Method method : entryClass.getMethods()) {
                 if (!method.getName().equals("handleLoadPackage")) continue;
                 if (method.getParameterTypes().length == 1) {
@@ -580,16 +603,14 @@ public final class ModuleManager {
                     setFieldIfPresent(paramType, param, "packageName", targetPackage);
                     setFieldIfPresent(paramType, param, "processName", processName);
                     setFieldIfPresent(paramType, param, "classLoader", loader);
+                    setFieldIfPresent(paramType, param, "appInfo", appInfo);
                     setFieldIfPresent(paramType, param, "isFirstApplication", targetPackage.equals(processName));
                     method.invoke(instance, param);
                     return true;
                 }
             }
-        } catch (Throwable t) {
-            if (t instanceof Exception) throw (Exception) t;
-            throw new RuntimeException(t);
-        }
-        return false;
+            return invoked;
+        });
     }
 
     private static void setFieldIfPresent(Class<?> type, Object instance, String name, Object value) throws Exception {
