@@ -19,3 +19,7 @@ On a supported device or emulator:
 3. Install a legacy sample module implementing `IXposedHookZygoteInit` and `IXposedHookLoadPackage`; confirm both callbacks run and a hook registered during the callback intercepts the target method.
 
 `initZygote` is an embedded compatibility callback, invoked once per module, virtual user, and process. It does not run in Android's host Zygote, and `startsSystemServer` is always false. The selected LSPlant backend currently supports method hooks only; constructor hooks fail explicitly.
+
+## T4: module failure isolation
+
+On a supported device, install two scoped test modules: one that throws from a lifecycle callback and another that loads normally. Confirm the healthy module still receives callbacks, the failing module's status and reason appear in the module list, and three failures disable it. Re-enable the failing module in the UI and confirm its counter resets before retrying.

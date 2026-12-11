@@ -15,10 +15,12 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 
 import top.niunaijun.blackbox.core.NativeCore;
+import top.niunaijun.blackbox.core.xposed.ModuleManager;
 
 public final class LSPlantHookBackend implements HookBackend {
     public static final LSPlantHookBackend INSTANCE = new LSPlantHookBackend();
@@ -26,8 +28,15 @@ public final class LSPlantHookBackend implements HookBackend {
     private static final String TAG = "LSPlantHookBackend";
     private static final AtomicLong NEXT_SEQUENCE = new AtomicLong();
     private static final Map<Executable, HookRecord> HOOKS = new ConcurrentHashMap<>();
+    private static final Set<String> DISABLED_MODULES = ConcurrentHashMap.newKeySet();
 
     private LSPlantHookBackend() {}
+
+    public static void setModuleEnabled(String modulePackageName, boolean enabled) {
+        if (modulePackageName == null || modulePackageName.isEmpty()) return;
+        if (enabled) DISABLED_MODULES.remove(modulePackageName);
+        else DISABLED_MODULES.add(modulePackageName);
+    }
 
     @Override
     public XposedInterface.HookHandle hook(
@@ -165,10 +174,16 @@ public final class LSPlantHookBackend implements HookBackend {
                 List<Registration> snapshot, int index, Object thisObject, Object[] args) throws Throwable {
             if (index >= snapshot.size()) return invokeOriginal(thisObject, args);
             Registration registration = snapshot.get(index);
+            if (DISABLED_MODULES.contains(registration.modulePackageName)) {
+                return proceed(snapshot, index + 1, thisObject, args);
+            }
             InvocationChain chain = new InvocationChain(this, snapshot, index + 1, thisObject, args);
             try {
                 return registration.hooker.intercept(chain);
             } catch (Throwable failure) {
+                if (!registration.modulePackageName.isEmpty()) {
+                    ModuleManager.reportRuntimeHookFailure(registration.modulePackageName, failure);
+                }
                 if (registration.exceptionMode == XposedInterface.ExceptionMode.PASSTHROUGH) {
                     throw failure;
                 }

@@ -31,6 +31,7 @@ import dalvik.system.DexClassLoader;
 import io.github.libxposed.api.ModuleContextRegistry;
 import io.github.libxposed.api.ModuleLoadedParam;
 import io.github.libxposed.api.ModuleXposedInterface;
+import io.github.libxposed.api.LSPlantHookBackend;
 import io.github.libxposed.api.PackageLoadedParam;
 import io.github.libxposed.api.PackageReadyParam;
 import io.github.libxposed.api.XposedInterface;
@@ -54,10 +55,12 @@ public final class ModuleManager {
     private static final int MAX_MODULE_FAILURES = 3;
     private static final Pattern PACKAGE_NAME_PATTERN =
             Pattern.compile("[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)+");
-    private static final ConcurrentHashMap<String, List<XposedModuleInterface>> LOADED_MODULES =
+    private static final ConcurrentHashMap<String, List<LoadedModule>> LOADED_MODULES =
             new ConcurrentHashMap<>();
     private static final Set<String> INITIALIZED_LEGACY_ZYGOTE_MODULES =
             ConcurrentHashMap.newKeySet();
+    private static final ThreadLocal<Boolean> REPORTING_HOOK_FAILURE =
+            ThreadLocal.withInitial(() -> false);
 
     private ModuleManager() {}
 
@@ -73,6 +76,30 @@ public final class ModuleManager {
         public Set<String> defaultScopes = new LinkedHashSet<>();
         public String lastLoadStatus = "";
         public String failureReason = "";
+    }
+
+    private static final class LoadedModule {
+        private final String packageName;
+        private final XposedModuleInterface instance;
+
+        private LoadedModule(String packageName, XposedModuleInterface instance) {
+            this.packageName = packageName;
+            this.instance = instance;
+        }
+    }
+
+    static final class FailureUpdate {
+        final int count;
+        final boolean disable;
+        final String status;
+        final String reason;
+
+        private FailureUpdate(int count, boolean disable, String status, String reason) {
+            this.count = count;
+            this.disable = disable;
+            this.status = status;
+            this.reason = reason;
+        }
     }
 
     public static File getModuleDirectory() {
@@ -239,10 +266,16 @@ public final class ModuleManager {
     public static void setEnabled(String packageName, boolean enabled) {
         Context context = BlackBoxCore.getContext();
         if (context == null) throw new IllegalStateException("BlackBoxCore context is not initialized");
-        boolean saved = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).edit()
-                .putBoolean(packageName + "|enabled", enabled)
-                .commit();
+        SharedPreferences.Editor editor = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).edit()
+                .putBoolean(packageName + "|enabled", enabled);
+        if (enabled) {
+            editor.putInt(packageName + "|failureCount", 0)
+                    .putString(packageName + "|lastStatus", "Enabled; waiting for next app launch")
+                    .remove(packageName + "|failureReason");
+        }
+        boolean saved = editor.commit();
         if (!saved) throw new IllegalStateException("Unable to persist module enabled state");
+        LSPlantHookBackend.setModuleEnabled(packageName, enabled);
     }
 
     public static void setScopes(String packageName, Set<String> scopes) {
@@ -334,33 +367,50 @@ public final class ModuleManager {
     public static void loadForApplication(Application application, String targetPackage, int userId) {
         if (application == null || TextUtils.isEmpty(targetPackage)) return;
         for (ModuleInfo module : getModules()) {
-            if (!module.enabled || !isScopedForApplication(module.packageName, targetPackage, userId)) continue;
-            loadModule(application, module, targetPackage, userId);
+            try {
+                if (!module.enabled || !isScopedForApplication(module.packageName, targetPackage, userId)) continue;
+                loadModule(application, module, targetPackage, userId);
+            } catch (Throwable failure) {
+                recordModuleFailure(module.packageName, targetPackage, "module isolation", failure);
+                Log.e(TAG, "Module failed independently: " + module.packageName, failure);
+            }
         }
     }
 
     public static void onApplicationCreated(Application application, String targetPackage, int userId) {
         if (application == null || TextUtils.isEmpty(targetPackage)) return;
-        List<XposedModuleInterface> loaded = LOADED_MODULES.get(processKey(targetPackage, userId));
+        List<LoadedModule> loaded = LOADED_MODULES.get(processKey(targetPackage, userId));
         if (loaded == null) return;
 
-        PackageReadyParam param = new PackageReadyParam();
-        param.packageName = targetPackage;
-        param.processName = BActivityThread.getAppProcessName();
-        param.isFirstApplication = targetPackage.equals(param.processName);
-        param.applicationInfo = application.getApplicationInfo();
-        param.classLoader = application.getClassLoader();
-        param.appComponentFactory = getAppComponentFactory(application);
+        PackageReadyParam param;
+        try {
+            param = new PackageReadyParam();
+            param.packageName = targetPackage;
+            param.processName = BActivityThread.getAppProcessName();
+            param.isFirstApplication = targetPackage.equals(param.processName);
+            param.applicationInfo = application.getApplicationInfo();
+            param.classLoader = application.getClassLoader();
+            param.appComponentFactory = getAppComponentFactory(application);
+        } catch (Throwable failure) {
+            Log.e(TAG, "Unable to prepare package-ready parameters for " + targetPackage, failure);
+            return;
+        }
 
-        List<XposedModuleInterface> snapshot;
+        List<LoadedModule> snapshot;
         synchronized (loaded) {
             snapshot = new ArrayList<>(loaded);
         }
-        for (XposedModuleInterface module : snapshot) {
+        for (LoadedModule module : snapshot) {
             try {
-                module.onPackageReady(param);
+                if (!isEnabled(module.packageName)) continue;
+                module.instance.onPackageReady(param);
             } catch (Throwable t) {
-                Log.e(TAG, "Module onPackageReady callback failed for " + targetPackage, t);
+                try {
+                    recordModuleFailure(module.packageName, targetPackage, "onPackageReady", t);
+                } catch (Throwable trackingFailure) {
+                    Log.e(TAG, "Unable to persist module failure for " + module.packageName, trackingFailure);
+                }
+                Log.e(TAG, "Module onPackageReady callback failed for " + module.packageName, t);
             }
         }
     }
@@ -388,6 +438,7 @@ public final class ModuleManager {
                     new IllegalStateException("APK missing"));
             return;
         }
+        boolean moduleLoadFailed = false;
         try {
             File optimized = new File(targetContext.getCacheDir(), "lsposed_dex/" + module.packageName);
             BzFileUtils.mkdirs(optimized);
@@ -421,6 +472,7 @@ public final class ModuleManager {
 
             for (String entry : entries) {
                 XposedModuleInterface moduleEntry = null;
+                LoadedModule loadedEntry = null;
                 String lifecycleKey = processKey(targetPackage, userId);
                 try {
                     Class<?> entryClass = loader.loadClass(entry);
@@ -431,13 +483,14 @@ public final class ModuleManager {
                             module.packageName, moduleContext, userId, targetPackage);
                     if (instance instanceof XposedModuleInterface) {
                         moduleEntry = (XposedModuleInterface) instance;
-                        List<XposedModuleInterface> loaded = LOADED_MODULES.computeIfAbsent(
+                        List<LoadedModule> loaded = LOADED_MODULES.computeIfAbsent(
                                 lifecycleKey, ignored -> Collections.synchronizedList(new ArrayList<>()));
-                        loaded.add(moduleEntry);
+                        loadedEntry = new LoadedModule(module.packageName, moduleEntry);
+                        loaded.add(loadedEntry);
                         if (instance instanceof XposedModule) {
-                            XposedModuleInterface loadedEntry = moduleEntry;
+                            LoadedModule attachedEntry = loadedEntry;
                             ((XposedModule) instance).attachFramework(
-                                    framework, () -> loaded.remove(loadedEntry));
+                                    framework, () -> loaded.remove(attachedEntry));
                         }
                         moduleEntry.init(framework);
 
@@ -464,24 +517,39 @@ public final class ModuleManager {
                         if (!invoked && !(instance instanceof XposedModuleInterface)) {
                             recordModuleFailure(module.packageName, targetPackage, entry,
                                     new IllegalArgumentException("Unsupported entry class"));
+                            moduleLoadFailed = true;
+                            if (!isEnabled(module.packageName)) break;
                             continue;
                         }
                     }
-                    recordModuleSuccess(module.packageName, targetPackage);
                     appendLog(module.packageName + ": loaded " + entry + " for " + targetPackage);
                 } catch (Throwable t) {
-                    if (moduleEntry != null) {
-                        List<XposedModuleInterface> loaded = LOADED_MODULES.get(lifecycleKey);
-                        if (loaded != null) loaded.remove(moduleEntry);
+                    if (loadedEntry != null) {
+                        List<LoadedModule> loaded = LOADED_MODULES.get(lifecycleKey);
+                        if (loaded != null) loaded.remove(loadedEntry);
                     }
+                    moduleLoadFailed = true;
                     recordModuleFailure(module.packageName, targetPackage, entry, t);
                     Log.e(TAG, "Failed to load " + entry + " for " + targetPackage, t);
                     if (!isEnabled(module.packageName)) break;
                 }
             }
+            if (!moduleLoadFailed) recordModuleSuccess(module.packageName, targetPackage);
         } catch (Throwable t) {
             recordModuleFailure(module.packageName, targetPackage, "module loader", t);
             Log.e(TAG, "Unable to load module " + module.packageName, t);
+        }
+    }
+
+    public static void reportRuntimeHookFailure(String packageName, Throwable failure) {
+        if (REPORTING_HOOK_FAILURE.get()) return;
+        REPORTING_HOOK_FAILURE.set(true);
+        try {
+            recordModuleFailure(packageName, "runtime hook", "hook callback", failure);
+        } catch (Throwable trackingFailure) {
+            Log.e(TAG, "Unable to record runtime hook failure for " + packageName, trackingFailure);
+        } finally {
+            REPORTING_HOOK_FAILURE.remove();
         }
     }
 
@@ -491,32 +559,43 @@ public final class ModuleManager {
         if (context == null) return;
         SharedPreferences prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
         String countKey = packageName + "|failureCount";
-        int failures = prefs.getInt(countKey, 0) + 1;
-        String reason = entry + " for " + targetPackage + ": "
-                + failure.getClass().getSimpleName()
-                + (TextUtils.isEmpty(failure.getMessage()) ? "" : " - " + failure.getMessage());
-        if (reason.length() > 240) reason = reason.substring(0, 240);
+        FailureUpdate update = nextFailure(prefs.getInt(countKey, 0), entry, targetPackage, failure);
         SharedPreferences.Editor editor = prefs.edit()
-                .putInt(countKey, failures)
-                .putString(packageName + "|lastStatus", "Load failed (" + failures + " failures)")
-                .putString(packageName + "|failureReason", reason);
-        if (failures >= MAX_MODULE_FAILURES) {
+                .putInt(countKey, update.count)
+                .putString(packageName + "|lastStatus", update.status)
+                .putString(packageName + "|failureReason", update.reason);
+        if (update.disable) {
             editor.putBoolean(packageName + "|enabled", false);
         }
-        if (!editor.commit()) {
+        boolean saved = editor.commit();
+        if (!saved) {
             Log.e(TAG, "Unable to save module failure state for " + packageName);
+        } else if (update.disable) {
+            LSPlantHookBackend.setModuleEnabled(packageName, false);
         }
         appendLog(packageName + ": failed " + entry + " (" + failure.getClass().getSimpleName() + ")");
-        if (failures == MAX_MODULE_FAILURES) {
+        if (update.count == MAX_MODULE_FAILURES) {
             appendLog(packageName + ": disabled after repeated load failures");
         }
+    }
+
+    static FailureUpdate nextFailure(int previousCount, String entry, String targetPackage,
+                                     Throwable failure) {
+        if (failure == null) throw new IllegalArgumentException("Failure is required");
+        int failures = previousCount + 1;
+        String message = failure.getMessage();
+        String reason = entry + " for " + targetPackage + ": "
+                + failure.getClass().getSimpleName()
+                + (message == null || message.isEmpty() ? "" : " - " + message);
+        if (reason.length() > 240) reason = reason.substring(0, 240);
+        return new FailureUpdate(failures, failures >= MAX_MODULE_FAILURES,
+                "Load failed (" + failures + " failures)", reason);
     }
 
     private static void recordModuleSuccess(String packageName, String targetPackage) {
         Context context = BlackBoxCore.getContext();
         if (context == null) return;
         boolean saved = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).edit()
-                .putInt(packageName + "|failureCount", 0)
                 .putString(packageName + "|lastStatus", "Loaded for " + targetPackage)
                 .remove(packageName + "|failureReason")
                 .commit();
