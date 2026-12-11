@@ -23,3 +23,7 @@ On a supported device or emulator:
 ## T4: module failure isolation
 
 On a supported device, install two scoped test modules: one that throws from a lifecycle callback and another that loads normally. Confirm the healthy module still receives callbacks, the failing module's status and reason appear in the module list, and three failures disable it. Re-enable the failing module in the UI and confirm its counter resets before retrying.
+
+## T5a: virtual-root Binder state
+
+On a supported device, enable and disable virtual root for an app while that app is running in a separate process. Confirm the process receives the Binder callback, updates its cached state and native flag immediately, and that relaunching the app reads the persisted value from the system service.

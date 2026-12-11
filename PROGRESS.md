@@ -2,7 +2,7 @@ T1 DONE — XposedInterface.hook() delegates to LSPlant 6.4; Java, native, APK p
 T2 DONE — API 101/102 hook-builder bridge, API-compiled sample module, and module/package-ready callbacks are wired; instrumentation test compiles (device execution remains pending).
 T3 DONE — Legacy bridge, hook helpers, and embedded zygote-init mapping compile; method-hook instrumentation test is compiled but needs a device. LSPlant constructor hooks remain unsupported (explicit failure).
 T4 DONE — Lifecycle and runtime-hook failures are isolated, counted, and auto-disable modules after 3 failures; UI shows status/reason. Counter tests pass; multi-module device check pending.
-T5 TODO — VirtualRootManager and ModuleManager still store shared state/logs in SharedPreferences.
+T5 PARTIAL — T5a moved virtual-root state into a Binder service with client cache and invalidation; ModuleManager state/logs still need the same migration.
 T6 PARTIAL — The exec hook uses a cached atomic flag, but new_execve still calls BoxCore::isVirtualRootEnabled().
 T7 PARTIAL — A native su shim and parser tests exist; complete behavior and exit/error paths remain unverified.
 T8 TODO — Per-user/package grant policy, prompt, audit log, and expiry tests are missing.

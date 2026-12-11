@@ -24,6 +24,7 @@ import top.niunaijun.blackbox.core.system.pm.BPackageManagerService;
 
 import top.niunaijun.blackbox.core.system.user.BUserHandle;
 import top.niunaijun.blackbox.core.system.user.BUserManagerService;
+import top.niunaijun.blackbox.core.system.xposed.BVirtualRootSettingsService;
 import top.niunaijun.blackbox.entity.pm.InstallOption;
 import top.niunaijun.blackbox.utils.BzFileUtils;
 
@@ -62,6 +63,7 @@ public class BlackBoxSystem {
         mServices.add(BAccountManagerService.get());
         mServices.add(BLocationManagerService.get());
         mServices.add(BNotificationManagerService.get());
+        mServices.add(BVirtualRootSettingsService.get());
 
         for (ISystemService service : mServices) {
             service.systemReady();
