@@ -1,4 +1,4 @@
-name: Build release APK
+name: Build & Release APK
 
 on:
   push:
@@ -6,12 +6,11 @@ on:
       - main
   workflow_dispatch:
 
-permissions:
-  contents: write
-
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -29,21 +28,21 @@ jobs:
       - name: Accept Android SDK licenses
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses
 
-      - name: Build release APK
-        run: ./gradlew --max-workers=2 -Dorg.gradle.jvmargs="-Xmx4g -Dfile.encoding=UTF-8" :app:assembleRelease
+      - name: Build debug APK
+        run: ./gradlew :app:assembleDebug
 
-      - name: Upload release APK
+      - name: Upload debug APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Blacks-BlackBox-release-apk
-          path: app/build/outputs/apk/release/*.apk
+          name: Blacks-BlackBox-debug-apk
+          path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
 
       - name: Publish APK to GitHub Releases
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v-${{ github.run_number }}
-          name: Blacks-BlackBox Release ${{ github.run_number }}
-          files: app/build/outputs/apk/release/*.apk
+          tag_name: build-${{ github.run_number }}
+          name: Blacks-BlackBox Build ${{ github.run_number }}
+          files: app/build/outputs/apk/debug/*.apk
           overwrite_files: true
           make_latest: true
