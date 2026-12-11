@@ -17,6 +17,13 @@
 #include "Utils/VirtualSpoof.h"
 #include "hidden_api.h"
 #include <atomic>
+#include <mutex>
+#include <string>
+#include <sys/mman.h>
+#include <unistd.h>
+#include "Dobby/dobby.h"
+#include "xdl.h"
+#include <lsplant.hpp>
 
 struct {
     JavaVM *vm;
@@ -30,6 +37,62 @@ struct {
 } VMEnv;
 
 std::atomic<bool> virtualRootEnabled(false);
+
+namespace {
+std::once_flag lsplantInitOnce;
+bool lsplantInitialized = false;
+void *artHandle = nullptr;
+
+void *lsplantInlineHook(void *target, void *replacement) {
+    const long pageSize = sysconf(_SC_PAGESIZE);
+    if (pageSize <= 0) return nullptr;
+    const uintptr_t address = reinterpret_cast<uintptr_t>(target);
+    const uintptr_t page = address & ~static_cast<uintptr_t>(pageSize - 1);
+    if (mprotect(reinterpret_cast<void *>(page), static_cast<size_t>(pageSize),
+                 PROT_READ | PROT_WRITE | PROT_EXEC) != 0) {
+        ALOGE("Unable to make ART method executable page writable");
+        return nullptr;
+    }
+    void *backup = nullptr;
+    if (DobbyHook(target, replacement, &backup) != RS_SUCCESS) {
+        ALOGE("Dobby failed to install LSPlant's ART hook");
+        return nullptr;
+    }
+    return backup;
+}
+
+bool initializeLsPlant(JNIEnv *env) {
+    std::call_once(lsplantInitOnce, [env]() {
+        artHandle = xdl_open("libart.so", XDL_DEFAULT);
+        if (artHandle == nullptr) {
+            ALOGE("Unable to open libart for LSPlant");
+            return;
+        }
+        lsplant::InitInfo info;
+        info.inline_hooker = lsplantInlineHook;
+        info.inline_unhooker = [](void *function) {
+            return DobbyDestroy(function) == RT_SUCCESS;
+        };
+        info.art_symbol_resolver = [](std::string_view symbol) {
+            const std::string name(symbol);
+            void *address = xdl_sym(artHandle, name.c_str(), nullptr);
+            return address != nullptr ? address : xdl_dsym(artHandle, name.c_str(), nullptr);
+        };
+        info.art_symbol_prefix_resolver = [](std::string_view prefix) {
+            const std::string name(prefix);
+            return xdl_dsym_prefix(artHandle, name.c_str(), nullptr);
+        };
+        lsplantInitialized = lsplant::Init(env, info);
+        if (!lsplantInitialized) ALOGE("LSPlant initialization failed");
+    });
+    return lsplantInitialized;
+}
+
+void throwJavaException(JNIEnv *env, const char *message) {
+    jclass exceptionClass = env->FindClass("java/lang/IllegalStateException");
+    if (exceptionClass != nullptr) env->ThrowNew(exceptionClass, message);
+}
+}
 
 JNIEnv *getEnv() {
     JNIEnv *env;
@@ -111,6 +174,43 @@ void nativeSetVirtualRootEnabled(JNIEnv *env, jclass clazz, jboolean enabled) {
     virtualRootEnabled.store(enabled == JNI_TRUE, std::memory_order_release);
 }
 
+jobject nativeHookMethod(JNIEnv *env, jclass clazz, jobject target,
+                         jobject hooker, jobject callback) {
+    if (target == nullptr || hooker == nullptr || callback == nullptr) {
+        throwJavaException(env, "LSPlant hook arguments must not be null");
+        return nullptr;
+    }
+    if (!initializeLsPlant(env)) {
+        throwJavaException(env, "LSPlant could not initialize for this ART runtime");
+        return nullptr;
+    }
+    jobject backup = lsplant::Hook(env, target, hooker, callback);
+    if (backup == nullptr && !env->ExceptionCheck()) {
+        throwJavaException(env, "LSPlant failed to install the method hook");
+    }
+    return backup;
+}
+
+jboolean nativeUnhookMethod(JNIEnv *env, jclass clazz, jobject target) {
+    if (target == nullptr) {
+        throwJavaException(env, "LSPlant unhook target must not be null");
+        return JNI_FALSE;
+    }
+    return lsplant::UnHook(env, target) ? JNI_TRUE : JNI_FALSE;
+}
+
+jboolean nativeDeoptimizeMethod(JNIEnv *env, jclass clazz, jobject target) {
+    if (target == nullptr) {
+        throwJavaException(env, "LSPlant deoptimization target must not be null");
+        return JNI_FALSE;
+    }
+    if (!initializeLsPlant(env)) {
+        throwJavaException(env, "LSPlant could not initialize for this ART runtime");
+        return JNI_FALSE;
+    }
+    return lsplant::Deoptimize(env, target) ? JNI_TRUE : JNI_FALSE;
+}
+
 void addIORule(JNIEnv *env, jclass clazz, jstring target_path,
                jstring relocate_path) {
     ALOGD("set addIORule");
@@ -177,6 +277,9 @@ static JNINativeMethod gMethods[] = {
         {"enableIO",   "()V",                                     (void *) enableIO},
         {"nativeInit", "(I)V",                                    (void *) init},
         {"nativeSetVirtualRootEnabled", "(Z)V",                   (void *) nativeSetVirtualRootEnabled},
+        {"hookMethod", "(Ljava/lang/reflect/Method;Ljava/lang/Object;Ljava/lang/reflect/Method;)Ljava/lang/reflect/Method;", (void *) nativeHookMethod},
+        {"unhookMethod", "(Ljava/lang/reflect/Method;)Z", (void *) nativeUnhookMethod},
+        {"deoptimizeMethod", "(Ljava/lang/reflect/Method;)Z", (void *) nativeDeoptimizeMethod},
         {"setDeviceSpoof", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V", (void *) setDeviceSpoof},
 };
 

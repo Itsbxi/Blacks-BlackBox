@@ -1,0 +1,10 @@
+T1 DONE — XposedInterface.hook() delegates to LSPlant 6.4; Java, native, APK packaging, and instrumentation-test compilation pass. Device test pending (see docs/TESTING.md).
+T2 PARTIAL — Partial libxposed compatibility changes are preserved in stash@{0}; API 101/102 alignment and callbacks are incomplete.
+T3 PARTIAL — Legacy load-package adapter types exist; XposedBridge, XposedHelpers, XC_MethodHook, and zygote-init mapping are incomplete.
+T4 PARTIAL — Failure state/reason handling exists, but failure-counter tests and complete per-module isolation are missing.
+T5 TODO — VirtualRootManager and ModuleManager still store shared state/logs in SharedPreferences.
+T6 PARTIAL — The exec hook uses a cached atomic flag, but new_execve still calls BoxCore::isVirtualRootEnabled().
+T7 PARTIAL — A native su shim and parser tests exist; complete behavior and exit/error paths remain unverified.
+T8 TODO — Per-user/package grant policy, prompt, audit log, and expiry tests are missing.
+T9 PARTIAL — Basic per-app virtual-root toggles exist; search, filters, details, revoke, and recent-log UI are incomplete.
+T10 PARTIAL — Import validation, off-main-thread loading, scopes, and failure display have partial implementations; logs, backup/restore, and restart-app workflows remain incomplete.

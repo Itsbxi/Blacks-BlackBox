@@ -25,14 +25,25 @@ public class XposedInterface {
         public Object[] args;
         private Object result;
         private Throwable throwable;
+        private boolean returnEarly;
 
         public Object getResult() { return result; }
-        public void setResult(Object result) { this.result = result; this.throwable = null; }
+        public void setResult(Object result) {
+            this.result = result;
+            this.throwable = null;
+            this.returnEarly = true;
+        }
         public Throwable getThrowable() { return throwable; }
-        public void setThrowable(Throwable throwable) { this.throwable = throwable; }
+        public void setThrowable(Throwable throwable) {
+            this.throwable = throwable;
+            this.returnEarly = true;
+        }
+
+        boolean shouldReturnEarly() { return returnEarly; }
     }
 
     private static final Map<String, Context> MODULE_CONTEXTS = new ConcurrentHashMap<>();
+    private static final HookBackend HOOK_BACKEND = new LSPlantHookBackend();
     private final String modulePackageName;
     private final Context moduleContext;
 
@@ -81,21 +92,16 @@ public class XposedInterface {
 
     public HookUnhook hook(Member target, MethodHook callback) {
         if (target == null || callback == null) throw new IllegalArgumentException("Hook target and callback are required");
-        throw new UnsupportedOperationException(
-                "ART method hooking is unavailable because no hooking backend is installed");
+        return HOOK_BACKEND.hook(target, callback);
     }
 
     public HookUnhook hook(Method target, MethodHook callback) { return hook((Member) target, callback); }
 
     public void invokeOrigin(Member method, Object thisObject, Object[] args) throws Throwable {
-        if (method instanceof Method) {
-            Method javaMethod = (Method) method;
-            javaMethod.setAccessible(true);
-            javaMethod.invoke(thisObject, args);
-        } else {
-            throw new UnsupportedOperationException("Constructor invocation is not supported by this runtime");
-        }
+        HOOK_BACKEND.invokeOriginal(method, thisObject, args);
     }
+
+    public boolean deoptimize(Member method) { return HOOK_BACKEND.deoptimize(method); }
 
     public XSharedPreferences getSharedPreferences() {
         String preferenceName = modulePackageName == null

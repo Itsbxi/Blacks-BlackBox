@@ -7,6 +7,7 @@ import android.util.Log;
 import androidx.annotation.Keep;
 
 import java.io.File;
+import java.lang.reflect.Method;
 import java.util.List;
 
 import dalvik.system.DexFile;
@@ -43,6 +44,15 @@ public class NativeCore {
 
     @Keep
     private static native void nativeSetVirtualRootEnabled(boolean enabled);
+
+    @Keep
+    public static native Method hookMethod(Method target, Object hooker, Method callback);
+
+    @Keep
+    public static native boolean unhookMethod(Method target);
+
+    @Keep
+    public static native boolean deoptimizeMethod(Method target);
 
     public static void updateVirtualRootState(boolean enabled) {
         if (nativeInitialized) nativeSetVirtualRootEnabled(enabled);
