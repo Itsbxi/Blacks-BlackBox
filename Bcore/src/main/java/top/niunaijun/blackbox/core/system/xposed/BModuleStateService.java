@@ -153,6 +153,14 @@ public final class BModuleStateService extends IModuleStateService.Stub implemen
     @Override
     public boolean isScopedForApplication(String packageName, String targetPackage, int userId) {
         validateScope(packageName, targetPackage, userId);
+        // Implicit self-scope: like real LSPosed, an enabled module is
+        // always loaded in its own app process. Legacy modules detect
+        // activation by hooking a flag/method in their own package from
+        // handleLoadPackage; without self-loading their settings UI
+        // forever reports "Inactive" even when enabled and scoped to
+        // the target app (e.g. Toki scoped to TikTok). Enabled state is
+        // still checked by callers, so a disabled module never loads.
+        if (packageName.equals(targetPackage)) return true;
         synchronized (stateLock) {
             SharedPreferences prefs = preferences();
             String overrideKey = packageName + "|scopeOverride|" + userId + "|" + targetPackage;

@@ -851,7 +851,23 @@ public final class ModuleManager {
                 LoadedModule loadedEntry = null;
                 String lifecycleKey = processKey(targetPackage, userId);
                 try {
-                    Class<?> entryClass = loader.loadClass(entry);
+                    Class<?> entryClass;
+                    if (module.packageName.equals(targetPackage)) {
+                        // Self-load for activation detection: resolve the
+                        // entry through the app's own classloader so the
+                        // module code and the settings UI share one copy
+                        // of every class. Loading via the child
+                        // DexClassLoader would create duplicate classes
+                        // and the activation flag/method hook would land
+                        // on the copy the UI never reads.
+                        try {
+                            entryClass = targetLoader.loadClass(entry);
+                        } catch (ClassNotFoundException notInAppLoader) {
+                            entryClass = loader.loadClass(entry);
+                        }
+                    } else {
+                        entryClass = loader.loadClass(entry);
+                    }
                     java.lang.reflect.Constructor<?> constructor = entryClass.getDeclaredConstructor();
                     constructor.setAccessible(true);
                     Object instance = constructor.newInstance();
