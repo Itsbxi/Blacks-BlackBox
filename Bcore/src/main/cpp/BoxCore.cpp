@@ -17,6 +17,7 @@
 #include "Utils/VirtualSpoof.h"
 #include "hidden_api.h"
 #include <atomic>
+#include <cerrno>
 #include <mutex>
 #include <string>
 #include <sys/mman.h>
@@ -41,53 +42,110 @@ std::atomic<bool> virtualRootOnce(false);
 std::atomic<bool> suHookOptedIn(false);
 
 namespace {
-std::once_flag lsplantInitOnce;
+std::mutex lsplantInitMutex;
 bool lsplantInitialized = false;
+int lsplantInitAttempts = 0;
 void *artHandle = nullptr;
+// Human-readable reason for the most recent LSPlant failure, surfaced
+// to Java (activation log / exception message) instead of a bare
+// "could not initialize". Guarded by lsplantInitMutex for writes from
+// initializeLsPlant; inline-hook/symbol callbacks run on that thread.
+std::string lsplantLastError;
+int lsplantSymbolMisses = 0;
 
 void *lsplantInlineHook(void *target, void *replacement) {
-    const long pageSize = sysconf(_SC_PAGESIZE);
-    if (pageSize <= 0) return nullptr;
-    const uintptr_t address = reinterpret_cast<uintptr_t>(target);
-    const uintptr_t page = address & ~static_cast<uintptr_t>(pageSize - 1);
-    if (mprotect(reinterpret_cast<void *>(page), static_cast<size_t>(pageSize),
-                 PROT_READ | PROT_WRITE | PROT_EXEC) != 0) {
-        ALOGE("Unable to make ART method executable page writable");
-        return nullptr;
-    }
+    // Do NOT pre-mprotect the target page RWX: libart lives in the ART
+    // APEX, and SELinux denies execmod (PROT_WRITE|PROT_EXEC) on such
+    // file-backed executable mappings for app domains, so the old
+    // pre-mprotect failed and LSPlant::Init aborted before Dobby ever
+    // ran (build-28: "LSPlant could not initialize for this ART
+    // runtime" on Android 13). Dobby performs its own page-protection
+    // handling (RW, patch, restore RX) exactly as in LSPosed.
     void *backup = nullptr;
-    if (DobbyHook(target, replacement, &backup) != RS_SUCCESS) {
-        ALOGE("Dobby failed to install LSPlant's ART hook");
+    int result = DobbyHook(target, replacement, &backup);
+    if (result != RS_SUCCESS || backup == nullptr) {
+        ALOGE("Dobby failed to install LSPlant ART hook target=%p result=%d errno=%d",
+              target, result, errno);
+        if (lsplantLastError.empty()) {
+            lsplantLastError = "Dobby inline hook failed";
+        }
         return nullptr;
     }
     return backup;
 }
 
 bool initializeLsPlant(JNIEnv *env) {
-    std::call_once(lsplantInitOnce, [env]() {
+    std::lock_guard<std::mutex> lock(lsplantInitMutex);
+    if (lsplantInitialized) return true;
+    // Retry on later calls instead of call_once poisoning the process
+    // forever after one transient failure.
+    lsplantInitAttempts++;
+    lsplantLastError.clear();
+    lsplantSymbolMisses = 0;
+    if (artHandle == nullptr) {
         artHandle = xdl_open("libart.so", XDL_DEFAULT);
-        if (artHandle == nullptr) {
-            ALOGE("Unable to open libart for LSPlant");
-            return;
+    }
+    if (artHandle == nullptr) {
+        lsplantLastError = "xdl_open(libart.so) failed";
+        ALOGE("Unable to open libart for LSPlant (attempt %d)", lsplantInitAttempts);
+        return false;
+    }
+    lsplant::InitInfo info;
+    info.inline_hooker = lsplantInlineHook;
+    info.inline_unhooker = [](void *function) {
+        return DobbyDestroy(function) == RT_SUCCESS;
+    };
+    info.art_symbol_resolver = [](std::string_view symbol) {
+        const std::string name(symbol);
+        void *address = xdl_sym(artHandle, name.c_str(), nullptr);
+        if (address == nullptr) {
+            address = xdl_dsym(artHandle, name.c_str(), nullptr);
         }
-        lsplant::InitInfo info;
-        info.inline_hooker = lsplantInlineHook;
-        info.inline_unhooker = [](void *function) {
-            return DobbyDestroy(function) == RT_SUCCESS;
-        };
-        info.art_symbol_resolver = [](std::string_view symbol) {
-            const std::string name(symbol);
-            void *address = xdl_sym(artHandle, name.c_str(), nullptr);
-            return address != nullptr ? address : xdl_dsym(artHandle, name.c_str(), nullptr);
-        };
-        info.art_symbol_prefix_resolver = [](std::string_view prefix) {
-            const std::string name(prefix);
-            return xdl_dsym_prefix(artHandle, name.c_str(), nullptr);
-        };
-        lsplantInitialized = lsplant::Init(env, info);
-        if (!lsplantInitialized) ALOGE("LSPlant initialization failed");
-    });
+        if (address == nullptr) {
+            lsplantSymbolMisses++;
+            if (lsplantSymbolMisses <= 8) {
+                ALOGE("LSPlant: libart symbol not found: %s", name.c_str());
+            }
+            if (lsplantLastError.empty()) {
+                lsplantLastError = "libart symbol not found: " + name;
+            }
+        }
+        return address;
+    };
+    info.art_symbol_prefix_resolver = [](std::string_view prefix) {
+        const std::string name(prefix);
+        void *address = xdl_dsym_prefix(artHandle, name.c_str(), nullptr);
+        if (address == nullptr) {
+            address = xdl_sym(artHandle, name.c_str(), nullptr);
+        }
+        if (address == nullptr) {
+            lsplantSymbolMisses++;
+            if (lsplantSymbolMisses <= 8) {
+                ALOGE("LSPlant: libart symbol prefix not found: %s", name.c_str());
+            }
+            if (lsplantLastError.empty()) {
+                lsplantLastError = "libart symbol prefix not found: " + name;
+            }
+        }
+        return address;
+    };
+    lsplantInitialized = lsplant::Init(env, info);
+    if (!lsplantInitialized) {
+        if (lsplantLastError.empty()) {
+            lsplantLastError = "lsplant::Init returned false (symbol misses="
+                    + std::to_string(lsplantSymbolMisses) + ")";
+        }
+        ALOGE("LSPlant initialization failed (attempt %d): %s",
+              lsplantInitAttempts, lsplantLastError.c_str());
+    } else {
+        ALOGD("LSPlant initialized (attempt %d)", lsplantInitAttempts);
+    }
     return lsplantInitialized;
+}
+
+std::string lsplantErrorDetail() {
+    std::lock_guard<std::mutex> lock(lsplantInitMutex);
+    return lsplantLastError;
 }
 
 void throwJavaException(JNIEnv *env, const char *message) {
@@ -191,6 +249,24 @@ void nativeSetSuHookOptedIn(JNIEnv *env, jclass clazz, jboolean optedIn) {
     suHookOptedIn.store(optedIn == JNI_TRUE, std::memory_order_release);
 }
 
+// Explicit LSPlant initialization for module-scoped guests, called
+// before module entry callbacks so a failure is diagnosed once (with
+// the native reason) instead of surfacing as a bare hook failure
+// inside onPackageReady. Returns nullptr on success, else the error.
+jstring nativeInitLsPlant(JNIEnv *env, jclass clazz) {
+    if (initializeLsPlant(env)) return nullptr;
+    std::string detail = lsplantErrorDetail();
+    if (detail.empty()) detail = "unknown LSPlant initialization failure";
+    return env->NewStringUTF(detail.c_str());
+}
+
+void throwLsPlantInitException(JNIEnv *env) {
+    std::string message = "LSPlant could not initialize for this ART runtime";
+    std::string detail = lsplantErrorDetail();
+    if (!detail.empty()) message += ": " + detail;
+    throwJavaException(env, message.c_str());
+}
+
 jobject nativeHookMethod(JNIEnv *env, jclass clazz, jobject target,
                          jobject hooker, jobject callback) {
     if (target == nullptr || hooker == nullptr || callback == nullptr) {
@@ -198,7 +274,7 @@ jobject nativeHookMethod(JNIEnv *env, jclass clazz, jobject target,
         return nullptr;
     }
     if (!initializeLsPlant(env)) {
-        throwJavaException(env, "LSPlant could not initialize for this ART runtime");
+        throwLsPlantInitException(env);
         return nullptr;
     }
     jobject backup = lsplant::Hook(env, target, hooker, callback);
@@ -222,7 +298,7 @@ jboolean nativeDeoptimizeMethod(JNIEnv *env, jclass clazz, jobject target) {
         return JNI_FALSE;
     }
     if (!initializeLsPlant(env)) {
-        throwJavaException(env, "LSPlant could not initialize for this ART runtime");
+        throwLsPlantInitException(env);
         return JNI_FALSE;
     }
     return lsplant::Deoptimize(env, target) ? JNI_TRUE : JNI_FALSE;
@@ -295,6 +371,7 @@ static JNINativeMethod gMethods[] = {
         {"nativeInit", "(I)V",                                    (void *) init},
         {"nativeSetVirtualRootEnabled", "(ZZ)V",                  (void *) nativeSetVirtualRootEnabled},
         {"nativeSetSuHookOptedIn", "(Z)V",                        (void *) nativeSetSuHookOptedIn},
+        {"initLsPlant", "()Ljava/lang/String;",                   (void *) nativeInitLsPlant},
         {"hookMethod", "(Ljava/lang/reflect/Method;Ljava/lang/Object;Ljava/lang/reflect/Method;)Ljava/lang/reflect/Method;", (void *) nativeHookMethod},
         {"unhookMethod", "(Ljava/lang/reflect/Method;)Z", (void *) nativeUnhookMethod},
         {"deoptimizeMethod", "(Ljava/lang/reflect/Method;)Z", (void *) nativeDeoptimizeMethod},

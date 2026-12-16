@@ -49,6 +49,7 @@ import de.robv.android.xposed.XC_LoadPackage;
 import de.robv.android.xposed.XposedBridge;
 import top.niunaijun.blackbox.BlackBoxCore;
 import top.niunaijun.blackbox.app.BActivityThread;
+import top.niunaijun.blackbox.core.NativeCore;
 import top.niunaijun.blackbox.core.env.BEnvironment;
 import top.niunaijun.blackbox.core.system.user.BUserHandle;
 import top.niunaijun.blackbox.core.system.user.BUserInfo;
@@ -903,6 +904,23 @@ public final class ModuleManager {
                     + "; continuing without modules", failure);
             return;
         }
+        // Initialize LSPlant once, before any module callback, only
+        // when at least one enabled module scopes to this guest.
+        // Diagnosing here (with the native reason) beats a bare
+        // "LSPlant could not initialize" inside onPackageReady.
+        boolean anyScoped = false;
+        for (ModuleInfo module : modules) {
+            if (module.enabled
+                    && isScopedForApplication(module.packageName, targetPackage, userId)) {
+                anyScoped = true;
+                break;
+            }
+        }
+        if (anyScoped) {
+            String lsPlantError = NativeCore.ensureLsPlantInitialized();
+            appendLog("LSPlant init for " + targetPackage + ": "
+                    + (lsPlantError == null ? "ok" : "FAILED: " + lsPlantError));
+        }
         for (ModuleInfo module : modules) {
             try {
                 if (!module.enabled || !isScopedForApplication(module.packageName, targetPackage, userId)) continue;
@@ -1446,14 +1464,21 @@ public final class ModuleManager {
     }
 
     private static String describeThrowable(Throwable t) {
-        StringBuilder sb = new StringBuilder(t.getClass().getSimpleName());
-        if (t.getMessage() != null) sb.append(": ").append(t.getMessage());
+        // Full cause chain: a bare InvocationTargetException (module
+        // constructor / reflective invoke) hides the real failure.
+        StringBuilder sb = new StringBuilder();
+        for (Throwable cause = t; cause != null; cause = cause.getCause()) {
+            if (sb.length() > 0) sb.append(" <- caused by ");
+            sb.append(cause.getClass().getSimpleName());
+            if (cause.getMessage() != null) sb.append(": ").append(cause.getMessage());
+            if (cause.getCause() == cause) break;
+        }
         for (Throwable suppressed : t.getSuppressed()) {
             sb.append(" [suppressed ").append(suppressed.getClass().getSimpleName())
                     .append(": ").append(suppressed.getMessage()).append(']');
         }
         String text = sb.toString();
-        return text.length() > 300 ? text.substring(0, 300) : text;
+        return text.length() > 600 ? text.substring(0, 600) : text;
     }
 
     private static String describeDexEntries(List<String> dexPaths) {
@@ -1491,8 +1516,13 @@ public final class ModuleManager {
                                             String entry, Throwable failure) {
         if (failure == null) throw new IllegalArgumentException("Failure is required");
         try {
+            // Unwrap InvocationTargetException etc.: log the full
+            // cause chain, not just the wrapper type/message.
+            String detail = failure.getCause() != null
+                    ? describeThrowable(failure)
+                    : failure.getMessage();
             stateService().recordFailure(packageName, targetPackage, entry,
-                    failure.getClass().getSimpleName(), failure.getMessage());
+                    failure.getClass().getSimpleName(), detail);
         } catch (RemoteException e) {
             throw new IllegalStateException("Unable to record module failure for " + packageName, e);
         }
@@ -1588,19 +1618,40 @@ public final class ModuleManager {
                 ((IXposedHookLoadPackage) instance).handleLoadPackage(param);
                 return true;
             }
-            for (Method method : entryClass.getMethods()) {
-                if (!method.getName().equals("handleLoadPackage")) continue;
-                if (method.getParameterTypes().length == 1) {
-                    Class<?> paramType = method.getParameterTypes()[0];
-                    Object param = paramType.getDeclaredConstructor().newInstance();
-                    setFieldIfPresent(paramType, param, "packageName", targetPackage);
-                    setFieldIfPresent(paramType, param, "processName", processName);
-                    setFieldIfPresent(paramType, param, "classLoader", loader);
-                    setFieldIfPresent(paramType, param, "appInfo", appInfo);
-                    setFieldIfPresent(paramType, param, "isFirstApplication", targetPackage.equals(processName));
-                    method.invoke(instance, param);
-                    return true;
+            // Reflective fallback for entries that do not implement the
+            // host IXposedHookLoadPackage copy (e.g. bundled de.robv
+            // stubs, or a static handleLoadPackage). getMethods() also
+            // returns the *abstract* interface method; invoking that
+            // reflective Method throws AbstractMethodError ("abstract
+            // method ... on receiver java.lang.Class<...>") -- the
+            // build-28 UnleashedTikTok failure. Only invoke a concrete
+            // method declared by the entry class hierarchy itself.
+            Method concrete = null;
+            for (Class<?> type = entryClass; type != null && concrete == null;
+                    type = type.getSuperclass()) {
+                for (Method method : type.getDeclaredMethods()) {
+                    if (!method.getName().equals("handleLoadPackage")) continue;
+                    if (method.getParameterTypes().length != 1) continue;
+                    if (java.lang.reflect.Modifier.isAbstract(method.getModifiers())) continue;
+                    concrete = method;
+                    break;
                 }
+            }
+            if (concrete != null) {
+                Class<?> paramType = concrete.getParameterTypes()[0];
+                java.lang.reflect.Constructor<?> paramConstructor =
+                        paramType.getDeclaredConstructor();
+                paramConstructor.setAccessible(true);
+                Object param = paramConstructor.newInstance();
+                setFieldIfPresent(paramType, param, "packageName", targetPackage);
+                setFieldIfPresent(paramType, param, "processName", processName);
+                setFieldIfPresent(paramType, param, "classLoader", loader);
+                setFieldIfPresent(paramType, param, "appInfo", appInfo);
+                setFieldIfPresent(paramType, param, "isFirstApplication", targetPackage.equals(processName));
+                concrete.setAccessible(true);
+                boolean isStatic = java.lang.reflect.Modifier.isStatic(concrete.getModifiers());
+                concrete.invoke(isStatic ? null : instance, param);
+                return true;
             }
             return invoked;
         });

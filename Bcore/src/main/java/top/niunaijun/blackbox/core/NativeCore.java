@@ -72,6 +72,32 @@ public class NativeCore {
     @Keep
     private static native void nativeSetSuHookOptedIn(boolean optedIn);
 
+    /**
+     * Initialize LSPlant in this process. Returns {@code null} on
+     * success, otherwise the native failure reason (symbol miss,
+     * inline-hook failure, ...). Only call for guests that opted into
+     * hooks/modules; baseline guests never pay for it.
+     */
+    @Keep
+    public static native String initLsPlant();
+
+    private static volatile String lsPlantInitError;
+    private static volatile boolean lsPlantInitAttempted;
+
+    /** Idempotent LSPlant init; returns null on success, else reason. */
+    public static String ensureLsPlantInitialized() {
+        if (lsPlantInitAttempted && lsPlantInitError == null) return null;
+        try {
+            lsPlantInitError = initLsPlant();
+        } catch (Throwable failure) {
+            lsPlantInitError = failure.getClass().getSimpleName()
+                    + ": " + failure.getMessage();
+            Log.w(TAG, "LSPlant init failed", failure);
+        }
+        lsPlantInitAttempted = true;
+        return lsPlantInitError;
+    }
+
     @Keep
     public static native Method hookMethod(Method target, Object hooker, Method callback);
 
