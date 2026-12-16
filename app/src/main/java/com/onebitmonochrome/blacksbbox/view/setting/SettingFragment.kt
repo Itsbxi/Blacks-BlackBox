@@ -18,6 +18,7 @@ import top.niunaijun.blackbox.BlackBoxCore
 import com.onebitmonochrome.blacksbbox.R
 import com.onebitmonochrome.blacksbbox.app.AppFreezeManager
 import com.onebitmonochrome.blacksbbox.app.AppManager
+import com.onebitmonochrome.blacksbbox.util.Motion
 import com.onebitmonochrome.blacksbbox.util.toast
 import com.onebitmonochrome.blacksbbox.view.gms.GmsManagerActivity
 import java.io.File
@@ -192,22 +193,47 @@ class SettingFragment : PreferenceFragmentCompat() {
     }
 
     private fun initThemeMode() {
-        val darkModePref = findPreference<SwitchPreferenceCompat>("dark_mode") ?: return
+        val themePref = findPreference<ListPreference>("theme_mode") ?: return
 
-        // Ensure UI reflects persisted preference (in case delegate was changed elsewhere).
+        // Reflect the persisted value (migrating the old dark_mode boolean).
         try {
             val sp = PreferenceManager.getDefaultSharedPreferences(requireContext())
-            darkModePref.isChecked = sp.getBoolean("dark_mode", false)
+            val stored = sp.getString("theme_mode", null)
+                ?: if (sp.contains("dark_mode")) {
+                    if (sp.getBoolean("dark_mode", false)) "dark" else "light"
+                } else {
+                    "auto"
+                }
+            themePref.value = stored
         } catch (_: Exception) {
         }
 
-        darkModePref.setOnPreferenceChangeListener { _, newValue ->
-            val enabled = (newValue == true)
-            AppCompatDelegate.setDefaultNightMode(
-                if (enabled) AppCompatDelegate.MODE_NIGHT_YES else AppCompatDelegate.MODE_NIGHT_NO
-            )
-            // Apply immediately.
-            activity?.recreate()
+        themePref.setOnPreferenceChangeListener { _, newValue ->
+            val mode = when (newValue?.toString()) {
+                "dark" -> AppCompatDelegate.MODE_NIGHT_YES
+                "light" -> AppCompatDelegate.MODE_NIGHT_NO
+                else -> AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM
+            }
+            val act = activity
+            if (act == null || !Motion.animationsEnabled(requireContext())) {
+                AppCompatDelegate.setDefaultNightMode(mode)
+                act?.recreate()
+            } else {
+                // Crossfade: fade the current screen out, then recreate in
+                // the new theme (window animation fades it back in).
+                val decor = act.window.decorView
+                decor.animate().cancel()
+                decor.animate().alpha(0f)
+                    .setDuration(160L)
+                    .setInterpolator(Motion.emphasizedAccelerate)
+                    .withEndAction {
+                        AppCompatDelegate.setDefaultNightMode(mode)
+                        act.recreate()
+                        act.overridePendingTransition(
+                            android.R.anim.fade_in, android.R.anim.fade_out
+                        )
+                    }.start()
+            }
             true
         }
     }

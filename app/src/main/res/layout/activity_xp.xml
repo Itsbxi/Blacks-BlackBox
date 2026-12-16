@@ -55,6 +55,7 @@
             android:visibility="gone" />
 
         <androidx.recyclerview.widget.RecyclerView
+            android:layoutAnimation="@anim/motion_layout_stagger"
             android:id="@+id/recyclerView"
             android:layout_width="match_parent"
             android:layout_height="0dp"

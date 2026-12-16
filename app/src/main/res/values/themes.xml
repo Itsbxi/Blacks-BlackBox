@@ -36,6 +36,28 @@
         <item name="shapeAppearanceMediumComponent">@style/ShapeAppearance.BlackBox.Medium</item>
         <item name="shapeAppearanceLargeComponent">@style/ShapeAppearance.BlackBox.Large</item>
         <item name="materialAlertDialogTheme">@style/ThemeOverlay.BlackBox.MaterialAlertDialog</item>
+        <item name="alertDialogTheme">@style/ThemeOverlay.BlackBox.MaterialAlertDialog</item>
+        <item name="android:windowAnimationStyle">@style/Motion.Activity</item>
+    </style>
+
+    <!-- M3 shared-axis activity transitions for every BlackBox screen
+         (main, Modules, Superuser, Device Spoofing, Settings, clone
+         picker, ...). Window animations automatically respect the
+         system animator duration scale. -->
+    <style name="Motion.Activity">
+        <item name="android:activityOpenEnterAnimation">@anim/motion_activity_open_enter</item>
+        <item name="android:activityOpenExitAnimation">@anim/motion_activity_open_exit</item>
+        <item name="android:activityCloseEnterAnimation">@anim/motion_activity_close_enter</item>
+        <item name="android:activityCloseExitAnimation">@anim/motion_activity_close_exit</item>
+        <item name="android:taskOpenEnterAnimation">@anim/motion_activity_open_enter</item>
+        <item name="android:taskOpenExitAnimation">@anim/motion_activity_open_exit</item>
+        <item name="android:taskCloseEnterAnimation">@anim/motion_activity_close_enter</item>
+        <item name="android:taskCloseExitAnimation">@anim/motion_activity_close_exit</item>
+    </style>
+
+    <style name="Motion.Dialog">
+        <item name="android:windowEnterAnimation">@anim/motion_dialog_enter</item>
+        <item name="android:windowExitAnimation">@anim/motion_dialog_exit</item>
     </style>
 
     <style name="ShapeAppearance.BlackBox.Small" parent="ShapeAppearance.Material3.SmallComponent">
@@ -50,6 +72,16 @@
 
     <style name="ThemeOverlay.BlackBox.MaterialAlertDialog" parent="ThemeOverlay.Material3.MaterialAlertDialog">
         <item name="shapeAppearance">@style/ShapeAppearance.BlackBox.Large</item>
+        <item name="android:windowAnimationStyle">@style/Motion.Dialog</item>
+    </style>
+
+    <style name="ThemeOverlay.BlackBox.BottomSheet" parent="ThemeOverlay.Material3.BottomSheetDialog">
+        <item name="bottomSheetStyle">@style/Widget.BlackBox.BottomSheet</item>
+    </style>
+
+    <style name="Widget.BlackBox.BottomSheet" parent="Widget.Material3.BottomSheet">
+        <item name="shapeAppearance">@style/ShapeAppearance.BlackBox.Large</item>
+        <item name="backgroundTint">?attr/colorSurfaceContainerLow</item>
     </style>
 
     <style name="ToolBarColorStyle" parent="ThemeOverlay.Material3.ActionBar">

@@ -59,6 +59,7 @@
         app:layout_constraintTop_toBottomOf="@id/action_row">
 
         <androidx.recyclerview.widget.RecyclerView
+            android:layoutAnimation="@anim/motion_layout_stagger"
             android:id="@+id/recycler_view"
             android:layout_width="match_parent"
             android:layout_height="match_parent"
