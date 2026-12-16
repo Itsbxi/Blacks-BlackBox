@@ -60,7 +60,7 @@ abstract class LoadingActivity : BaseActivity() {
         ): View {
             dialog?.window?.requestFeature(Window.FEATURE_NO_TITLE)
             dialog?.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-            dialog?.window?.attributes?.windowAnimations = R.style.Motion_Dialog
+            dialog?.window?.attributes?.windowAnimations = R.style.MotionDialog
             val view = inflater.inflate(R.layout.dialog_loading, container, false)
             if (Motion.animationsEnabled(requireContext())) {
                 view.alpha = 0f

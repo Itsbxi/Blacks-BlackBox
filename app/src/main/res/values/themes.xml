@@ -37,14 +37,14 @@
         <item name="shapeAppearanceLargeComponent">@style/ShapeAppearance.BlackBox.Large</item>
         <item name="materialAlertDialogTheme">@style/ThemeOverlay.BlackBox.MaterialAlertDialog</item>
         <item name="alertDialogTheme">@style/ThemeOverlay.BlackBox.MaterialAlertDialog</item>
-        <item name="android:windowAnimationStyle">@style/Motion.Activity</item>
+        <item name="android:windowAnimationStyle">@style/MotionActivity</item>
     </style>
 
     <!-- M3 shared-axis activity transitions for every BlackBox screen
          (main, Modules, Superuser, Device Spoofing, Settings, clone
          picker, ...). Window animations automatically respect the
          system animator duration scale. -->
-    <style name="Motion.Activity">
+    <style name="MotionActivity" parent="@android:style/Animation">
         <item name="android:activityOpenEnterAnimation">@anim/motion_activity_open_enter</item>
         <item name="android:activityOpenExitAnimation">@anim/motion_activity_open_exit</item>
         <item name="android:activityCloseEnterAnimation">@anim/motion_activity_close_enter</item>
@@ -55,7 +55,7 @@
         <item name="android:taskCloseExitAnimation">@anim/motion_activity_close_exit</item>
     </style>
 
-    <style name="Motion.Dialog">
+    <style name="MotionDialog" parent="@android:style/Animation">
         <item name="android:windowEnterAnimation">@anim/motion_dialog_enter</item>
         <item name="android:windowExitAnimation">@anim/motion_dialog_exit</item>
     </style>
@@ -72,7 +72,7 @@
 
     <style name="ThemeOverlay.BlackBox.MaterialAlertDialog" parent="ThemeOverlay.Material3.MaterialAlertDialog">
         <item name="shapeAppearance">@style/ShapeAppearance.BlackBox.Large</item>
-        <item name="android:windowAnimationStyle">@style/Motion.Dialog</item>
+        <item name="android:windowAnimationStyle">@style/MotionDialog</item>
     </style>
 
     <style name="ThemeOverlay.BlackBox.BottomSheet" parent="ThemeOverlay.Material3.BottomSheetDialog">
