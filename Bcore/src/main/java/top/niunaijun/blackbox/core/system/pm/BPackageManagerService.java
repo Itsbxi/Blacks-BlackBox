@@ -550,8 +550,20 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
 
     @Override
     public InstallResult installPackageAsUser(String file, InstallOption option, int userId) {
-        synchronized (mInstallLock) {
-            return installPackageAsUserLocked(file, option, userId);
+        // Never let an exception escape across Binder: an uncaught throw
+        // here (or in the finally block of the locked variant) reaches
+        // the client as a generic RemoteException ("Remote exception
+        // during install") with the real cause lost. Return it instead.
+        try {
+            synchronized (mInstallLock) {
+                return installPackageAsUserLocked(file, option, userId);
+            }
+        } catch (Throwable t) {
+            Slog.e(TAG, "installPackageAsUser failed: file=" + file
+                    + " userId=" + userId, t);
+            return new InstallResult().installError(
+                    "Install failed in service: " + t.getClass().getSimpleName()
+                            + ": " + t.getMessage());
         }
     }
 
@@ -800,11 +812,17 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
                     Slog.w(TAG, "Clone ABI check failed for " + packageName, t);
                 }
             }
+            Slog.i(TAG, "install step: parse apk " + apkFile.getAbsolutePath());
             PackageParser.Package aPackage = parserApk(apkFile.getAbsolutePath());
             if (aPackage == null) {
                 return result.installError("parser apk error.");
             }
             result.packageName = aPackage.packageName;
+            Slog.i(TAG, "install step: parsed " + aPackage.packageName
+                    + " activities=" + aPackage.activities.size()
+                    + " services=" + aPackage.services.size()
+                    + " providers=" + aPackage.providers.size()
+                    + " receivers=" + aPackage.receivers.size());
 
             if (selectedSplits != null && !selectedSplits.isEmpty()) {
                 ArrayList<String> splitPaths = new ArrayList<>();
@@ -826,26 +844,36 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
             if (option.isFlag(InstallOption.FLAG_SYSTEM)) {
                 aPackage.applicationInfo = BlackBoxCore.getPackageManager().getPackageInfo(aPackage.packageName, 0).applicationInfo;
             }
+            Slog.i(TAG, "install step: getPackageLPw " + aPackage.packageName);
             BPackageSettings bPackageSettings = mSettings.getPackageLPw(aPackage.packageName, aPackage, option);
 
-            
             BProcessManagerService.get().killPackageAsUser(aPackage.packageName, userId);
 
+            Slog.i(TAG, "install step: installer executors " + aPackage.packageName);
             int i = BPackageInstallerService.get().installPackageAsUser(bPackageSettings, userId);
             if (i < 0) {
                 return result.installError("install apk error.");
             }
+            Slog.i(TAG, "install step: save settings " + aPackage.packageName);
             synchronized (mPackages) {
                 bPackageSettings.setInstalled(true, userId);
                 bPackageSettings.save();
             }
+            Slog.i(TAG, "install step: register components " + aPackage.packageName);
             mComponentResolver.removeAllComponents(bPackageSettings.pkg);
             mComponentResolver.addAllComponents(bPackageSettings.pkg);
+            Slog.i(TAG, "install step: scanPackage " + aPackage.packageName);
             mSettings.scanPackage(aPackage.packageName);
             onPackageInstalled(bPackageSettings.pkg.packageName, userId);
+            Slog.i(TAG, "install step: done " + aPackage.packageName);
             return result;
         } catch (Throwable t) {
-            t.printStackTrace();
+            // Previously this fell through to `return result` with
+            // success still true, masking the real failure. Surface it.
+            Slog.e(TAG, "installPackageAsUserLocked failed: file=" + file
+                    + " userId=" + userId, t);
+            return result.installError("Install failed: "
+                    + t.getClass().getSimpleName() + ": " + t.getMessage());
         } finally {
             if (stagedFile != null && option.isFlag(InstallOption.FLAG_URI_FILE)) {
                 BzFileUtils.deleteDir(stagedFile);

@@ -11,6 +11,7 @@ import android.content.pm.ServiceInfo;
 import android.content.pm.Signature;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.DeadObjectException;
 import android.os.RemoteException;
 import android.util.Log;
 
@@ -540,11 +541,36 @@ public class BPackageManager extends BlackManager<IBPackageManagerService> {
                 Log.w(TAG, "PackageManager service is null in installPackageAsUser, returning install error");
                 return new InstallResult().installError("PackageManager service unavailable");
             }
-            return service.installPackageAsUser(file, option, userId);
+            try {
+                return service.installPackageAsUser(file, option, userId);
+            } catch (DeadObjectException e) {
+                // The :black service process died (or restarted) and the
+                // cached binder is stale. Drop it, rebind to the fresh
+                // service process, and retry the install once. Clone
+                // install is idempotent: it overwrites package settings
+                // and recreates the guest data dirs.
+                Log.e(TAG, "PackageManager service died during install of "
+                        + file + "; rebinding and retrying once", e);
+                clearServiceCache();
+                IBPackageManagerService fresh = getServiceWithFallback();
+                if (fresh == null) {
+                    return new InstallResult().installError(
+                            "PackageManager service died during install and "
+                                    + "could not be restarted");
+                }
+                return fresh.installPackageAsUser(file, option, userId);
+            }
         } catch (RemoteException e) {
+            // Keep the real exception class/message: the generic
+            // "Remote exception during install" toast hid whether the
+            // service process died, the transaction was too large, etc.
+            Log.e(TAG, "RemoteException during install of " + file, e);
             crash(e);
+            return new InstallResult().installError(
+                    "Remote exception during install: "
+                            + e.getClass().getSimpleName()
+                            + (e.getMessage() != null ? ": " + e.getMessage() : ""));
         }
-        return new InstallResult().installError("Remote exception during install");
     }
 
     public List<ApplicationInfo> getInstalledApplications(int flags, int userId) {
