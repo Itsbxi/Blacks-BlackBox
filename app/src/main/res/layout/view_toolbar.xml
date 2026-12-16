@@ -4,12 +4,14 @@
         xmlns:app="http://schemas.android.com/apk/res-auto"
         android:id="@+id/toolbar"
         android:layout_width="match_parent"
-        android:layout_height="56dp"
-        android:theme="@style/ToolBarColorStyle"
-        android:background="@color/primary"
+        android:layout_height="64dp"
+        android:background="?attr/colorSurface"
         android:elevation="0dp"
+        android:theme="@style/ToolBarColorStyle"
+        app:subtitleTextAppearance="@style/TextAppearance.Material3.BodySmall"
+        app:subtitleTextColor="?attr/colorOnSurfaceVariant"
         app:title="@string/app_name"
-        app:subtitleTextColor="@color/white"
-        app:titleTextColor="@color/white">
+        app:titleTextAppearance="@style/TextAppearance.Material3.TitleLarge"
+        app:titleTextColor="?attr/colorOnSurface">
 
 </com.google.android.material.appbar.MaterialToolbar>

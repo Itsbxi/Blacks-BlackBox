@@ -6,6 +6,7 @@ import android.content.Context
 import android.util.Log
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.preference.PreferenceManager
+import com.google.android.material.color.DynamicColors
 import top.niunaijun.blackbox.BlackBoxCore
 
 
@@ -67,6 +68,13 @@ class App : Application() {
     override fun onCreate() {
         try {
             super.onCreate()
+
+            // Material You: use wallpaper-based dynamic color on Android 12+.
+            try {
+                DynamicColors.applyToActivitiesIfAvailable(this)
+            } catch (e: Exception) {
+                Log.e("App", "Error applying dynamic colors: ${e.message}")
+            }
 
             try {
                 val sp = PreferenceManager.getDefaultSharedPreferences(this)

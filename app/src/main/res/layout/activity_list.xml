@@ -4,7 +4,7 @@
         xmlns:tools="http://schemas.android.com/tools"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:background="@color/background"
+        android:background="?attr/colorSurface"
         android:orientation="vertical"
         tools:context=".view.list.ListActivity">
 
@@ -25,7 +25,7 @@
 
                 android:layout_width="match_parent"
                 android:layout_height="match_parent"
-                android:background="@color/surface" />
+                android:background="?attr/colorSurfaceContainerLow" />
 
     </FrameLayout>
 

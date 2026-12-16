@@ -4,7 +4,7 @@
         xmlns:tools="http://schemas.android.com/tools"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:background="@color/background"
+        android:background="?attr/colorSurface"
         tools:context=".view.main.MainActivity">
 
     <include
@@ -23,14 +23,14 @@
             android:layout_marginTop="12dp"
             android:layout_marginEnd="12dp"
             android:layout_marginBottom="12dp"
-            app:cardBackgroundColor="@color/surface"
-            app:cardCornerRadius="24dp"
+            app:cardBackgroundColor="?attr/colorSurfaceContainerLow"
+            app:cardCornerRadius="28dp"
             app:cardElevation="0dp"
             app:layout_constraintBottom_toBottomOf="parent"
             app:layout_constraintEnd_toEndOf="parent"
             app:layout_constraintStart_toStartOf="parent"
             app:layout_constraintTop_toBottomOf="@id/toolbar_layout"
-            app:strokeColor="@color/surface_variant"
+            app:strokeColor="?attr/colorOutlineVariant"
             app:strokeWidth="1dp">
 
         <FrameLayout
@@ -72,23 +72,25 @@
             android:layout_marginBottom="24dp"
             android:contentDescription="@string/auto_freeze_toggle_button"
             android:src="@drawable/ic_snowflake_off"
-            app:backgroundTint="@color/fab_tint"
+            app:backgroundTint="?attr/colorSecondaryContainer"
             app:fabSize="mini"
             app:layout_constraintBottom_toBottomOf="parent"
             app:layout_constraintEnd_toStartOf="@id/fab"
-            app:tint="@android:color/white" />
+            app:tint="?attr/colorOnSecondaryContainer" />
 
-    <com.google.android.material.floatingactionbutton.FloatingActionButton
+    <com.google.android.material.floatingactionbutton.ExtendedFloatingActionButton
             android:id="@+id/fab"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginEnd="24dp"
             android:layout_marginBottom="24dp"
             android:contentDescription="@string/choose_app"
-            android:src="@drawable/ic_add"
-            app:backgroundTint="@color/fab_tint"
+            android:text="@string/clone_app"
+            app:backgroundTint="?attr/colorPrimaryContainer"
+            app:icon="@drawable/ic_add"
+            app:iconTint="?attr/colorOnPrimaryContainer"
             app:layout_constraintBottom_toBottomOf="parent"
             app:layout_constraintEnd_toEndOf="parent"
-            app:tint="@android:color/white" />
+            android:textColor="?attr/colorOnPrimaryContainer" />
 
 </androidx.constraintlayout.widget.ConstraintLayout>

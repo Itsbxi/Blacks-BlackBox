@@ -3,7 +3,7 @@
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
     android:layout_margin="6dp"
-    android:background="@color/surface"
+    android:background="?attr/colorSurfaceContainerLow"
     android:orientation="vertical"
     android:padding="8dp">
 
@@ -16,7 +16,7 @@
             android:layout_width="match_parent"
             android:layout_height="match_parent"
             android:adjustViewBounds="true"
-            android:background="@color/surface_variant"
+            android:background="?attr/colorSurfaceVariant"
             android:contentDescription="@null"
             android:scaleType="centerCrop" />
 
@@ -26,7 +26,7 @@
             android:layout_height="wrap_content"
             android:layout_gravity="top|end"
             android:layout_margin="8dp"
-            android:background="@color/primary"
+            android:background="?attr/colorPrimary"
             android:paddingStart="8dp"
             android:paddingTop="4dp"
             android:paddingEnd="8dp"
@@ -45,6 +45,6 @@
         android:layout_marginTop="8dp"
         android:ellipsize="end"
         android:maxLines="2"
-        android:textColor="@color/primary_text"
+        android:textColor="?attr/colorOnSurface"
         android:textSize="13sp" />
 </LinearLayout>

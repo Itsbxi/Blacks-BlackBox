@@ -251,4 +251,7 @@
     <string name="share_logs_chooser_title">Share debug logs</string>
     <string name="share_logs_preparing">Preparing logs...</string>
     <string name="share_logs_failed">Failed to prepare logs</string>
+    <string name="clone_app">Clone app</string>
+    <string name="empty_title">No apps here yet</string>
+    <string name="empty_subtitle">Tap Clone app to add an app to this space.</string>
 </resources>

@@ -22,7 +22,7 @@
                 android:layout_height="24dp"
                 android:layout_gravity="top|start"
                 android:visibility="invisible"
-                app:bg_color="@color/primary"
+                app:bg_color="?attr/colorPrimary"
                 app:position="left_top"
                 app:text="*"
                 app:side_length="22dp" />
@@ -40,7 +40,7 @@
                 android:id="@+id/name"
                 android:layout_width="match_parent"
                 android:textSize="16sp"
-                android:textColor="@color/primary_text"
+                android:textColor="?attr/colorOnSurface"
                 android:layout_height="wrap_content" />
 
         <TextView

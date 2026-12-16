@@ -9,11 +9,11 @@
         android:layout_marginBottom="6dp"
         android:clickable="true"
         android:focusable="true"
-        app:cardBackgroundColor="@color/surface"
-        app:cardCornerRadius="18dp"
+        app:cardBackgroundColor="?attr/colorSurfaceContainer"
+        app:cardCornerRadius="20dp"
         app:cardElevation="0dp"
-        app:rippleColor="@color/surface_variant"
-        app:strokeColor="@color/surface_variant"
+        app:rippleColor="?attr/colorPrimaryContainer"
+        app:strokeColor="?attr/colorOutlineVariant"
         app:strokeWidth="1dp">
 
     <LinearLayout
@@ -39,7 +39,7 @@
                     android:layout_height="24dp"
                     android:layout_gravity="top|start"
                     android:visibility="invisible"
-                    app:bg_color="@color/fab_tint"
+                    app:bg_color="?attr/colorPrimary"
                     app:position="left_top"
                     app:side_length="22dp"
                     app:text="XP"
@@ -57,8 +57,9 @@
                 android:maxLines="2"
                 android:paddingStart="6dp"
                 android:paddingEnd="6dp"
-                android:textColor="@color/primary_text"
-                android:textSize="12sp" />
+                android:textColor="?attr/colorOnSurface"
+                android:textSize="12sp"
+                android:textAppearance="@style/TextAppearance.Material3.LabelMedium" />
 
     </LinearLayout>
 
