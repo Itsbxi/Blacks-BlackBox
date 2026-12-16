@@ -921,14 +921,26 @@ public final class ModuleManager {
             // everything else from the guest loader first.
             ClassLoader frameworkParent = new FrameworkClassLoader(
                     targetLoader, ModuleManager.class.getClassLoader());
-            DexClassLoader loader = new DexClassLoader(dexPath, optimized.getAbsolutePath(),
+            // Child-first: module dex wins over the guest for every
+            // non-framework class. Parent-first delegation (the
+            // DexClassLoader default) let the guest resolve the
+            // module's own obfuscated classes first -- Toki and
+            // TikTok both define short names like q4/af/bk0, so
+            // Toki code linked against TikTok classes and died with
+            // NoSuchMethodError/VerifyError (build-27 activation
+            // log). Real LSPosed loads module code child-first and
+            // modules reach target classes explicitly via
+            // param.classLoader, never via parent delegation.
+            ModuleDexClassLoader loader = new ModuleDexClassLoader(
+                    dexPath, optimized.getAbsolutePath(),
                     nativeLibraryPath, frameworkParent);
             appendLog(module.packageName + ": loading for " + targetPackage
                     + " apk=" + apk.getAbsolutePath()
                     + " size=" + apk.length()
                     + " canRead=" + apk.canRead()
                     + " dexFiles=" + dexPaths.size()
-                    + " dexEntries=" + describeDexEntries(dexPaths));
+                    + " dexEntries=" + describeDexEntries(dexPaths)
+                    + " classLoader=child-first(module>framework-host>guest)");
 
             List<String> entries = new ArrayList<>();
             if (module.entryClasses != null) {
@@ -1116,6 +1128,148 @@ public final class ModuleManager {
         }
     }
 
+    // ---- Child-first module classloading ----
+    //
+    // Order: (1) framework API + boot/platform classes from the parent
+    // (FrameworkClassLoader: libxposed/de.robv from host, so framework
+    // type identity is shared); (2) classes defined in the module dex
+    // via findClass; (3) everything else from the parent (guest first,
+    // host fallback). Only ClassNotFoundException from findClass falls
+    // through -- a class the module defines but fails to link/verify
+    // must surface its real error, not silently bind to a same-named
+    // guest class.
+
+    private interface ClassFinder {
+        Class<?> find(String name) throws ClassNotFoundException;
+    }
+
+    private interface ClassResolver {
+        void resolve(Class<?> clazz);
+    }
+
+    private static boolean isFrameworkOrBootClass(String name) {
+        return FrameworkClassLoader.isFrameworkClass(name)
+                || name.startsWith("java.")
+                || name.startsWith("javax.")
+                || name.startsWith("jdk.")
+                || name.startsWith("sun.")
+                || name.startsWith("android.")
+                || name.startsWith("dalvik.")
+                || name.startsWith("libcore.");
+    }
+
+    private static Class<?> loadModuleClass(ClassLoader loader,
+                                            ClassFinder loadedFinder,
+                                            ClassFinder finder,
+                                            ClassResolver resolver,
+                                            String name, boolean resolve)
+            throws ClassNotFoundException {
+        Class<?> clazz = loadedFinder.find(name);
+        if (clazz == null && !name.startsWith("[")
+                && !isFrameworkOrBootClass(name)) {
+            try {
+                clazz = finder.find(name);
+            } catch (ClassNotFoundException notDefinedInModule) {
+                clazz = null;
+            }
+        }
+        if (clazz == null) {
+            ClassLoader parent = loader.getParent();
+            if (parent == null) throw new ClassNotFoundException(name);
+            clazz = parent.loadClass(name);
+        }
+        if (resolve) resolver.resolve(clazz);
+        return clazz;
+    }
+
+    private static java.net.URL moduleResource(java.net.URL own,
+                                               ClassLoader parent,
+                                               String name) {
+        return own != null ? own
+                : (parent != null ? parent.getResource(name) : null);
+    }
+
+    private static java.util.Enumeration<java.net.URL> moduleResources(
+            java.util.Enumeration<java.net.URL> own,
+            ClassLoader parent, String name) throws java.io.IOException {
+        java.util.List<java.net.URL> urls = new ArrayList<>();
+        while (own.hasMoreElements()) urls.add(own.nextElement());
+        if (parent != null) {
+            java.util.Enumeration<java.net.URL> parentUrls =
+                    parent.getResources(name);
+            while (parentUrls.hasMoreElements()) {
+                java.net.URL url = parentUrls.nextElement();
+                if (!urls.contains(url)) urls.add(url);
+            }
+        }
+        return Collections.enumeration(urls);
+    }
+
+    static final class ModuleDexClassLoader extends DexClassLoader {
+        private final ConcurrentHashMap<String, Object> locks =
+                new ConcurrentHashMap<>();
+
+        ModuleDexClassLoader(String dexPath, String optimizedDirectory,
+                             String librarySearchPath, ClassLoader parent) {
+            super(dexPath, optimizedDirectory, librarySearchPath, parent);
+        }
+
+        @Override
+        protected Class<?> loadClass(String name, boolean resolve)
+                throws ClassNotFoundException {
+            synchronized (locks.computeIfAbsent(name, k -> new Object())) {
+                return loadModuleClass(this, this::findLoadedClass,
+                        this::findClass, this::resolveClass, name, resolve);
+            }
+        }
+
+        @Override
+        public java.net.URL getResource(String name) {
+            return moduleResource(findResource(name), getParent(), name);
+        }
+
+        @Override
+        public java.util.Enumeration<java.net.URL> getResources(String name)
+                throws java.io.IOException {
+            return moduleResources(findResources(name), getParent(), name);
+        }
+    }
+
+    static final class ModulePathClassLoader
+            extends dalvik.system.PathClassLoader {
+        private final ConcurrentHashMap<String, Object> locks =
+                new ConcurrentHashMap<>();
+
+        ModulePathClassLoader(String dexPath, ClassLoader parent) {
+            super(dexPath, parent);
+        }
+
+        ModulePathClassLoader(String dexPath, String librarySearchPath,
+                              ClassLoader parent) {
+            super(dexPath, librarySearchPath, parent);
+        }
+
+        @Override
+        protected Class<?> loadClass(String name, boolean resolve)
+                throws ClassNotFoundException {
+            synchronized (locks.computeIfAbsent(name, k -> new Object())) {
+                return loadModuleClass(this, this::findLoadedClass,
+                        this::findClass, this::resolveClass, name, resolve);
+            }
+        }
+
+        @Override
+        public java.net.URL getResource(String name) {
+            return moduleResource(findResource(name), getParent(), name);
+        }
+
+        @Override
+        public java.util.Enumeration<java.net.URL> getResources(String name)
+                throws java.io.IOException {
+            return moduleResources(findResources(name), getParent(), name);
+        }
+    }
+
     /**
      * Load a module entry class, falling back to PathClassLoader and
      * then InMemoryDexClassLoader if the DexClassLoader cannot open the
@@ -1123,7 +1277,7 @@ public final class ModuleManager {
      * attempt is logged with suppressed exceptions so the activation
      * log pinpoints the failure instead of a bare ClassNotFoundException.
      */
-    private static Class<?> loadEntryClass(DexClassLoader loader, List<String> dexPaths,
+    private static Class<?> loadEntryClass(ModuleDexClassLoader loader, List<String> dexPaths,
                                            String nativeLibraryPath,
                                            ClassLoader frameworkParent,
                                            String entry, ModuleInfo module) throws Exception {
@@ -1135,10 +1289,10 @@ public final class ModuleManager {
         }
         String dexPath = TextUtils.join(File.pathSeparator, dexPaths);
         try {
-            dalvik.system.PathClassLoader pathLoader = Build.VERSION.SDK_INT >= 27
-                    ? new dalvik.system.PathClassLoader(
+            ModulePathClassLoader pathLoader = Build.VERSION.SDK_INT >= 27
+                    ? new ModulePathClassLoader(
                             dexPath, nativeLibraryPath, frameworkParent)
-                    : new dalvik.system.PathClassLoader(dexPath, frameworkParent);
+                    : new ModulePathClassLoader(dexPath, frameworkParent);
             return pathLoader.loadClass(entry);
         } catch (ClassNotFoundException | NoClassDefFoundError second) {
             appendLog(module.packageName + ": PathClassLoader failed for " + entry
@@ -1170,6 +1324,9 @@ public final class ModuleManager {
             throw new ClassNotFoundException(
                     entry + " (no classes*.dex in " + dexPaths + ")");
         }
+        // InMemoryDexClassLoader is final in the Android SDK, so this
+        // last-resort fallback cannot be child-first; it only runs if
+        // both child-first loaders failed to open the dex at all.
         dalvik.system.InMemoryDexClassLoader memoryLoader = Build.VERSION.SDK_INT >= 27
                 ? new dalvik.system.InMemoryDexClassLoader(
                         dexBuffers.toArray(new java.nio.ByteBuffer[0]),
