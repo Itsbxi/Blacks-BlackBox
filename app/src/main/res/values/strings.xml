@@ -262,4 +262,32 @@
     <string name="app_virtual_shizuku_disable">Disable Virtual Shizuku</string>
     <string name="app_virtual_shizuku_enabled_hint">Virtual Shizuku enabled. Restart the app to apply.</string>
     <string name="app_virtual_shizuku_disabled_hint">Virtual Shizuku disabled. Restart the app to apply.</string>
+    <string name="net_spoofing_ip_section">IP Spoofing (local)</string>
+    <string name="net_spoofing_ip_note">Changes the local IP address apps read inside this profile (Wi-Fi info, DHCP, link properties, DNS). This alone does NOT hide your public IP or country from servers — use proxy routing below for that.</string>
+    <string name="net_spoofing_ip_enabled">Enable fake local IP</string>
+    <string name="net_spoofing_fake_ip">Fake local IP (e.g. 192.168.1.50)</string>
+    <string name="net_spoofing_gateway">Fake gateway (e.g. 192.168.1.1)</string>
+    <string name="net_spoofing_dns">Fake DNS server (e.g. 1.1.1.1)</string>
+    <string name="net_spoofing_network_type">Network type apps see</string>
+    <string name="net_spoofing_proxy_section">Proxy Routing (public IP / country)</string>
+    <string name="net_spoofing_proxy_note">Routes guest app traffic through your proxy, so servers see the proxy\'s public IP and country instead of yours. You must supply a proxy located in the country you want to appear in. Applies to HTTP/HTTPS and Java sockets; native code, UDP and QUIC/HTTP3 may bypass it. Restart guest apps after changing. Proxy password is stored in plain text in the app\'s private settings.</string>
+    <string name="net_spoofing_proxy_enabled">Enable proxy routing</string>
+    <string name="net_spoofing_proxy_type">Proxy type</string>
+    <string name="net_spoofing_proxy_host">Proxy host (e.g. proxy.example.com)</string>
+    <string name="net_spoofing_proxy_port">Proxy port</string>
+    <string name="net_spoofing_proxy_user">Proxy username (optional)</string>
+    <string name="net_spoofing_proxy_pass">Proxy password (optional)</string>
+    <string name="net_spoofing_proxy_bypass">Bypass proxy for local addresses</string>
+    <string name="net_spoofing_proxy_fail_closed">Fail closed (block traffic if proxy is down, never leak real IP)</string>
+    <string name="net_spoofing_test_proxy">Test proxy (show public IP)</string>
+    <string name="net_spoofing_tz_section">Timezone &amp; Locale</string>
+    <string name="net_spoofing_tz_note">Apps use timezone and locale to guess your country. Pick a zone matching your proxy country, or type a custom zone ID. Leave custom empty to use the picker; \'Real timezone\' keeps your phone\'s zone.</string>
+    <string name="net_spoofing_timezone_custom">Custom timezone ID (e.g. Europe/London, overrides picker)</string>
+    <string name="net_spoofing_locale">Locale (e.g. en-GB, empty = real)</string>
+    <string name="net_spoofing_invalid_ip">Enter valid IPv4 addresses for fake IP, gateway and DNS.</string>
+    <string name="net_spoofing_invalid_proxy">Enter a proxy host and a port between 1 and 65535.</string>
+    <string name="net_spoofing_invalid_timezone">Unknown timezone ID. Use a zone like Europe/London or America/New_York.</string>
+    <string name="net_spoofing_proxy_testing">Testing proxy…</string>
+    <string name="net_spoofing_proxy_test_ok">Proxy works. Public IP seen by servers: %1$s</string>
+    <string name="net_spoofing_proxy_test_failed">Proxy test failed: %1$s</string>
 </resources>

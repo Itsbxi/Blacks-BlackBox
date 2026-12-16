@@ -196,6 +196,7 @@ public final class DeviceSpoofManager {
     }
 
     public static void resetToDefaults(int userId) {
+        NetworkSpoofManager.resetToDefaults(userId);
         prefs().edit()
                 .remove(KEY_MANUFACTURER + userId)
                 .remove(KEY_BRAND + userId)
@@ -231,6 +232,7 @@ public final class DeviceSpoofManager {
                     profile.fingerprint,
                     profile.serial
             );
+            NetworkSpoofManager.applyToCurrentProcess(userId);
             Slog.d(TAG, "Applied device spoof for user " + userId + ": " + profile.manufacturer + " " + profile.model);
         } catch (Throwable e) {
             Slog.w(TAG, "Failed to apply device spoof for user " + userId + ": " + e.getMessage());
