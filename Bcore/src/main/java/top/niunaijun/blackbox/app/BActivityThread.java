@@ -78,6 +78,7 @@ import top.niunaijun.blackbox.fake.delegate.ContentProviderDelegate;
 import top.niunaijun.blackbox.fake.hook.HookManager;
 import top.niunaijun.blackbox.fake.service.HCallbackProxy;
 import top.niunaijun.blackbox.utils.Reflector;
+import top.niunaijun.blackbox.utils.SocialMediaAppCrashPrevention;
 import top.niunaijun.blackbox.utils.SafeContextWrapper;
 import top.niunaijun.blackbox.utils.GlobalContextWrapper;
 import top.niunaijun.blackbox.utils.Slog;
@@ -386,9 +387,12 @@ public class BActivityThread extends IBActivityThread.Stub {
             );
         }
         if (packageInfo == null || packageInfo.applicationInfo == null) {
+            // Do not return silently: the stub activity would sit on its
+            // loading screen forever with no error. Fail visibly instead.
             Slog.e(TAG, "handleBindApplication: PackageInfo is null for pkg=" + packageName
                     + ", vUserId=" + virtualUserId + ", hostUserId=" + hostUserId);
-            return;
+            throw new RuntimeException("handleBindApplication: no PackageInfo for "
+                    + packageName + " (virtualUserId=" + virtualUserId + ")");
         }
 
         ApplicationInfo applicationInfo = packageInfo.applicationInfo;
@@ -402,6 +406,10 @@ public class BActivityThread extends IBActivityThread.Stub {
         Object boundApplication = BRActivityThread.get(BlackBoxCore.mainThread()).mBoundApplication();
 
         Context packageContext = createPackageContext(applicationInfo);
+        if (packageContext == null) {
+            throw new RuntimeException("handleBindApplication: createPackageContext returned null for "
+                    + packageName + " sourceDir=" + applicationInfo.sourceDir);
+        }
         Object loadedApk = BRContextImpl.get(packageContext).mPackageInfo();
         BRLoadedApk.get(loadedApk)._set_mSecurityViolation(false);
         
@@ -453,6 +461,12 @@ public class BActivityThread extends IBActivityThread.Stub {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             WebView.setDataDirectorySuffix(getUserId() + ":" + packageName + ":" + processName);
         }
+
+        // Known-fragile split-APK guests (TikTok incl. regional variants,
+        // Instagram, ...): verify code paths exist before makeApplication
+        // so a broken clone logs the exact missing split/native dir
+        // instead of presenting as stuck loading.
+        SocialMediaAppCrashPrevention.applyCrashPrevention(packageName, applicationInfo);
 
         VirtualRuntime.setupRuntime(processName, applicationInfo);
 
@@ -1098,11 +1112,13 @@ public class BActivityThread extends IBActivityThread.Stub {
                         installProvider(BlackBoxCore.mainThread(), context, providerInfo, null);
                     }
                 } catch (SecurityException se) {
-                    Slog.w(TAG, "SecurityException installing provider " + providerInfo.name + ": " + se.getMessage());
-                    
+                    Slog.w(TAG, "SecurityException installing provider pkg="
+                            + context.getPackageName() + " provider=" + providerInfo.name
+                            + " authority=" + providerInfo.authority, se);
                 } catch (Throwable t) {
-                    Slog.w(TAG, "Error installing provider " + providerInfo.name + ": " + t.getMessage());
-                    
+                    Slog.w(TAG, "Error installing provider pkg="
+                            + context.getPackageName() + " provider=" + providerInfo.name
+                            + " authority=" + providerInfo.authority, t);
                 }
             }
         } finally {
@@ -1221,12 +1237,26 @@ public class BActivityThread extends IBActivityThread.Stub {
                             providerInfo.processName.equals(context.getPackageName()) || providerInfo.multiprocess) {
                         installProvider(BlackBoxCore.mainThread(), context, providerInfo, null);
                     }
-                } catch (Throwable ignored) {
+                } catch (Throwable t) {
+                    // Guests such as TikTok do significant init in content
+                    // providers; a silently failed provider surfaces later
+                    // as an NPE or a splash/loading screen that never
+                    // proceeds. Keep launching (other providers may be
+                    // enough), but log package/provider/authority + stack.
+                    Slog.e(TAG, "Failed to install provider pkg=" + context.getPackageName()
+                            + " provider=" + providerInfo.name
+                            + " authority=" + providerInfo.authority
+                            + " process=" + processName, t);
                 }
             }
         } finally {
             Binder.restoreCallingIdentity(origId);
-            ContentProviderDelegate.init();
+            try {
+                ContentProviderDelegate.init();
+            } catch (Throwable t) {
+                Slog.e(TAG, "ContentProviderDelegate.init failed for pkg="
+                        + context.getPackageName(), t);
+            }
         }
     }
 

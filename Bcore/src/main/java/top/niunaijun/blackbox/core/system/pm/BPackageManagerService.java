@@ -33,6 +33,7 @@ import java.util.UUID;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 
+import black.android.content.pm.BRApplicationInfoL;
 import top.niunaijun.blackbox.BlackBoxCore;
 import top.niunaijun.blackbox.core.GmsCore;
 import top.niunaijun.blackbox.core.env.BEnvironment;
@@ -768,6 +769,36 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
                 String msg = packageArchiveInfo.applicationInfo.loadLabel(BlackBoxCore.getPackageManager()) + "[" + packageArchiveInfo.packageName + "]";
                 return result.installError(packageArchiveInfo.packageName,
                         msg + "\n" + (BlackBoxCore.is64Bit() ? "The box does not support 32-bit Application" : "The box does not support 64-bit Application"));
+            }
+            if (option.isFlag(InstallOption.FLAG_SYSTEM)) {
+                // Clone-from-host: the base APK alone often contains no
+                // native libs (they live in the ABI split), so the
+                // AbiUtils check above passes vacuously. The host
+                // install's primaryCpuAbi is authoritative: a 64-bit-only
+                // guest (e.g. TikTok) cloned into a 32-bit BlackBox can
+                // never load its native libraries and hangs on loading.
+                // Fail the clone with a clear error instead.
+                try {
+                    ApplicationInfo hostAi = BlackBoxCore.getPackageManager()
+                            .getApplicationInfo(packageName, 0);
+                    String guestAbi = BRApplicationInfoL.get(hostAi).primaryCpuAbi();
+                    if (guestAbi != null) {
+                        boolean guest64Bit = guestAbi.contains("64");
+                        if (guest64Bit != BlackBoxCore.is64Bit()) {
+                            String msg = packageArchiveInfo.applicationInfo
+                                    .loadLabel(BlackBoxCore.getPackageManager())
+                                    + "[" + packageName + "] is a "
+                                    + (guest64Bit ? "64-bit" : "32-bit")
+                                    + " app (" + guestAbi + ") but this BlackBox is "
+                                    + (BlackBoxCore.is64Bit() ? "64-bit" : "32-bit")
+                                    + ". Install the matching BlackBox APK and clone again.";
+                            Slog.e(TAG, "Clone ABI mismatch: " + msg);
+                            return result.installError(packageName, msg);
+                        }
+                    }
+                } catch (Throwable t) {
+                    Slog.w(TAG, "Clone ABI check failed for " + packageName, t);
+                }
             }
             PackageParser.Package aPackage = parserApk(apkFile.getAbsolutePath());
             if (aPackage == null) {

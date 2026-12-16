@@ -1,286 +1,162 @@
 package top.niunaijun.blackbox.utils;
 
-import android.content.Context;
-import android.content.ContextWrapper;
-import android.util.Log;
-import android.app.Application;
+import android.os.Looper;
+import android.os.Process;
 
 import top.niunaijun.blackbox.BlackBoxCore;
 
-
+/**
+ * Last-resort uncaught-exception reporting.
+ *
+ * <p>History: this handler used to swallow any crash whose message or stack
+ * trace merely mentioned "Context", "WebView", "TikTok", a social-media
+ * package name, etc. Swallowing a main-thread / Application-startup crash
+ * does not recover anything: the guest process stays alive with a dead UI,
+ * which users see as an app stuck on its loading screen, and the real stack
+ * trace is lost. That is exactly how a cloned TikTok presented.
+ *
+ * <p>Policy now:
+ * <ul>
+ *   <li>Always log the full stack trace.</li>
+ *   <li>Never swallow a crash on the main thread, during
+ *       Application.onCreate / bind-application, or any {@link Error}
+ *       (UnsatisfiedLinkError, ClassNotFoundError, ...). Those are fatal:
+ *       delegate to the previous handler so Android terminates the process
+ *       visibly instead of leaving it in loading-screen limbo.</li>
+ *   <li>Only a short list of specific, known-benign background-thread
+ *       failures (see {@link #isKnownBenignBackgroundCrash}) may be
+ *       swallowed, because the guest app can genuinely continue without
+ *       that background work.</li>
+ * </ul>
+ */
 public class SimpleCrashFix {
     private static final String TAG = "SimpleCrashFix";
     private static boolean sIsInstalled = false;
 
-    
     public static void installSimpleFix() {
         if (sIsInstalled) {
-            Slog.d(TAG, "Simple crash fix already installed");
             return;
         }
-        
         try {
-            Slog.d(TAG, "Installing essential crash fix...");
-            
-            
             installGlobalExceptionHandler();
-            
-            
             installContextWrapperHook();
-            
             sIsInstalled = true;
-            Slog.d(TAG, "Essential crash fix installed successfully");
+            Slog.d(TAG, "Crash reporting handler installed");
         } catch (Exception e) {
-            Slog.e(TAG, "Failed to install essential crash fix: " + e.getMessage(), e);
+            Slog.e(TAG, "Failed to install crash reporting handler", e);
         }
     }
-    
-    
+
     private static void installGlobalExceptionHandler() {
+        final Thread.UncaughtExceptionHandler previousHandler =
+                Thread.getDefaultUncaughtExceptionHandler();
+
+        Thread.setDefaultUncaughtExceptionHandler((thread, throwable) -> {
+            // Full stack first, whatever we decide below: a swallowed or
+            // delegated crash must never become an invisible one.
+            Slog.e(TAG, "Uncaught exception in thread \"" + thread.getName()
+                    + "\" (id=" + thread.getId() + ")", throwable);
+
+            if (isKnownBenignBackgroundCrash(thread, throwable)) {
+                Slog.w(TAG, "Swallowing known-benign background crash; guest app continues");
+                report("CRASH DETECTED (Caught/BenignBackground): " + throwable, true);
+                return;
+            }
+
+            report("FATAL CRASH (Uncaught): " + throwable, false);
+
+            // Fatal: hand off to whoever was installed before us (normally
+            // Android's KillApplicationHandler) so the process dies cleanly
+            // and the crash is visible, instead of returning and leaving a
+            // half-initialised guest stuck on a loading screen.
+            if (previousHandler != null) {
+                previousHandler.uncaughtException(thread, throwable);
+                return;
+            }
+            Process.killProcess(Process.myPid());
+            System.exit(10);
+        });
+    }
+
+    private static void report(String caption, boolean async) {
         try {
-            
-            Thread.UncaughtExceptionHandler currentHandler = Thread.getDefaultUncaughtExceptionHandler();
-            
-            Thread.setDefaultUncaughtExceptionHandler(new Thread.UncaughtExceptionHandler() {
-                @Override
-                public void uncaughtException(Thread thread, Throwable throwable) {
-                    
-                    if (isNullContextCrash(throwable)) {
-                        Slog.w(TAG, "Caught null context crash, preventing crash: " + throwable.getMessage());
-                        BlackBoxCore.get().sendLogs("CRASH DETECTED (Caught/NullContext): " + throwable.getMessage(), true);
-                        return; 
-                    }
-
-                    
-                    if (isGooglePlayServicesCrash(throwable)) {
-                        Slog.w(TAG, "Caught Google Play Services crash, preventing crash: " + throwable.getMessage());
-                        BlackBoxCore.get().sendLogs("CRASH DETECTED (Caught/GMS): " + throwable.getMessage(), true);
-                        return; 
-                    }
-
-                    
-                    if (isWebViewCrash(throwable)) {
-                        Slog.w(TAG, "Caught WebView crash, preventing crash: " + throwable.getMessage());
-                        BlackBoxCore.get().sendLogs("CRASH DETECTED (Caught/WebView): " + throwable.getMessage(), true);
-                        return; 
-                    }
-
-                    
-                    if (isAttributionSourceCrash(throwable)) {
-                        Slog.w(TAG, "Caught AttributionSource crash, preventing crash: " + throwable.getMessage());
-                        BlackBoxCore.get().sendLogs("CRASH DETECTED (Caught/Attribution): " + throwable.getMessage(), true);
-                        return; 
-                    }
-
-                    
-                    if (isSocialMediaAppCrash(throwable)) {
-                        Slog.w(TAG, "Caught social media app crash, preventing crash: " + throwable.getMessage());
-                        BlackBoxCore.get().sendLogs("CRASH DETECTED (Caught/SocialMedia): " + throwable.getMessage(), true);
-                        return; 
-                    }
-
-                    
-                    Slog.e(TAG, "Fatal crash detected, attempting to report before death...");
-                    try {
-                         BlackBoxCore.get().sendLogs("FATAL CRASH (Uncaught): " + throwable.getMessage(), false);
-                    } catch (Throwable e) {
-                         Slog.e(TAG, "Failed to report fatal crash: " + e.getMessage());
-                    }
-
-                    
-                    if (currentHandler != null) {
-                        currentHandler.uncaughtException(thread, throwable);
-                    }
-                }
-            });
-            
-            Slog.d(TAG, "Global exception handler installed successfully");
-        } catch (Exception e) {
-            Slog.e(TAG, "Failed to install global exception handler: " + e.getMessage(), e);
+            BlackBoxCore.get().sendLogs(caption, async);
+        } catch (Throwable e) {
+            Slog.e(TAG, "Failed to report crash", e);
         }
     }
-    
-    
+
     private static void installContextWrapperHook() {
         try {
-            
             ContextWrapperHook.installHook();
             Slog.d(TAG, "Context wrapper hook installed");
         } catch (Exception e) {
-            Slog.e(TAG, "Failed to install context wrapper hook: " + e.getMessage(), e);
+            Slog.e(TAG, "Failed to install context wrapper hook", e);
         }
     }
-    
-    
-    private static boolean isNullContextCrash(Throwable throwable) {
-        if (throwable == null) {
+
+    /**
+     * The only crashes that may be swallowed. Deliberately narrow:
+     * background thread only, never an {@link Error}, never during
+     * application startup, and only exact known signatures. Anything
+     * broader re-creates the stuck-loading failure mode.
+     */
+    private static boolean isKnownBenignBackgroundCrash(Thread thread, Throwable throwable) {
+        if (throwable == null || throwable instanceof Error) {
             return false;
         }
-        
-        String message = throwable.getMessage();
-        if (message != null) {
-            return message.contains("Context") || 
-                   message.contains("context") ||
-                   message.contains("getResources") ||
-                   message.contains("getPackageManager") ||
-                   message.contains("getClassLoader");
-        }
-        
-        
-        StackTraceElement[] stackTrace = throwable.getStackTrace();
-        if (stackTrace != null) {
-            for (StackTraceElement element : stackTrace) {
-                String className = element.getClassName();
-                String methodName = element.getMethodName();
-                
-                if (className.contains("Context") || 
-                    className.contains("ContextWrapper") ||
-                    methodName.contains("getResources") ||
-                    methodName.contains("getPackageManager") ||
-                    methodName.contains("getClassLoader")) {
-                    return true;
-                }
-            }
-        }
-        
-        return false;
-    }
-    
-    
-    private static boolean isGooglePlayServicesCrash(Throwable throwable) {
-        if (throwable == null) {
+        if (thread == Looper.getMainLooper().getThread()) {
             return false;
         }
-        
-        String message = throwable.getMessage();
-        if (message != null) {
-            return message.contains("Google Play Services") ||
-                   message.contains("GooglePlayServicesUtil") ||
-                   message.contains("GoogleApiAvailability") ||
-                   message.contains("com.google.android.gms");
+        if (isApplicationStartupCrash(throwable)) {
+            return false;
         }
-        
-        
-        StackTraceElement[] stackTrace = throwable.getStackTrace();
-        if (stackTrace != null) {
-            for (StackTraceElement element : stackTrace) {
-                String className = element.getClassName();
-                if (className.contains("com.google.android.gms") ||
-                    className.contains("GooglePlayServicesUtil") ||
-                    className.contains("GoogleApiAvailability")) {
-                    return true;
-                }
+
+        for (Throwable cause = throwable; cause != null; cause = cause.getCause()) {
+            String className = cause.getClass().getName();
+            String message = cause.getMessage();
+
+            // Play services simply not being available to a background
+            // caller is recoverable: the guest can continue without GMS.
+            if ("com.google.android.gms.common.GooglePlayServicesNotAvailableException"
+                    .equals(className)
+                    || "com.google.android.gms.common.GooglePlayServicesRepairableException"
+                    .equals(className)) {
+                return true;
+            }
+
+            // Virtual-UID attribution enforcement on a binder/background
+            // thread: the calling operation fails, but it is not guest
+            // startup and the process remains usable.
+            if (cause instanceof SecurityException && message != null
+                    && (message.contains("enforceCallingUid")
+                    || message.contains("AttributionSource"))) {
+                return true;
             }
         }
-        
         return false;
     }
 
-    
-    private static boolean isWebViewCrash(Throwable throwable) {
-        if (throwable == null) {
-            return false;
-        }
-        
-        String message = throwable.getMessage();
-        if (message != null) {
-            return message.contains("WebView") ||
-                   message.contains("webview") ||
-                   message.contains("WebViewDatabase") ||
-                   message.contains("WebSettings") ||
-                   message.contains("data directory");
-        }
-        
-        
-        StackTraceElement[] stackTrace = throwable.getStackTrace();
-        if (stackTrace != null) {
-            for (StackTraceElement element : stackTrace) {
+    /** True if any frame is guest application startup / bind-application. */
+    private static boolean isApplicationStartupCrash(Throwable throwable) {
+        for (Throwable cause = throwable; cause != null; cause = cause.getCause()) {
+            StackTraceElement[] stack = cause.getStackTrace();
+            if (stack == null) {
+                continue;
+            }
+            for (StackTraceElement element : stack) {
                 String className = element.getClassName();
                 String methodName = element.getMethodName();
-                if (className.contains("WebView") ||
-                    className.contains("WebViewDatabase") ||
-                    className.contains("WebSettings") ||
-                    methodName.contains("webView") ||
-                    methodName.contains("WebView")) {
+                if ("handleBindApplication".equals(methodName)
+                        || "bindApplication".equals(methodName)
+                        || "makeApplication".equals(methodName)
+                        || "callApplicationOnCreate".equals(methodName)
+                        || ("onCreate".equals(methodName)
+                            && className.endsWith("Application"))) {
                     return true;
                 }
             }
         }
-        
-        return false;
-    }
-
-    
-    private static boolean isAttributionSourceCrash(Throwable throwable) {
-        if (throwable == null) {
-            return false;
-        }
-        
-        String message = throwable.getMessage();
-        if (message != null) {
-            return message.contains("AttributionSource") ||
-                   message.contains("attribution") ||
-                   message.contains("Calling uid") ||
-                   message.contains("source uid") ||
-                   message.contains("UID mismatch");
-        }
-        
-        
-        StackTraceElement[] stackTrace = throwable.getStackTrace();
-        if (stackTrace != null) {
-            for (StackTraceElement element : stackTrace) {
-                String className = element.getClassName();
-                String methodName = element.getMethodName();
-                if (className.contains("AttributionSource") ||
-                    className.contains("ContentProvider") ||
-                    methodName.contains("enforceCallingUid") ||
-                    methodName.contains("enforceCallingUidAndPid")) {
-                    return true;
-                }
-            }
-        }
-        
-        return false;
-    }
-
-    
-    private static boolean isSocialMediaAppCrash(Throwable throwable) {
-        if (throwable == null) {
-            return false;
-        }
-        
-        String message = throwable.getMessage();
-        if (message != null) {
-            return message.contains("Facebook") ||
-                   message.contains("Instagram") ||
-                   message.contains("WhatsApp") ||
-                   message.contains("Telegram") ||
-                   message.contains("Twitter") ||
-                   message.contains("TikTok") ||
-                   message.contains("Snapchat") ||
-                   message.contains("YouTube") ||
-                   message.contains("LinkedIn");
-        }
-        
-        
-        StackTraceElement[] stackTrace = throwable.getStackTrace();
-        if (stackTrace != null) {
-            for (StackTraceElement element : stackTrace) {
-                String className = element.getClassName();
-                if (className.contains("com.facebook") ||
-                    className.contains("com.instagram") ||
-                    className.contains("com.whatsapp") ||
-                    className.contains("org.telegram") ||
-                    className.contains("com.twitter") ||
-                    className.contains("com.zhiliaoapp.musically") ||
-                    className.contains("com.snapchat") ||
-                    className.contains("com.google.android.youtube") ||
-                    className.contains("com.linkedin")) {
-                    return true;
-                }
-            }
-        }
-        
         return false;
     }
 }

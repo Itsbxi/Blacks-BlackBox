@@ -1,274 +1,114 @@
 package top.niunaijun.blackbox.utils;
 
-import android.content.Context;
-import android.content.pm.PackageInfo;
-import android.content.pm.PackageManager;
+import android.content.pm.ApplicationInfo;
 import android.os.Build;
-import android.webkit.WebView;
-import android.webkit.WebViewDatabase;
-import android.webkit.WebSettings;
 
 import java.io.File;
-import java.lang.reflect.Constructor;
-import java.lang.reflect.Method;
-import java.util.HashMap;
-import java.util.Map;
 
-import top.niunaijun.blackbox.BlackBoxCore;
 import top.niunaijun.blackbox.app.BActivityThread;
 
-
+/**
+ * Registry of large, split-APK social apps that are known to be fragile
+ * under virtualization, plus pre-launch diagnostics for them.
+ *
+ * <p>History: this class used to claim "crash prevention" while doing
+ * nothing -- {@code applyCrashPrevention()} was never called, its strategy
+ * map was never populated, and the install* methods only logged (one set
+ * {@code webview.*} system properties that Android does not read). Dead
+ * code that looks like a fix is worse than no code: it sends debugging in
+ * the wrong direction. It now does the one genuinely useful thing at this
+ * stage: before {@code makeApplication()}, verify that the guest's code
+ * paths (base, splits, native library dir) actually exist on disk and log
+ * precisely what is missing. A cloned TikTok whose host install was
+ * updated, or whose splits were never hydrated, then fails with a clear
+ * log line instead of an unexplained stuck loading screen.
+ */
 public class SocialMediaAppCrashPrevention {
     private static final String TAG = "SocialMediaCrashPrevention";
-    private static boolean sIsInitialized = false;
-    
-    
+
     private static final String[] SOCIAL_MEDIA_PACKAGES = {
-        "com.facebook.katana",           
-        "com.facebook.orca",             
-        "com.instagram.android",          
-        "com.whatsapp",                  
-        "org.telegram.messenger",        
-        "com.twitter.android",           
-        "com.zhiliaoapp.musically",      
-        "com.snapchat.android",          
-        "com.google.android.youtube",    
-        "com.linkedin.android",          
-        "com.discord",                   
-        "com.reddit.frontpage",          
-        "com.spotify.music",             
-        "com.netflix.mediaclient",       
-        "com.amazon.avod.thirdpartyclient" 
+        "com.facebook.katana",
+        "com.facebook.orca",
+        "com.instagram.android",
+        "com.whatsapp",
+        "org.telegram.messenger",
+        "com.twitter.android",
+        // TikTok: global, plus regional variants.
+        "com.zhiliaoapp.musically",
+        "com.ss.android.ugc.trill",
+        "com.ss.android.ugc.aweme",
+        "com.snapchat.android",
+        "com.google.android.youtube",
+        "com.linkedin.android",
+        "com.discord",
+        "com.reddit.frontpage",
+        "com.spotify.music",
+        "com.netflix.mediaclient",
+        "com.amazon.avod.thirdpartyclient"
     };
-    
-    
-    private static final Map<String, CrashPreventionStrategy> sCrashPreventionStrategies = new HashMap<>();
-    
-    
-    public static void initialize() {
-        if (sIsInitialized) {
-            return;
+
+    public static boolean isSocialMediaApp(String packageName) {
+        if (packageName == null) {
+            return false;
         }
-        
-        try {
-            Slog.d(TAG, "Initializing social media app crash prevention...");
-            
-            
-            installWebViewCrashPrevention();
-            
-            
-            installAttributionSourceCrashPrevention();
-            
-            
-            installContextCrashPrevention();
-            
-            
-            installPermissionCrashPrevention();
-            
-            
-            installMediaCrashPrevention();
-            
-            sIsInitialized = true;
-            Slog.d(TAG, "Social media app crash prevention initialized successfully");
-            
-        } catch (Exception e) {
-            Slog.e(TAG, "Failed to initialize crash prevention: " + e.getMessage(), e);
-        }
-    }
-    
-    
-    public static boolean isSocialMediaApp() {
-        try {
-            String currentPackage = BActivityThread.getAppPackageName();
-            for (String socialMediaPackage : SOCIAL_MEDIA_PACKAGES) {
-                if (socialMediaPackage.equals(currentPackage)) {
-                    return true;
-                }
+        for (String socialMediaPackage : SOCIAL_MEDIA_PACKAGES) {
+            if (socialMediaPackage.equals(packageName)) {
+                return true;
             }
-        } catch (Exception e) {
-            Slog.w(TAG, "Error checking if app is social media: " + e.getMessage());
         }
         return false;
     }
-    
-    
-    private static void installWebViewCrashPrevention() {
-        try {
-            
-            hookWebViewConstructor();
-            
-            
-            hookWebViewDatabase();
-            
-            Slog.d(TAG, "WebView crash prevention installed");
-        } catch (Exception e) {
-            Slog.w(TAG, "Failed to install WebView crash prevention: " + e.getMessage());
-        }
+
+    public static boolean isSocialMediaApp() {
+        return isSocialMediaApp(BActivityThread.getAppPackageName());
     }
-    
-    
-    private static void hookWebViewConstructor() {
-        try {
-            
-            Constructor<WebView> originalConstructor = WebView.class.getDeclaredConstructor(Context.class);
-            originalConstructor.setAccessible(true);
-            
-            
-            Slog.d(TAG, "WebView constructor hook prepared");
-        } catch (Exception e) {
-            Slog.w(TAG, "Could not prepare WebView constructor hook: " + e.getMessage());
-        }
-    }
-    
-    
-    private static void hookWebViewDatabase() {
-        try {
-            
-            Context context = BlackBoxCore.getContext();
-            if (context != null) {
-                String packageName = context.getPackageName();
-                String userId = String.valueOf(BActivityThread.getUserId());
-                String webViewDir = context.getApplicationInfo().dataDir + "/webview_" + userId;
-                
-                File webViewDirectory = new File(webViewDir);
-                if (!webViewDirectory.exists()) {
-                    webViewDirectory.mkdirs();
-                    Slog.d(TAG, "Created WebView directory: " + webViewDir);
-                }
-                
-                
-                System.setProperty("webview.data.dir", webViewDir);
-                System.setProperty("webview.cache.dir", webViewDir + "/cache");
-                System.setProperty("webview.cookies.dir", webViewDir + "/cookies");
-            }
-        } catch (Exception e) {
-            Slog.w(TAG, "Could not hook WebViewDatabase: " + e.getMessage());
-        }
-    }
-    
-    
-    private static void installAttributionSourceCrashPrevention() {
-        try {
-            
-            Slog.d(TAG, "AttributionSource crash prevention installed");
-        } catch (Exception e) {
-            Slog.w(TAG, "Failed to install AttributionSource crash prevention: " + e.getMessage());
-        }
-    }
-    
-    
-    private static void installContextCrashPrevention() {
-        try {
-            
-            Context context = BlackBoxCore.getContext();
-            if (context == null) {
-                Slog.w(TAG, "Host context is null, attempting to recover");
-                
-                recoverContext();
-            }
-            
-            Slog.d(TAG, "Context crash prevention installed");
-        } catch (Exception e) {
-            Slog.w(TAG, "Failed to install context crash prevention: " + e.getMessage());
-        }
-    }
-    
-    
-    private static void installPermissionCrashPrevention() {
-        try {
-            
-            Slog.d(TAG, "Permission crash prevention installed");
-        } catch (Exception e) {
-            Slog.w(TAG, "Failed to install permission crash prevention: " + e.getMessage());
-        }
-    }
-    
-    
-    private static void installMediaCrashPrevention() {
-        try {
-            
-            Slog.d(TAG, "Media crash prevention installed");
-        } catch (Exception e) {
-            Slog.w(TAG, "Failed to install media crash prevention: " + e.getMessage());
-        }
-    }
-    
-    
-    private static void recoverContext() {
-        try {
-            
-            Context recoveredContext = null;
-            
-            
-            try {
-                Class<?> activityThreadClass = Class.forName("android.app.ActivityThread");
-                Method currentActivityThreadMethod = activityThreadClass.getDeclaredMethod("currentActivityThread");
-                Object activityThread = currentActivityThreadMethod.invoke(null);
-                
-                if (activityThread != null) {
-                    Method getSystemContextMethod = activityThreadClass.getDeclaredMethod("getSystemContext");
-                    recoveredContext = (Context) getSystemContextMethod.invoke(activityThread);
-                }
-            } catch (Exception e) {
-                Slog.w(TAG, "Could not recover context from ActivityThread: " + e.getMessage());
-            }
-            
-            if (recoveredContext != null) {
-                Slog.d(TAG, "Successfully recovered context");
-                
-                
-            }
-            
-        } catch (Exception e) {
-            Slog.e(TAG, "Failed to recover context: " + e.getMessage());
-        }
-    }
-    
-    
-    public static void applyCrashPrevention(String packageName) {
-        if (packageName == null) {
+
+    /**
+     * Pre-{@code makeApplication()} diagnostics for known-fragile guests.
+     * Logs (does not alter) missing code paths so a stuck-loading report
+     * can be matched to a concrete cause in logcat.
+     */
+    public static void applyCrashPrevention(String packageName, ApplicationInfo applicationInfo) {
+        if (!isSocialMediaApp(packageName)) {
             return;
         }
-        
-        try {
-            
-            boolean isSocialMedia = false;
-            for (String socialMediaPackage : SOCIAL_MEDIA_PACKAGES) {
-                if (socialMediaPackage.equals(packageName)) {
-                    isSocialMedia = true;
-                    break;
-                }
+        Slog.i(TAG, "Launching known-fragile guest " + packageName
+                + " on Android " + Build.VERSION.RELEASE
+                + " (API " + Build.VERSION.SDK_INT + ")");
+        if (applicationInfo == null) {
+            Slog.e(TAG, packageName + ": ApplicationInfo is null before makeApplication");
+            return;
+        }
+        logIfMissing(packageName, "sourceDir", applicationInfo.sourceDir);
+        if (applicationInfo.splitSourceDirs == null
+                || applicationInfo.splitSourceDirs.length == 0) {
+            // Not automatically fatal (some guests are single-APK), but for
+            // Play-delivered TikTok/Instagram this means the native-lib and
+            // resource splits were never hydrated from the host install.
+            Slog.w(TAG, packageName + ": no splitSourceDirs; if this guest was "
+                    + "cloned from a Play split install, its splits are missing");
+        } else {
+            for (String split : applicationInfo.splitSourceDirs) {
+                logIfMissing(packageName, "splitSourceDir", split);
             }
-            
-            if (isSocialMedia) {
-                Slog.d(TAG, "Applying crash prevention for social media app: " + packageName);
-                
-                
-                CrashPreventionStrategy strategy = sCrashPreventionStrategies.get(packageName);
-                if (strategy != null) {
-                    strategy.apply();
-                }
-            }
-            
-        } catch (Exception e) {
-            Slog.w(TAG, "Failed to apply crash prevention for " + packageName + ": " + e.getMessage());
+        }
+        logIfMissing(packageName, "nativeLibraryDir", applicationInfo.nativeLibraryDir);
+    }
+
+    private static void logIfMissing(String packageName, String label, String path) {
+        if (path == null || path.isEmpty()) {
+            Slog.e(TAG, packageName + ": " + label + " is empty");
+        } else if (!new File(path).exists()) {
+            Slog.e(TAG, packageName + ": " + label + " does not exist: " + path
+                    + " (stale clone paths after a host app update?)");
         }
     }
-    
-    
-    public interface CrashPreventionStrategy {
-        void apply();
-    }
-    
-    
+
     public static String getCrashPreventionStatus() {
-        StringBuilder status = new StringBuilder();
-        status.append("Social Media Crash Prevention Status:\n");
-        status.append("Initialized: ").append(sIsInitialized).append("\n");
-        status.append("Current App: ").append(BActivityThread.getAppPackageName()).append("\n");
-        status.append("Is Social Media App: ").append(isSocialMediaApp()).append("\n");
-        status.append("Android Version: ").append(Build.VERSION.RELEASE).append(" (API ").append(Build.VERSION.SDK_INT).append(")\n");
-        
-        return status.toString();
+        return "Social Media Guest Diagnostics:\n"
+                + "Current App: " + BActivityThread.getAppPackageName() + "\n"
+                + "Is Social Media App: " + isSocialMediaApp() + "\n"
+                + "Android Version: " + Build.VERSION.RELEASE
+                + " (API " + Build.VERSION.SDK_INT + ")\n";
     }
 }

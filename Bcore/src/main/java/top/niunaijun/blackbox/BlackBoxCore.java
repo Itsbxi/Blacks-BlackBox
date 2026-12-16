@@ -64,7 +64,6 @@ import top.niunaijun.blackbox.utils.compat.BundleCompat;
 
 import top.niunaijun.blackbox.utils.provider.ProviderCall;
 import top.niunaijun.blackbox.utils.StackTraceFilter;
-import top.niunaijun.blackbox.utils.SocialMediaAppCrashPrevention;
 import top.niunaijun.blackbox.utils.DexCrashPrevention;
 import top.niunaijun.blackbox.utils.NativeCrashPrevention;
 import top.niunaijun.blackbox.utils.CrashMonitor;
@@ -93,9 +92,11 @@ public class BlackBoxCore extends ClientConfiguration {
             StackTraceFilter.install();
             Slog.d(TAG, "Stack trace filter installed at class loading time");
             
-            SocialMediaAppCrashPrevention.initialize();
-            Slog.d(TAG, "Social media app crash prevention initialized at class loading time");
-            
+            // SocialMediaAppCrashPrevention is no longer initialised here:
+            // its old initialize() was a no-op. It is now invoked from
+            // BActivityThread.handleBindApplication() for pre-launch
+            // diagnostics on known-fragile guests (e.g. TikTok).
+
             DexCrashPrevention.initialize();
             Slog.d(TAG, "DEX crash prevention initialized at class loading time");
             
