@@ -157,15 +157,27 @@ void hideXposed(JNIEnv *env, jclass clazz) {
 void init(JNIEnv *env, jobject clazz, jint api_level) {
     ALOGD("NativeCore init.");
     VMEnv.api_level = api_level;
-    VMEnv.NativeCoreClass = (jclass) env->NewGlobalRef(env->FindClass(VMCORE_CLASS));
-    VMEnv.getCallingUidId = env->GetStaticMethodID(VMEnv.NativeCoreClass, "getCallingUid", "(I)I");
-    VMEnv.redirectPathString = env->GetStaticMethodID(VMEnv.NativeCoreClass, "redirectPath",
-                                                      "(Ljava/lang/String;)Ljava/lang/String;");
-    VMEnv.redirectPathFile = env->GetStaticMethodID(VMEnv.NativeCoreClass, "redirectPath",
-                                                    "(Ljava/io/File;)Ljava/io/File;");
-    VMEnv.loadEmptyDex = env->GetStaticMethodID(VMEnv.NativeCoreClass, "loadEmptyDex",
-                                                "()[J");
+    jclass nativeCoreClass = env->FindClass(VMCORE_CLASS);
+    if (nativeCoreClass == nullptr) {
+        // Never let native init kill host/system process startup.
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        ALOGE("NativeCore init: %s not found; native callbacks disabled", VMCORE_CLASS);
+    } else {
+        VMEnv.NativeCoreClass = (jclass) env->NewGlobalRef(nativeCoreClass);
+        VMEnv.getCallingUidId = env->GetStaticMethodID(VMEnv.NativeCoreClass, "getCallingUid", "(I)I");
+        VMEnv.redirectPathString = env->GetStaticMethodID(VMEnv.NativeCoreClass, "redirectPath",
+                                                          "(Ljava/lang/String;)Ljava/lang/String;");
+        VMEnv.redirectPathFile = env->GetStaticMethodID(VMEnv.NativeCoreClass, "redirectPath",
+                                                        "(Ljava/io/File;)Ljava/io/File;");
+        VMEnv.loadEmptyDex = env->GetStaticMethodID(VMEnv.NativeCoreClass, "loadEmptyDex",
+                                                    "()[J");
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+            ALOGE("NativeCore init: callback lookup failed; continuing degraded");
+        }
+    }
     JniHook::InitJniHook(env, api_level);
+    if (env->ExceptionCheck()) env->ExceptionClear();
 }
 
 void nativeSetVirtualRootEnabled(
