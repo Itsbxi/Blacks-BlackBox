@@ -8,6 +8,7 @@ import androidx.appcompat.app.AppCompatDelegate
 import androidx.preference.PreferenceManager
 import com.google.android.material.color.DynamicColors
 import top.niunaijun.blackbox.BlackBoxCore
+import top.niunaijun.blackbox.core.tor.TorManager
 
 
 class App : Application() {
@@ -96,6 +97,14 @@ class App : Application() {
                 )
             } catch (e: Exception) {
                 Log.e("App", "Error applying theme mode: ${e.message}")
+            }
+
+            // Built-in Tor: start if the toggle is on (no-op in guest
+            // processes; TorManager elects a single host owner).
+            try {
+                TorManager.startIfEnabled()
+            } catch (e: Exception) {
+                Log.e("App", "Error starting Tor: ${e.message}")
             }
 
             AppManager.doOnCreate(mContext)

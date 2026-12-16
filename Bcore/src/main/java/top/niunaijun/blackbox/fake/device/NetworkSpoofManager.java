@@ -19,6 +19,7 @@ import java.util.Locale;
 import java.util.TimeZone;
 
 import top.niunaijun.blackbox.BlackBoxCore;
+import top.niunaijun.blackbox.core.tor.TorManager;
 import top.niunaijun.blackbox.app.BActivityThread;
 import top.niunaijun.blackbox.utils.Slog;
 
@@ -90,11 +91,14 @@ public final class NetworkSpoofManager {
         public final boolean proxyFailClosed;
         public final String timezone;
         public final String locale;
+        /** Global built-in Tor toggle (not per profile); read-only here. */
+        public final boolean torEnabled;
+        public final String torExitCountry;
 
         Profile(boolean ipSpoofEnabled, String fakeIp, String gateway, String dns, int networkType,
                 boolean proxyEnabled, String proxyType, String proxyHost, int proxyPort,
                 String proxyUser, String proxyPass, boolean proxyBypassLocal, boolean proxyFailClosed,
-                String timezone, String locale) {
+                String timezone, String locale, boolean torEnabled, String torExitCountry) {
             this.ipSpoofEnabled = ipSpoofEnabled;
             this.fakeIp = fakeIp;
             this.gateway = gateway;
@@ -110,6 +114,8 @@ public final class NetworkSpoofManager {
             this.proxyFailClosed = proxyFailClosed;
             this.timezone = timezone;
             this.locale = locale;
+            this.torEnabled = torEnabled;
+            this.torExitCountry = torExitCountry;
         }
 
         public boolean hasUsableProxy() {
@@ -140,7 +146,9 @@ public final class NetworkSpoofManager {
                 prefs.getBoolean(KEY_PROXY_BYPASS_LOCAL + userId, true),
                 prefs.getBoolean(KEY_PROXY_FAIL_CLOSED + userId, true),
                 valueOrDefault(prefs.getString(KEY_TIMEZONE + userId, null), ""),
-                valueOrDefault(prefs.getString(KEY_LOCALE + userId, null), "")
+                valueOrDefault(prefs.getString(KEY_LOCALE + userId, null), ""),
+                TorManager.isEnabled(),
+                TorManager.getExitCountry()
         );
     }
 
@@ -171,7 +179,7 @@ public final class NetworkSpoofManager {
                                      String timezone, String locale) {
         return new Profile(ipSpoofEnabled, fakeIp, gateway, dns, networkType, proxyEnabled, proxyType,
                 proxyHost, proxyPort, proxyUser, proxyPass, proxyBypassLocal, proxyFailClosed,
-                timezone, locale);
+                timezone, locale, TorManager.isEnabled(), TorManager.getExitCountry());
     }
 
     public static void resetToDefaults(int userId) {
@@ -215,11 +223,20 @@ public final class NetworkSpoofManager {
             Profile p = getProfile(userId);
             current = p;
             applyTimezoneLocale(p);
-            if (p.hasUsableProxy()) {
-                applyProxy(p);
+            if (p.torEnabled) {
+                // Built-in Tor takes precedence over the manual proxy and
+                // is always fail-closed: fixed localhost SOCKS port, so
+                // connections fail while Tor is down/bootstrapping instead
+                // of leaking the real IP.
+                applyProxy(PROXY_SOCKS5, "127.0.0.1", TorManager.SOCKS_PORT,
+                        "", "", true, true);
+            } else if (p.hasUsableProxy()) {
+                applyProxy(p.proxyType, p.proxyHost, p.proxyPort,
+                        p.proxyUser, p.proxyPass, p.proxyBypassLocal, p.proxyFailClosed);
             }
             Slog.d(TAG, "Network spoof user " + userId + ": ip=" + p.ipSpoofEnabled
-                    + " proxy=" + p.hasUsableProxy() + " tz=" + p.timezone);
+                    + " tor=" + p.torEnabled + " proxy=" + p.hasUsableProxy()
+                    + " tz=" + p.timezone);
         } catch (Throwable e) {
             Slog.w(TAG, "Failed to apply network spoof for user " + userId + ": " + e);
         }
@@ -247,42 +264,45 @@ public final class NetworkSpoofManager {
         }
     }
 
-    private static void applyProxy(final Profile p) {
-        String port = String.valueOf(p.proxyPort);
-        if (PROXY_HTTP.equals(p.proxyType)) {
-            System.setProperty("http.proxyHost", p.proxyHost);
+    private static void applyProxy(final String proxyType, final String proxyHost,
+                                   final int proxyPort, final String proxyUser,
+                                   final String proxyPass, final boolean proxyBypassLocal,
+                                   final boolean proxyFailClosed) {
+        String port = String.valueOf(proxyPort);
+        if (PROXY_HTTP.equals(proxyType)) {
+            System.setProperty("http.proxyHost", proxyHost);
             System.setProperty("http.proxyPort", port);
-            System.setProperty("https.proxyHost", p.proxyHost);
+            System.setProperty("https.proxyHost", proxyHost);
             System.setProperty("https.proxyPort", port);
-            if (p.proxyBypassLocal) {
+            if (proxyBypassLocal) {
                 System.setProperty("http.nonProxyHosts", "localhost|127.*|[::1]|10.*|192.168.*|172.16.*");
             }
         } else {
             // SOCKS5: java.net.Socket + HttpURLConnection. Hostnames are
             // sent to the proxy unresolved (remote DNS) by the SOCKS impl.
-            System.setProperty("socksProxyHost", p.proxyHost);
+            System.setProperty("socksProxyHost", proxyHost);
             System.setProperty("socksProxyPort", port);
             System.setProperty("socksProxyVersion", "5");
-            if (!TextUtils.isEmpty(p.proxyUser)) {
-                System.setProperty("java.net.socks.username", p.proxyUser);
-                System.setProperty("java.net.socks.password", p.proxyPass);
+            if (!TextUtils.isEmpty(proxyUser)) {
+                System.setProperty("java.net.socks.username", proxyUser);
+                System.setProperty("java.net.socks.password", proxyPass);
             }
         }
-        if (!TextUtils.isEmpty(p.proxyUser)) {
+        if (!TextUtils.isEmpty(proxyUser)) {
             Authenticator.setDefault(new Authenticator() {
                 @Override
                 protected PasswordAuthentication getPasswordAuthentication() {
-                    return new PasswordAuthentication(p.proxyUser, p.proxyPass.toCharArray());
+                    return new PasswordAuthentication(proxyUser, proxyPass.toCharArray());
                 }
             });
         }
-        if (p.proxyFailClosed) {
+        if (proxyFailClosed) {
             // Return only the proxy for http/https: if it is unreachable the
             // connection fails instead of falling back to a direct route
             // that would leak the real public IP.
             final Proxy proxy = new Proxy(
-                    PROXY_HTTP.equals(p.proxyType) ? Proxy.Type.HTTP : Proxy.Type.SOCKS,
-                    new InetSocketAddress(p.proxyHost, p.proxyPort));
+                    PROXY_HTTP.equals(proxyType) ? Proxy.Type.HTTP : Proxy.Type.SOCKS,
+                    new InetSocketAddress(proxyHost, proxyPort));
             final ProxySelector fallback = ProxySelector.getDefault();
             ProxySelector.setDefault(new ProxySelector() {
                 @Override
@@ -290,7 +310,7 @@ public final class NetworkSpoofManager {
                     String scheme = uri == null ? "" : uri.getScheme();
                     if ("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme)) {
                         String host = uri.getHost();
-                        if (p.proxyBypassLocal && host != null
+                        if (proxyBypassLocal && host != null
                                 && (host.equals("localhost") || host.startsWith("127.")
                                 || host.startsWith("10.") || host.startsWith("192.168."))) {
                             return Collections.singletonList(Proxy.NO_PROXY);

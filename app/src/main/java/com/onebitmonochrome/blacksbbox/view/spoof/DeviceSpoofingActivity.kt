@@ -3,6 +3,8 @@ package com.onebitmonochrome.blacksbbox.view.spoof
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.View
 import android.widget.AdapterView
 import java.security.SecureRandom
@@ -13,6 +15,7 @@ import com.onebitmonochrome.blacksbbox.util.toast
 import com.onebitmonochrome.blacksbbox.view.base.BaseActivity
 import top.niunaijun.blackbox.fake.device.DeviceSpoofManager
 import top.niunaijun.blackbox.fake.device.DeviceSpoofProfile
+import top.niunaijun.blackbox.core.tor.TorManager
 import top.niunaijun.blackbox.fake.device.NetworkSpoofManager
 import java.net.Authenticator
 import java.net.HttpURLConnection
@@ -25,6 +28,13 @@ import java.util.TimeZone
 class DeviceSpoofingActivity : BaseActivity() {
 
     private val viewBinding: ActivityDeviceSpoofingBinding by inflate()
+    private val torStatusHandler = Handler(Looper.getMainLooper())
+    private val torStatusPoll = object : Runnable {
+        override fun run() {
+            updateTorStatus()
+            torStatusHandler.postDelayed(this, 2000)
+        }
+    }
     private var selectedCountryPreset = "us"
     private val countryPresetCodes = listOf("us", "gb", "de", "fr", "ca", "au", "jp", "ae", "custom")
     // Must match @array/net_spoofing_timezones; index 0 = real timezone.
@@ -72,6 +82,66 @@ class DeviceSpoofingActivity : BaseActivity() {
             viewBinding.timezoneEdit.setText(profile.timezone)
         }
         viewBinding.localeEdit.setText(profile.locale)
+        viewBinding.torSwitch.isChecked = profile.torEnabled
+        viewBinding.torExitCountryEdit.setText(profile.torExitCountry)
+        updateTorStatus()
+    }
+
+    private fun updateTorStatus() {
+        val status = TorManager.getStatus()
+        viewBinding.torStatus.text = when (status.state) {
+            TorManager.State.OFF -> getString(R.string.tor_status_off)
+            TorManager.State.STARTING ->
+                getString(R.string.tor_status_starting, status.bootstrapPercent)
+            TorManager.State.ON ->
+                getString(R.string.tor_status_on, TorManager.SOCKS_PORT)
+            TorManager.State.ERROR ->
+                getString(R.string.tor_status_error, status.error)
+        }
+    }
+
+    /** Saves Tor toggle + exit country; returns false (and toasts) if invalid. */
+    private fun saveTorSettings(): Boolean {
+        val country = viewBinding.torExitCountryEdit.text?.toString().orEmpty().trim()
+        if (!TorManager.isValidExitCountry(country)) {
+            toast(R.string.tor_invalid_country)
+            return false
+        }
+        TorManager.setSettings(viewBinding.torSwitch.isChecked, country)
+        updateTorStatus()
+        return true
+    }
+
+    private fun testTor() {
+        if (!saveTorSettings()) return
+        if (!viewBinding.torSwitch.isChecked) {
+            toast(R.string.tor_status_off)
+            return
+        }
+        viewBinding.torTestResult.text = getString(R.string.tor_testing)
+        viewBinding.testTorButton.isEnabled = false
+        Thread {
+            val result = try {
+                getString(R.string.tor_test_ok, TorManager.fetchExitIp())
+            } catch (e: Exception) {
+                getString(R.string.tor_test_failed, e.message ?: e.javaClass.simpleName)
+            }
+            runOnUiThread {
+                viewBinding.torTestResult.text = result
+                viewBinding.testTorButton.isEnabled = true
+                updateTorStatus()
+            }
+        }.start()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        torStatusHandler.post(torStatusPoll)
+    }
+
+    override fun onPause() {
+        torStatusHandler.removeCallbacks(torStatusPoll)
+        super.onPause()
     }
 
     /** Reads + validates network fields; toasts and returns null on error. */
@@ -215,6 +285,9 @@ class DeviceSpoofingActivity : BaseActivity() {
                 return@setOnClickListener
             }
             val networkProfile = readNetworkProfile() ?: return@setOnClickListener
+            if (!saveTorSettings()) {
+                return@setOnClickListener
+            }
             if (!NetworkSpoofManager.saveProfile(currentUserID(), networkProfile)) {
                 toast(R.string.device_spoofing_save_failed)
                 return@setOnClickListener
@@ -225,6 +298,11 @@ class DeviceSpoofingActivity : BaseActivity() {
         }
 
         viewBinding.testProxyButton.setOnClickListener { testProxy() }
+
+        // Tor toggle applies immediately (starts/stops the Tor process);
+        // guest apps still need a restart to pick up routing.
+        viewBinding.torSwitch.setOnCheckedChangeListener { _, _ -> saveTorSettings() }
+        viewBinding.testTorButton.setOnClickListener { testTor() }
 
         viewBinding.resetDefaultsButton.setOnClickListener {
             DeviceSpoofManager.resetToDefaults(currentUserID())

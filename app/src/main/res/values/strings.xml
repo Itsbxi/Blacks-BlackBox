@@ -290,4 +290,19 @@
     <string name="net_spoofing_proxy_testing">Testing proxy…</string>
     <string name="net_spoofing_proxy_test_ok">Proxy works. Public IP seen by servers: %1$s</string>
     <string name="net_spoofing_proxy_test_failed">Proxy test failed: %1$s</string>
+    <string name="tor_section">Built-in Tor Routing (hide IP / country)</string>
+    <string name="tor_note">Routes guest app traffic through the Tor network built into BlackBox — no VPN or proxy account needed. Servers see a Tor exit IP instead of yours. Takes precedence over proxy routing above and is always fail-closed: if Tor is off or still connecting, guest connections fail instead of leaking your real IP. Tor is slow, the exit country is random unless you set one below, and some apps (including TikTok) may block Tor exits. Applies to HTTP/HTTPS and Java sockets; native code, UDP and QUIC/HTTP3 may bypass it. Restart guest apps after toggling.</string>
+    <string name="tor_enabled">Enable Tor routing for guest apps</string>
+    <string name="tor_status_label">Tor status</string>
+    <string name="tor_status_off">Off</string>
+    <string name="tor_status_starting">Starting… %1$d%% bootstrapped</string>
+    <string name="tor_status_on">On — guest apps route via Tor (SOCKS 127.0.0.1:%1$d)</string>
+    <string name="tor_status_error">Error: %1$s</string>
+    <string name="tor_exit_country">Exit country code (optional, e.g. de, nl, us — empty = any)</string>
+    <string name="tor_exit_country_note">Setting an exit country downloads Tor\'s GeoIP database (~10 MB, once) from the Tor Project. Fewer exits means slower or failed connections, and pinning a country weakens anonymity a little.</string>
+    <string name="tor_invalid_country">Exit country must be a 2-letter code like de, or empty.</string>
+    <string name="tor_test">Test Tor (show exit IP)</string>
+    <string name="tor_testing">Testing Tor… (bootstrap can take a minute)</string>
+    <string name="tor_test_ok">Tor works. Exit IP seen by servers: %1$s</string>
+    <string name="tor_test_failed">Tor test failed: %1$s</string>
 </resources>
