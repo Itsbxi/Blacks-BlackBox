@@ -919,7 +919,9 @@ public final class ModuleManager {
         if (anyScoped) {
             String lsPlantError = NativeCore.ensureLsPlantInitialized();
             appendLog("LSPlant init for " + targetPackage + ": "
-                    + (lsPlantError == null ? "ok" : "FAILED: " + lsPlantError));
+                    + (lsPlantError == null ? "ok"
+                       : lsPlantError.startsWith("ok") ? lsPlantError
+                       : "FAILED: " + lsPlantError));
         }
         for (ModuleInfo module : modules) {
             try {
@@ -1515,6 +1517,20 @@ public final class ModuleManager {
     private static void recordModuleFailure(String packageName, String targetPackage,
                                             String entry, Throwable failure) {
         if (failure == null) throw new IllegalArgumentException("Failure is required");
+        // Framework-caused failures (LSPlant hook engine could not
+        // initialize on this ART runtime) are not the module's fault:
+        // counting them toward auto-disable silently disables the
+        // module after 3 target launches, after which its app no
+        // longer receives the XposedService binder and forever shows
+        // "Inactive" (Toki, build-31). Log, but do not count.
+        String message = String.valueOf(failure.getMessage());
+        if (message.contains("LSPlant could not initialize")
+                || message.contains("LSPlant failed to install")) {
+            appendLog(packageName + ": failed " + entry + " ("
+                    + failure.getClass().getSimpleName() + ": " + message
+                    + ") [framework failure; not counted toward auto-disable]");
+            return;
+        }
         try {
             // Unwrap InvocationTargetException etc.: log the full
             // cause chain, not just the wrapper type/message.

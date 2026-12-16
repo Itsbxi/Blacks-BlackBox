@@ -66,6 +66,19 @@ public final class VirtualXposedService extends IXposedService.Stub {
     private final Application application;
     private final String modulePackage;
     private final int userId;
+    // Activation diagnostics: log each distinct service query once so
+    // the activation log shows whether the module app actually asked
+    // the service for api/framework/scope after binder delivery
+    // (Toki showed Inactive despite delivery, build-31).
+    private final Set<String> loggedQueries =
+            java.util.Collections.newSetFromMap(new java.util.concurrent.ConcurrentHashMap<>());
+
+    private void logQuery(String query, String result) {
+        if (loggedQueries.add(query)) {
+            ModuleManager.appendLog(modulePackage + ": XposedService query "
+                    + query + " -> " + result);
+        }
+    }
 
     private VirtualXposedService(Application application, String modulePackage, int userId) {
         this.application = application;
@@ -134,7 +147,10 @@ public final class VirtualXposedService extends IXposedService.Stub {
             onBinderReceived.setAccessible(true);
             onBinderReceived.invoke(null, service);
             Log.i(TAG, "Virtual XposedService binder delivered to " + packageName);
-            ModuleManager.appendLog(packageName + ": XposedService binder delivered (activation)");
+            ModuleManager.appendLog(packageName + ": XposedService binder delivered (activation)"
+                    + " helperLoader=" + helper.getClassLoader()
+                    + " guestLoader=" + application.getClassLoader()
+                    + " sameLoader=" + (helper.getClassLoader() == application.getClassLoader()));
         } catch (Throwable t) {
             Log.w(TAG, "Virtual XposedService install failed for " + packageName, t);
             try {
@@ -233,11 +249,13 @@ public final class VirtualXposedService extends IXposedService.Stub {
 
     @Override
     public int getApiVersion() {
+        logQuery("getApiVersion", String.valueOf(IXposedService.API_102));
         return IXposedService.API_102;
     }
 
     @Override
     public String getFrameworkName() {
+        logQuery("getFrameworkName", "BlackBox");
         return "BlackBox";
     }
 
@@ -253,6 +271,7 @@ public final class VirtualXposedService extends IXposedService.Stub {
 
     @Override
     public long getFrameworkProperties() {
+        logQuery("getFrameworkProperties", String.valueOf(IXposedService.PROP_CAP_REMOTE));
         return IXposedService.PROP_CAP_REMOTE;
     }
 
@@ -260,7 +279,9 @@ public final class VirtualXposedService extends IXposedService.Stub {
 
     @Override
     public List<String> getScope() {
-        return ModuleManager.getEffectiveScope(modulePackage, userId);
+        List<String> scope = ModuleManager.getEffectiveScope(modulePackage, userId);
+        logQuery("getScope", String.valueOf(scope));
+        return scope;
     }
 
     @Override
@@ -302,6 +323,7 @@ public final class VirtualXposedService extends IXposedService.Stub {
 
     @Override
     public List<HookedProcess> getRunningTargets() {
+        logQuery("getRunningTargets", "[] (not tracked)");
         return new ArrayList<>();
     }
 

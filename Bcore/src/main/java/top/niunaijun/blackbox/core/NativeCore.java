@@ -83,10 +83,15 @@ public class NativeCore {
 
     private static volatile String lsPlantInitError;
     private static volatile boolean lsPlantInitAttempted;
+    private static volatile boolean lsPlantInitSucceeded;
 
-    /** Idempotent LSPlant init; returns null on success, else reason. */
+    /**
+     * Idempotent LSPlant init; returns null or an "ok ..." detail on
+     * success (native reports which symbol-resolution strategies were
+     * used), else the failure reason.
+     */
     public static String ensureLsPlantInitialized() {
-        if (lsPlantInitAttempted && lsPlantInitError == null) return null;
+        if (lsPlantInitAttempted && lsPlantInitSucceeded) return lsPlantInitError;
         try {
             lsPlantInitError = initLsPlant();
         } catch (Throwable failure) {
@@ -95,6 +100,8 @@ public class NativeCore {
             Log.w(TAG, "LSPlant init failed", failure);
         }
         lsPlantInitAttempted = true;
+        lsPlantInitSucceeded = lsPlantInitError == null
+                || lsPlantInitError.startsWith("ok");
         return lsPlantInitError;
     }
 

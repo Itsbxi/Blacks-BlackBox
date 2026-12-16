@@ -20,6 +20,8 @@
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
+#include <cstdlib>
+#include <dlfcn.h>
 #include <elf.h>
 #include <fcntl.h>
 #include <link.h>
@@ -69,6 +71,16 @@ std::string lsplantLastError;
 std::string lsplantFirstError;
 std::vector<std::string> lsplantMisses;
 std::vector<std::string> lsplantDobbyFailures;
+// Which non-trivial strategy resolved a symbol (gnu_debugdata,
+// variant alias, supplied implementation), for the activation log.
+std::vector<std::string> lsplantStrategies;
+
+void recordStrategy(const std::string &name, const std::string &how) {
+    std::string entry = name + " via " + how;
+    for (const auto &e : lsplantStrategies) if (e == entry) return;
+    lsplantStrategies.push_back(entry);
+    ALOGD("LSPlant symbol %s", entry.c_str());
+}
 std::atomic<bool> lsplantFirstHookLogged{false};
 
 bool isOptionalArtSymbol(const std::string &name) {
@@ -95,6 +107,16 @@ struct ElfArtResolver {
     };
     Table symtab;
     Table dynsym;
+    // .gnu_debugdata: XZ-compressed mini-ELF with the full .symtab.
+    // Stripped libart (symtab=0 on OPPO Android 13) keeps hidden ART
+    // symbols only there; xDL's own debugdata path depends on
+    // force-loading /system/lib64/liblzma.so, which apparently fails
+    // in the guest (build-31: SetEntryPointsToInterpreter and
+    // GarbageCollectCache missed). Parse it ourselves, trying every
+    // plausible liblzma location, and log the outcome.
+    Table debugSymtab;
+    char *debugMap = nullptr;
+    size_t debugMapSize = 0;
     std::string diag = "elf-fallback not tried";
 
     void load() {
@@ -188,8 +210,19 @@ struct ElfArtResolver {
                 shstrSize = sh.sh_size;
             }
         }
+        size_t debugdataOffset = 0;
+        size_t debugdataSize = 0;
         for (int i = 0; i < ehdr->e_shnum; i++) {
             auto &sh = shdrs[i];
+            const char *name = (shstr != nullptr && sh.sh_name < shstrSize)
+                                   ? shstr + sh.sh_name : "";
+            if (sh.sh_type == SHT_PROGBITS &&
+                strcmp(name, ".gnu_debugdata") == 0 &&
+                sh.sh_offset + sh.sh_size <= mapSize) {
+                debugdataOffset = sh.sh_offset;
+                debugdataSize = sh.sh_size;
+                continue;
+            }
             if (sh.sh_type != SHT_SYMTAB && sh.sh_type != SHT_DYNSYM) continue;
             if (sh.sh_link >= ehdr->e_shnum) continue;
             auto &strSh = shdrs[sh.sh_link];
@@ -210,10 +243,164 @@ struct ElfArtResolver {
             else if (sh.sh_type == SHT_DYNSYM)
                 dynsym = t;
         }
+        std::string debugDiag = "debugdata=absent";
+        if (debugdataSize > 0) {
+            debugDiag = parseDebugData(
+                reinterpret_cast<const uint8_t *>(map + debugdataOffset),
+                debugdataSize);
+        }
         diag = "elf-fallback path=" + path +
                " symtab=" + std::to_string(symtab.count) +
-               " dynsym=" + std::to_string(dynsym.count);
+               " dynsym=" + std::to_string(dynsym.count) +
+               " " + debugDiag;
         ALOGD("LSPlant %s", diag.c_str());
+    }
+
+    // XZ-decompress via the platform liblzma (7-Zip XzUnpacker API,
+    // same ABI xDL uses), trying every plausible location. Returns
+    // nullptr and sets error on failure.
+    uint8_t *xzDecompress(const uint8_t *src, size_t srcSize,
+                          size_t *outSize, std::string &error) {
+        struct SzAlloc {
+            void *(*Alloc)(const SzAlloc *, size_t);
+            void (*Free)(const SzAlloc *, void *);
+        };
+        using CrcGen = void (*)();
+        using Construct = void (*)(void *, const SzAlloc *);
+        using IsFinished = int (*)(const void *);
+        using FreeFn = void (*)(void *);
+        // XzUnpacker_Code with the extra int argument Android's
+        // liblzma exports (see xdl_lzma.c, api_level >= 10 branch).
+        using Code = int (*)(void *, uint8_t *, size_t *, const uint8_t *,
+                             size_t *, int, int, int *);
+#if defined(__LP64__)
+        static const char *kPaths[] = {
+            "/system/lib64/liblzma.so",
+            "/apex/com.android.runtime/lib64/liblzma.so",
+            "/apex/com.android.art/lib64/liblzma.so",
+            "liblzma.so",
+        };
+#else
+        static const char *kPaths[] = {
+            "/system/lib/liblzma.so",
+            "/apex/com.android.runtime/lib/liblzma.so",
+            "/apex/com.android.art/lib/liblzma.so",
+            "liblzma.so",
+        };
+#endif
+        void *lib = nullptr;
+        const char *usedPath = nullptr;
+        for (const char *path : kPaths) {
+            lib = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+            if (lib != nullptr) { usedPath = path; break; }
+        }
+        if (lib == nullptr) {
+            const char *e = dlerror();
+            error = std::string("liblzma dlopen failed: ") + (e ? e : "?");
+            return nullptr;
+        }
+        auto crcGen = reinterpret_cast<CrcGen>(dlsym(lib, "CrcGenerateTable"));
+        auto crc64Gen = reinterpret_cast<CrcGen>(dlsym(lib, "Crc64GenerateTable"));
+        auto construct = reinterpret_cast<Construct>(dlsym(lib, "XzUnpacker_Construct"));
+        auto isFinished = reinterpret_cast<IsFinished>(
+            dlsym(lib, "XzUnpacker_IsStreamWasFinished"));
+        auto freeFn = reinterpret_cast<FreeFn>(dlsym(lib, "XzUnpacker_Free"));
+        auto code = reinterpret_cast<Code>(dlsym(lib, "XzUnpacker_Code"));
+        if (!crcGen || !crc64Gen || !construct || !isFinished || !freeFn || !code) {
+            error = std::string("liblzma XzUnpacker symbols missing in ") + usedPath;
+            return nullptr;
+        }
+        crcGen();
+        crc64Gen();
+        SzAlloc alloc{[](const SzAlloc *, size_t n) { return malloc(n); },
+                      [](const SzAlloc *, void *ptr) { free(ptr); }};
+        alignas(16) unsigned char state[4096];
+        construct(state, &alloc);
+        size_t srcOffset = 0;
+        size_t dstOffset = 0;
+        size_t dstCapacity = srcSize * 4;
+        uint8_t *dst = nullptr;
+        int status = 0;
+        while (true) {
+            dstCapacity *= 2;
+            auto *grown = static_cast<uint8_t *>(realloc(dst, dstCapacity));
+            if (grown == nullptr) {
+                free(dst);
+                freeFn(state);
+                error = "xz decompress out of memory";
+                return nullptr;
+            }
+            dst = grown;
+            size_t srcRemaining = srcSize - srcOffset;
+            size_t dstRemaining = dstCapacity - dstOffset;
+            // finishMode 0 = CODER_FINISH_ANY
+            int result = code(state, dst + dstOffset, &dstRemaining,
+                              src + srcOffset, &srcRemaining, 1, 0, &status);
+            if (result != 0) {
+                free(dst);
+                freeFn(state);
+                error = "XzUnpacker_Code failed result=" + std::to_string(result);
+                return nullptr;
+            }
+            srcOffset += srcRemaining;
+            dstOffset += dstRemaining;
+            // status 2 = CODER_STATUS_NOT_FINISHED
+            if (status != 2) break;
+            if (dstCapacity > (64u << 20)) {
+                free(dst);
+                freeFn(state);
+                error = "xz decompressed size unreasonable";
+                return nullptr;
+            }
+        }
+        bool finished = isFinished(state) != 0;
+        freeFn(state);
+        if (!finished) {
+            free(dst);
+            error = "xz stream not finished";
+            return nullptr;
+        }
+        *outSize = dstOffset;
+        error = std::string("liblzma=") + usedPath;
+        return dst;
+    }
+
+    std::string parseDebugData(const uint8_t *src, size_t srcSize) {
+        std::string error;
+        size_t outSize = 0;
+        uint8_t *out = xzDecompress(src, srcSize, &outSize, error);
+        if (out == nullptr) {
+            return "debugdata=" + std::to_string(srcSize) + "B " + error;
+        }
+        debugMap = reinterpret_cast<char *>(out);
+        debugMapSize = outSize;
+        if (outSize < sizeof(ElfW(Ehdr))) return "debugdata=bad-mini-elf";
+        auto *ehdr = reinterpret_cast<ElfW(Ehdr) *>(debugMap);
+        if (memcmp(ehdr->e_ident, ELFMAG, SELFMAG) != 0 ||
+            ehdr->e_shoff == 0 || ehdr->e_shnum == 0 ||
+            ehdr->e_shoff + ehdr->e_shnum * sizeof(ElfW(Shdr)) > outSize) {
+            return "debugdata=bad-mini-elf-sections";
+        }
+        auto *shdrs = reinterpret_cast<ElfW(Shdr) *>(debugMap + ehdr->e_shoff);
+        for (int i = 0; i < ehdr->e_shnum; i++) {
+            auto &sh = shdrs[i];
+            if (sh.sh_type != SHT_SYMTAB) continue;
+            if (sh.sh_link >= ehdr->e_shnum) continue;
+            auto &strSh = shdrs[sh.sh_link];
+            if (sh.sh_offset + sh.sh_size > outSize ||
+                strSh.sh_offset + strSh.sh_size > outSize ||
+                sh.sh_entsize != sizeof(ElfW(Sym)))
+                continue;
+            debugSymtab.syms =
+                reinterpret_cast<const ElfW(Sym) *>(debugMap + sh.sh_offset);
+            debugSymtab.count = sh.sh_size / sh.sh_entsize;
+            debugSymtab.strs = debugMap + strSh.sh_offset;
+            debugSymtab.strSize = strSh.sh_size;
+            break;
+        }
+        return "debugdata=" + std::to_string(srcSize) + "B->" +
+               std::to_string(outSize) + "B debugSymtab=" +
+               std::to_string(debugSymtab.count) + " " + error;
     }
 
     void *lookupIn(const Table &t, const std::string &name, bool prefix) const {
@@ -237,29 +424,173 @@ struct ElfArtResolver {
         return nullptr;
     }
 
-    void *lookup(const std::string &name, bool prefix = false) {
+    void *lookup(const std::string &name, bool prefix = false,
+                 std::string *source = nullptr) {
         load();
-        if (void *a = lookupIn(symtab, name, prefix)) return a;
-        return lookupIn(dynsym, name, prefix);
+        if (void *a = lookupIn(symtab, name, prefix)) {
+            if (source) *source = "elf symtab";
+            return a;
+        }
+        if (void *a = lookupIn(debugSymtab, name, prefix)) {
+            if (source) *source = "gnu_debugdata symtab";
+            return a;
+        }
+        if (void *a = lookupIn(dynsym, name, prefix)) {
+            if (source) *source = "elf dynsym";
+            return a;
+        }
+        return nullptr;
     }
 };
 ElfArtResolver elfArt;
 
+// Raw resolution without alias/supplied fallbacks (also used by the
+// supplied SetEntryPointsToInterpreter to find the bridges).
+void *resolveRawArtSymbol(const std::string &name, std::string *source = nullptr) {
+    if (void *a = xdl_sym(artHandle, name.c_str(), nullptr)) {
+        if (source) *source = "xdl_sym";
+        return a;
+    }
+    if (void *a = xdl_dsym(artHandle, name.c_str(), nullptr)) {
+        if (source) *source = "xdl_dsym";
+        return a;
+    }
+    return elfArt.lookup(name, false, source);
+}
+
+// --- Supplied implementations (last resort) -------------------------
+// On OPPO Android 13, ClassLinker::SetEntryPointsToInterpreter and
+// JitCodeCache::GarbageCollectCache are hidden symbols: absent from
+// .dynsym, .symtab stripped, and (if .gnu_debugdata is absent or
+// liblzma cannot load) unresolvable. LSPlant treats both as required
+// and Init fails, so no module can hook at all. The resolver is ours,
+// so as a last resort return BlackBox implementations with the exact
+// ABI LSPlant expects:
+//  - SetEntryPointsToInterpreter(ClassLinker* this, ArtMethod*):
+//    AOSP body is one store: entry_point_from_quick_compiled_code_ =
+//    IsNative ? GetQuickGenericJniStub() : GetQuickToInterpreterBridge().
+//    Replicated below using the bridge symbols (dynsym globals
+//    art_quick_to_interpreter_bridge / art_quick_generic_jni_trampoline
+//    or the ClassLinker getters) and the Android 12+ ArtMethod layout
+//    (access_flags_ at +4, entry point at +32 LP64 / +24 LP32).
+//    If bridges cannot resolve, it degrades to a logged no-op
+//    (deoptimization silently ineffective; hooking still works).
+//  - GarbageCollectCache(JitCodeCache* this, Thread*): LSPlant hooks
+//    it to MoveObsoleteMethods() before the real collection. A
+//    supplied no-op means that hook never fires from ART; obsolete
+//    backup code could in principle be reclaimed by a real code-cache
+//    GC while a hook is installed. Prefer the DoCollection alias
+//    below (real collection entry, hook fires on every collection);
+//    no-op only if even DoCollection is unresolvable.
+void suppliedSetEntryPointsToInterpreter(void *classLinker, void *method) {
+    if (method == nullptr) return;
+    // Bridge entry points: prefer the dynsym globals (the symbol IS
+    // the bridge); fall back to ClassLinker getters, which are const
+    // methods and must be called with the ClassLinker this-pointer
+    // LSPlant passed us.
+    using Getter = void *(*)(void *);
+    static void *interpreterBridge = nullptr;
+    static void *genericJniStub = nullptr;
+    static Getter interpreterGetter = nullptr;
+    static Getter genericJniGetter = nullptr;
+    static bool bridgesTried = false;
+    if (!bridgesTried) {
+        bridgesTried = true;
+        interpreterBridge = resolveRawArtSymbol("art_quick_to_interpreter_bridge");
+        if (!interpreterBridge) {
+            void *g = resolveRawArtSymbol(
+                "_ZNK3art11ClassLinker27GetQuickToInterpreterBridgeEv");
+            if (!g) g = resolveRawArtSymbol(
+                "_ZN3art11ClassLinker27GetQuickToInterpreterBridgeEv");
+            interpreterGetter = reinterpret_cast<Getter>(g);
+        }
+        genericJniStub = resolveRawArtSymbol("art_quick_generic_jni_trampoline");
+        if (!genericJniStub) {
+            void *g = resolveRawArtSymbol(
+                "_ZNK3art11ClassLinker22GetQuickGenericJniStubEv");
+            if (!g) g = resolveRawArtSymbol(
+                "_ZN3art11ClassLinker22GetQuickGenericJniStubEv");
+            genericJniGetter = reinterpret_cast<Getter>(g);
+        }
+        ALOGD("LSPlant supplied SetEntryPointsToInterpreter bridges: "
+              "interpreter=%p getter=%p genericJni=%p getter=%p",
+              interpreterBridge, reinterpret_cast<void *>(interpreterGetter),
+              genericJniStub, reinterpret_cast<void *>(genericJniGetter));
+    }
+    auto *bytes = static_cast<uint8_t *>(method);
+    uint32_t accessFlags;
+    memcpy(&accessFlags, bytes + 4, sizeof(accessFlags));
+    const bool isNative = (accessFlags & 0x0100u) != 0;  // kAccNative
+    void *entry = isNative ? genericJniStub : interpreterBridge;
+    if (entry == nullptr && classLinker != nullptr) {
+        Getter getter = isNative ? genericJniGetter : interpreterGetter;
+        if (getter != nullptr) entry = getter(classLinker);
+    }
+    if (entry == nullptr) {
+        static std::atomic<bool> warned{false};
+        if (!warned.exchange(true)) {
+            ALOGE("LSPlant supplied SetEntryPointsToInterpreter: bridge "
+                  "unresolved, deoptimization is a no-op");
+        }
+        return;
+    }
+#if defined(__LP64__)
+    auto *entryField = reinterpret_cast<void **>(bytes + 32);
+#else
+    auto *entryField = reinterpret_cast<void **>(bytes + 24);
+#endif
+    __atomic_store_n(entryField, entry, __ATOMIC_RELEASE);
+}
+
+void suppliedGarbageCollectCache(void * /*jitCodeCache*/, void * /*thread*/) {
+    // Intentionally empty; see comment above.
+}
+
 void *resolveArtSymbol(const std::string &name) {
-    void *address = xdl_sym(artHandle, name.c_str(), nullptr);
-    if (address == nullptr) address = xdl_dsym(artHandle, name.c_str(), nullptr);
-    if (address == nullptr) address = elfArt.lookup(name);
-    if (address == nullptr &&
-        name.find("AdjustThreadVisibilityCounter") != std::string::npos &&
+    std::string source;
+    if (void *a = resolveRawArtSymbol(name, &source)) {
+        if (source.find("debugdata") != std::string::npos)
+            recordStrategy(name, source);
+        return a;
+    }
+    // Variant aliases across ART versions.
+    std::vector<std::string> aliases;
+    if (name.rfind("_ZNK3art11ClassLinker27SetEntryPointsToInterpreter", 0) == 0) {
+        aliases.push_back("_ZN3art11ClassLinker27SetEntryPointsToInterpreterEPNS_9ArtMethodE");
+    } else if (name.rfind("_ZN3art11ClassLinker27SetEntryPointsToInterpreter", 0) == 0) {
+        aliases.push_back("_ZNK3art11ClassLinker27SetEntryPointsToInterpreterEPNS_9ArtMethodE");
+    }
+    if (name == "_ZN3art3jit12JitCodeCache19GarbageCollectCacheEPNS_6ThreadE") {
+        // Android 15 removed/renamed GarbageCollectCache; upstream
+        // LSPlant hooks DoCollection instead. Same (this, Thread*)
+        // ABI; LSPlant's stub runs MoveObsoleteMethods() then calls
+        // the backup, which is exactly the real collection body.
+        aliases.push_back("_ZN3art3jit12JitCodeCache12DoCollectionEPNS_6ThreadE");
+    }
+    if (name.find("AdjustThreadVisibilityCounter") != std::string::npos &&
         !name.empty()) {
         // ssize_t is long on LP64, int on LP32; some ART builds differ.
         std::string alias = name;
         alias.back() = (alias.back() == 'l') ? 'i' : 'l';
-        address = xdl_sym(artHandle, alias.c_str(), nullptr);
-        if (address == nullptr) address = xdl_dsym(artHandle, alias.c_str(), nullptr);
-        if (address == nullptr) address = elfArt.lookup(alias);
+        aliases.push_back(alias);
     }
-    return address;
+    for (const std::string &alias : aliases) {
+        std::string aliasSource;
+        if (void *a = resolveRawArtSymbol(alias, &aliasSource)) {
+            recordStrategy(name, "alias " + alias + " (" + aliasSource + ")");
+            return a;
+        }
+    }
+    // Supplied implementations, last resort (see above).
+    if (name.find("SetEntryPointsToInterpreter") != std::string::npos) {
+        recordStrategy(name, "supplied BlackBox implementation");
+        return reinterpret_cast<void *>(&suppliedSetEntryPointsToInterpreter);
+    }
+    if (name == "_ZN3art3jit12JitCodeCache19GarbageCollectCacheEPNS_6ThreadE") {
+        recordStrategy(name, "supplied no-op (DoCollection also missing)");
+        return reinterpret_cast<void *>(&suppliedGarbageCollectCache);
+    }
+    return nullptr;
 }
 
 void *lsplantInlineHook(void *target, void *replacement) {
@@ -302,6 +633,14 @@ std::string buildLsPlantErrorDetail() {
         }
         detail += "]";
     }
+    if (!lsplantStrategies.empty()) {
+        detail += "; resolved via: [";
+        for (size_t i = 0; i < lsplantStrategies.size(); i++) {
+            if (i) detail += ", ";
+            detail += lsplantStrategies[i];
+        }
+        detail += "]";
+    }
     detail += "; " + elfArt.diag;
     if (detail.size() > 1800) detail.resize(1800);
     return detail;
@@ -319,6 +658,7 @@ bool initializeLsPlant(JNIEnv *env) {
     }
     lsplantMisses.clear();
     lsplantDobbyFailures.clear();
+    lsplantStrategies.clear();
     if (env->ExceptionCheck()) {
         ALOGE("LSPlant init: clearing pending JNI exception before Init");
         env->ExceptionClear();
@@ -483,7 +823,21 @@ void nativeSetSuHookOptedIn(JNIEnv *env, jclass clazz, jboolean optedIn) {
 // the native reason) instead of surfacing as a bare hook failure
 // inside onPackageReady. Returns nullptr on success, else the error.
 jstring nativeInitLsPlant(JNIEnv *env, jclass clazz) {
-    if (initializeLsPlant(env)) return nullptr;
+    if (initializeLsPlant(env)) {
+        // Report non-trivial resolution strategies in the activation
+        // log; plain "ok" when everything resolved normally.
+        std::string detail = "ok";
+        if (!lsplantStrategies.empty()) {
+            detail += " (";
+            for (size_t i = 0; i < lsplantStrategies.size(); i++) {
+                if (i) detail += ", ";
+                detail += lsplantStrategies[i];
+            }
+            detail += "; " + elfArt.diag + ")";
+        }
+        if (detail.size() > 1800) detail.resize(1800);
+        return env->NewStringUTF(detail.c_str());
+    }
     std::string detail = lsplantErrorDetail();
     if (detail.empty()) detail = "unknown LSPlant initialization failure";
     return env->NewStringUTF(detail.c_str());
