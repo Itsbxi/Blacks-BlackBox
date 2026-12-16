@@ -4,6 +4,7 @@ import android.app.AlertDialog
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.view.ContextThemeWrapper
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Typeface
@@ -165,7 +166,9 @@ class TokiActivity : BaseActivity() {
     private fun speedRow(): View {
         val speeds = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
         val button = MaterialButton(
-            this, null, com.google.android.material.R.attr.materialButtonTonalStyle
+            ContextThemeWrapper(
+                this, com.google.android.material.R.style.Widget_Material3_Button_TonalButton
+            )
         ).apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -254,7 +257,9 @@ class TokiActivity : BaseActivity() {
 
     private fun navButton(label: String, onClick: () -> Unit): View =
         MaterialButton(
-            this, null, com.google.android.material.R.attr.materialButtonTonalStyle
+            ContextThemeWrapper(
+                this, com.google.android.material.R.style.Widget_Material3_Button_TonalButton
+            )
         ).apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
