@@ -79,6 +79,10 @@ public final class ModuleManager {
         public Set<String> defaultScopes = new LinkedHashSet<>();
         public String lastLoadStatus = "";
         public String failureReason = "";
+        /** "modern" (module.prop/java_init.list) or "legacy" (xposed_init + manifest meta-data). */
+        public String format = "modern";
+        public int legacyMinVersion = -1;
+        public List<String> entryClasses = new ArrayList<>();
     }
 
     private static final class LoadedModule {
@@ -104,9 +108,10 @@ public final class ModuleManager {
             for (String packageName : modules.keySet()) {
                 Bundle state = modules.getBundle(packageName);
                 ModuleInfo info = readModule(state, packageName);
-                if (info != null && info.apkPath != null) result.add(info);
+                if (info != null && !TextUtils.isEmpty(info.apkPath)) result.add(info);
             }
-            Collections.sort(result, (a, b) -> a.name.compareToIgnoreCase(b.name));
+            Collections.sort(result, (a, b) -> first(a.name, a.packageName)
+                    .compareToIgnoreCase(first(b.name, b.packageName)));
             return result;
         } catch (RemoteException e) {
             throw new IllegalStateException("Unable to read module state", e);
@@ -123,54 +128,150 @@ public final class ModuleManager {
             int count;
             while ((count = source.read(buffer)) != -1) out.write(buffer, 0, count);
         }
+        ParsedModule parsed = parseModuleApk(context, temp);
+        String packageName = parsed.packageName;
+
+        File installed = new File(getModuleDirectory(), packageName + ".apk");
+        java.nio.file.Files.move(temp.toPath(), installed.toPath(),
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+
+        // Persist the module record BEFORE the best-effort virtual install.
+        // Previously a virtual-install failure aborted the import after the
+        // APK had been moved, leaving an orphan file and no list entry --
+        // the module simply never showed up. Loading reads the APK from
+        // apkPath directly, so the record must exist regardless.
+        IModuleStateService stateService = stateService();
+        Bundle existingState = stateService.getModuleState(packageName);
+        Bundle state = new Bundle();
+        state.putString("apk", installed.getAbsolutePath());
+        state.putString("name", parsed.name);
+        state.putString("version", parsed.version);
+        state.putString("description", parsed.description);
+        state.putInt("apiLevel", parsed.apiLevel);
+        state.putString("format", parsed.legacy ? "legacy" : "modern");
+        state.putInt("legacyMinVersion", parsed.legacyMinVersion);
+        state.putStringArrayList("entryClasses", new ArrayList<>(parsed.entries));
+        state.putBoolean("enabled", true);
+        state.putStringArrayList("defaultScopes", new ArrayList<>(parsed.scope));
+        if (!existingState.containsKey("scopes")) {
+            state.putStringArrayList("scopes", new ArrayList<>(parsed.scope));
+        }
+        if (!stateService.saveModuleState(packageName, state)) {
+            throw new IllegalStateException("Unable to persist imported module");
+        }
+        appendLog("Imported " + packageName + (parsed.legacy ? " (legacy Xposed format)" : ""));
+
+        // Best effort: also install into virtual users so the module has a
+        // package context/resources. Failure here must not hide the module.
+        List<BUserInfo> users = BlackBoxCore.get().getUsers();
+        List<Integer> userIds = new ArrayList<>();
+        for (BUserInfo user : users) userIds.add(user.id);
+        if (userIds.isEmpty()) userIds.add(BUserHandle.USER_OWNER);
+        for (int userId : userIds) {
+            try {
+                top.niunaijun.blackbox.entity.pm.InstallResult installResult =
+                        BlackBoxCore.get().installPackageAsUser(installed, userId);
+                if (installResult == null || !installResult.success) {
+                    String reason = installResult == null ? "no install result" : installResult.msg;
+                    Log.w(TAG, "Virtual install of module " + packageName
+                            + " for user " + userId + " failed: " + reason);
+                    appendLog(packageName + ": virtual install for user " + userId
+                            + " failed (" + reason + "); module kept, loading from APK path");
+                }
+            } catch (Throwable installFailure) {
+                Log.w(TAG, "Virtual install of module " + packageName
+                        + " for user " + userId + " threw", installFailure);
+            }
+        }
+        return readModule(stateService.getModuleState(packageName), packageName);
+        } finally {
+            if (temp.exists() && !temp.delete()) {
+                Log.w(TAG, "Unable to delete temporary module APK " + temp);
+            }
+        }
+    }
+
+    private static final class ParsedModule {
+        String packageName;
+        String name;
+        String version;
+        String description = "";
+        int apiLevel = -1;
+        int legacyMinVersion = -1;
+        boolean legacy;
+        List<String> entries = new ArrayList<>();
+        Set<String> scope = new LinkedHashSet<>();
+    }
+
+    /**
+     * Parse a module APK in either format:
+     * modern libxposed (META-INF/xposed/module.prop + java_init.list) or
+     * legacy Xposed (assets/xposed_init entry list + manifest meta-data
+     * xposedmodule/xposeddescription/xposedminversion). Legacy modules
+     * such as Toki have no module.prop and were previously rejected.
+     */
+    private static ParsedModule parseModuleApk(Context context, File apk) throws Exception {
         PackageManager pm = context.getPackageManager();
-        android.content.pm.PackageInfo pi = pm.getPackageArchiveInfo(temp.getAbsolutePath(), 0);
+        android.content.pm.PackageInfo pi = pm.getPackageArchiveInfo(
+                apk.getAbsolutePath(), PackageManager.GET_META_DATA);
         if (pi == null) throw new IllegalArgumentException("Invalid APK package");
         String packageName = pi.packageName;
-        if (!isValidPackageName(packageName)) throw new IllegalArgumentException("APK has no valid package name");
+        if (!isValidPackageName(packageName)) {
+            throw new IllegalArgumentException("APK has no valid package name");
+        }
         if (pi.applicationInfo != null) {
-            pi.applicationInfo.sourceDir = temp.getAbsolutePath();
-            pi.applicationInfo.publicSourceDir = temp.getAbsolutePath();
+            pi.applicationInfo.sourceDir = apk.getAbsolutePath();
+            pi.applicationInfo.publicSourceDir = apk.getAbsolutePath();
         }
 
         Properties prop = new Properties();
-        Set<String> scope = new LinkedHashSet<>();
         boolean hasModuleProperties = false;
-        try (ZipFile zip = new ZipFile(temp)) {
+        Set<String> scope = new LinkedHashSet<>();
+        List<String> modernEntries = new ArrayList<>();
+        List<String> legacyEntries = new ArrayList<>();
+        try (ZipFile zip = new ZipFile(apk)) {
             ZipEntry propEntry = zip.getEntry("META-INF/xposed/module.prop");
             if (propEntry != null) {
                 hasModuleProperties = true;
                 try (InputStream in = zip.getInputStream(propEntry);
                      InputStreamReader reader = new InputStreamReader(in, StandardCharsets.UTF_8)) {
                     prop.load(reader);
+                } catch (IllegalArgumentException malformed) {
+                    // A malformed module.prop should not reject an otherwise
+                    // valid module; fall back to manifest/label metadata.
+                    Log.w(TAG, "Ignoring malformed module.prop in " + packageName, malformed);
+                    prop.clear();
                 }
             }
             ZipEntry scopeEntry = zip.getEntry("META-INF/xposed/scope.list");
             if (scopeEntry != null) {
-                try (InputStream in = zip.getInputStream(scopeEntry)) {
-                    java.io.BufferedReader reader = new java.io.BufferedReader(
-                            new InputStreamReader(in, StandardCharsets.UTF_8));
-                    String line;
-                    while ((line = reader.readLine()) != null) {
-                        line = line.trim();
-                        if (!line.isEmpty()) {
-                            if (!isValidPackageName(line)) {
-                                throw new IllegalArgumentException("Invalid package in scope.list: " + line);
-                            }
-                            scope.add(line);
-                        }
+                for (String line : readZipLines(zip, scopeEntry)) {
+                    if (!isValidPackageName(line)) {
+                        throw new IllegalArgumentException("Invalid package in scope.list: " + line);
                     }
+                    scope.add(line);
                 }
             }
+            ZipEntry javaInit = zip.getEntry("META-INF/xposed/java_init.list");
+            if (javaInit != null) modernEntries.addAll(readZipLines(zip, javaInit));
+            ZipEntry xposedInit = zip.getEntry("assets/xposed_init");
+            if (xposedInit == null) xposedInit = zip.getEntry("META-INF/xposed/xposed_init");
+            if (xposedInit != null) legacyEntries.addAll(readZipLines(zip, xposedInit));
         }
-        if (!hasModuleProperties || TextUtils.isEmpty(prop.getProperty("name"))) {
-            throw new IllegalArgumentException("APK is missing a valid META-INF/xposed/module.prop");
-        }
-        List<String> entries = readEntryList(temp);
-        if (entries.isEmpty()) entries = readLegacyEntries(temp);
-        if (entries.isEmpty()) {
+
+        Bundle meta = pi.applicationInfo != null ? pi.applicationInfo.metaData : null;
+        boolean legacyMeta = meta != null && isTruthyMeta(meta.get("xposedmodule"));
+        boolean legacy = !legacyEntries.isEmpty() || legacyMeta;
+
+        List<String> entries = new ArrayList<>();
+        for (String entry : modernEntries) if (!entries.contains(entry)) entries.add(entry);
+        for (String entry : legacyEntries) if (!entries.contains(entry)) entries.add(entry);
+
+        if ((!hasModuleProperties && !legacy) || entries.isEmpty()) {
             throw new IllegalArgumentException(
-                    "APK has no META-INF/xposed/java_init.list or xposed_init entry");
+                    "Not an Xposed/LSPosed module APK. Expected either the new format "
+                            + "(META-INF/xposed/module.prop + java_init.list) or the legacy "
+                            + "format (assets/xposed_init + xposedmodule manifest meta-data).");
         }
         for (String entry : entries) {
             if (!isValidEntryClass(entry)) {
@@ -178,48 +279,122 @@ public final class ModuleManager {
             }
         }
 
-        File installed = new File(getModuleDirectory(), packageName + ".apk");
-        java.nio.file.Files.move(temp.toPath(), installed.toPath(),
-                java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        ParsedModule parsed = new ParsedModule();
+        parsed.packageName = packageName;
+        parsed.legacy = legacy && modernEntries.isEmpty();
+        parsed.entries = entries;
+        parsed.scope = scope;
+        String label = pi.applicationInfo != null
+                ? String.valueOf(pi.applicationInfo.loadLabel(pm)) : packageName;
+        parsed.name = first(prop.getProperty("name"), first(label, packageName));
+        parsed.version = first(prop.getProperty("version"), first(pi.versionName, ""));
+        parsed.description = first(prop.getProperty("description"),
+                metaString(context, pi, meta, "xposeddescription"));
+        parsed.apiLevel = parseApiLevel(prop);
+        parsed.legacyMinVersion = metaInt(meta, "xposedminversion");
+        if (parsed.legacy && parsed.apiLevel < 0) parsed.apiLevel = -1;
+        return parsed;
+    }
 
-        List<BUserInfo> users = BlackBoxCore.get().getUsers();
-        List<Integer> userIds = new ArrayList<>();
-        for (BUserInfo user : users) userIds.add(user.id);
-        if (userIds.isEmpty()) userIds.add(BUserHandle.USER_OWNER);
-        for (int userId : userIds) {
-            top.niunaijun.blackbox.entity.pm.InstallResult installResult =
-                    BlackBoxCore.get().installPackageAsUser(installed, userId);
-            if (installResult == null || !installResult.success) {
-                String reason = installResult == null ? "no install result" : installResult.msg;
-                throw new IllegalStateException(
-                        "Could not install module package for user " + userId + ": " + reason);
+    private static boolean isTruthyMeta(Object value) {
+        if (value instanceof Boolean) return (Boolean) value;
+        if (value instanceof Number) return ((Number) value).intValue() != 0;
+        return value != null && "true".equalsIgnoreCase(String.valueOf(value).trim());
+    }
+
+    private static int metaInt(Bundle meta, String key) {
+        if (meta == null) return -1;
+        Object value = meta.get(key);
+        if (value instanceof Number) return ((Number) value).intValue();
+        if (value != null) {
+            try {
+                return Integer.parseInt(String.valueOf(value).trim());
+            } catch (NumberFormatException ignored) {
+                return -1;
             }
         }
+        return -1;
+    }
 
-        IModuleStateService stateService = stateService();
-        Bundle existingState = stateService.getModuleState(packageName);
-        Bundle state = new Bundle();
-        state.putString("apk", installed.getAbsolutePath());
-        state.putString("name", first(prop.getProperty("name"),
-                pi.applicationInfo != null ? pi.applicationInfo.loadLabel(pm).toString() : packageName));
-        state.putString("version", first(prop.getProperty("version"), pi.versionName));
-        state.putString("description", prop.getProperty("description", ""));
-        state.putInt("apiLevel", parseApiLevel(prop));
-        state.putBoolean("enabled", true);
-        state.putStringArrayList("defaultScopes", new ArrayList<>(scope));
-        if (!existingState.containsKey("scopes")) {
-            state.putStringArrayList("scopes", new ArrayList<>(scope));
-        }
-        if (!stateService.saveModuleState(packageName, state)) {
-            throw new IllegalStateException("Unable to persist imported module");
-        }
-        appendLog("Imported " + packageName);
-        return readModule(stateService.getModuleState(packageName), packageName);
-        } finally {
-            if (temp.exists() && !temp.delete()) {
-                Log.w(TAG, "Unable to delete temporary module APK " + temp);
+    private static String metaString(Context context, android.content.pm.PackageInfo pi,
+                                     Bundle meta, String key) {
+        if (meta == null) return "";
+        Object value = meta.get(key);
+        if (value == null) return "";
+        if (value instanceof Number) {
+            // Meta-data values are often string resource references.
+            try {
+                android.content.res.Resources resources = context.getPackageManager()
+                        .getResourcesForApplication(pi.applicationInfo);
+                return resources.getString(((Number) value).intValue());
+            } catch (Throwable ignored) {
+                return "";
             }
         }
+        return String.valueOf(value);
+    }
+
+    private static List<String> readZipLines(ZipFile zip, ZipEntry entry) throws Exception {
+        List<String> result = new ArrayList<>();
+        try (InputStream in = zip.getInputStream(entry)) {
+            java.io.BufferedReader reader = new java.io.BufferedReader(
+                    new InputStreamReader(in, StandardCharsets.UTF_8));
+            String line;
+            while ((line = reader.readLine()) != null) {
+                line = line.trim();
+                if (!line.isEmpty() && !line.startsWith("#")) result.add(line);
+            }
+        }
+        return result;
+    }
+
+    /**
+     * Recover module APKs already sitting in the module directory without a
+     * persisted record (e.g. an import that died after the APK was moved).
+     * Called from the modules UI, not guest startup. Returns how many were
+     * recovered so they show in the list again.
+     */
+    public static int recoverImportedModules() {
+        Context context = BlackBoxCore.getContext();
+        if (context == null) return 0;
+        File[] files = getModuleDirectory().listFiles(
+                (dir, name) -> name.endsWith(".apk"));
+        if (files == null || files.length == 0) return 0;
+        int recovered = 0;
+        try {
+            IModuleStateService stateService = stateService();
+            Set<String> known = new LinkedHashSet<>();
+            for (ModuleInfo info : getModules()) known.add(info.packageName);
+            for (File file : files) {
+                try {
+                    ParsedModule parsed = parseModuleApk(context, file);
+                    if (known.contains(parsed.packageName)) continue;
+                    Bundle state = new Bundle();
+                    state.putString("apk", file.getAbsolutePath());
+                    state.putString("name", parsed.name);
+                    state.putString("version", parsed.version);
+                    state.putString("description", parsed.description);
+                    state.putInt("apiLevel", parsed.apiLevel);
+                    state.putString("format", parsed.legacy ? "legacy" : "modern");
+                    state.putInt("legacyMinVersion", parsed.legacyMinVersion);
+                    state.putStringArrayList("entryClasses", new ArrayList<>(parsed.entries));
+                    state.putBoolean("enabled", true);
+                    state.putStringArrayList("defaultScopes", new ArrayList<>(parsed.scope));
+                    state.putStringArrayList("scopes", new ArrayList<>(parsed.scope));
+                    if (stateService.saveModuleState(parsed.packageName, state)) {
+                        known.add(parsed.packageName);
+                        recovered++;
+                        appendLog("Recovered imported module " + parsed.packageName);
+                    }
+                } catch (Throwable notAModule) {
+                    Log.w(TAG, "Skipping non-module file in module directory: "
+                            + file.getName(), notAModule);
+                }
+            }
+        } catch (Throwable failure) {
+            Log.w(TAG, "Module recovery failed", failure);
+        }
+        return recovered;
     }
 
     static boolean isValidPackageName(String packageName) {
@@ -250,7 +425,7 @@ public final class ModuleManager {
         ModuleInfo info = new ModuleInfo();
         info.packageName = packageName;
         info.apkPath = state.getString("apk");
-        info.name = state.getString("name", packageName);
+        info.name = first(state.getString("name"), packageName);
         info.version = state.getString("version", "");
         info.description = state.getString("description", "");
         info.apiLevel = state.getInt("apiLevel", -1);
@@ -260,6 +435,10 @@ public final class ModuleManager {
                 defaultScopes == null ? Collections.emptyList() : defaultScopes);
         ArrayList<String> scopes = state.getStringArrayList("scopes");
         info.scopes = new LinkedHashSet<>(scopes == null ? info.defaultScopes : scopes);
+        info.format = first(state.getString("format"), "modern");
+        info.legacyMinVersion = state.getInt("legacyMinVersion", -1);
+        ArrayList<String> entryClasses = state.getStringArrayList("entryClasses");
+        info.entryClasses = entryClasses == null ? new ArrayList<>() : entryClasses;
         info.lastLoadStatus = state.getString("lastStatus", "");
         info.failureReason = state.getString("failureReason", "");
         return info;
@@ -588,8 +767,20 @@ public final class ModuleManager {
             DexClassLoader loader = new DexClassLoader(apk.getAbsolutePath(), optimized.getAbsolutePath(),
                     nativeLibraryPath, targetLoader);
 
-            List<String> entries = readEntryList(apk);
-            if (entries.isEmpty()) entries.addAll(readLegacyEntries(apk));
+            List<String> entries = new ArrayList<>();
+            if (module.entryClasses != null) {
+                for (String entry : module.entryClasses) {
+                    if (isValidEntryClass(entry) && !entries.contains(entry)) entries.add(entry);
+                }
+            }
+            if (entries.isEmpty()) {
+                for (String entry : readEntryList(apk)) {
+                    if (!entries.contains(entry)) entries.add(entry);
+                }
+                for (String entry : readLegacyEntries(apk)) {
+                    if (!entries.contains(entry)) entries.add(entry);
+                }
+            }
             if (entries.isEmpty()) {
                 recordModuleFailure(module.packageName, targetPackage, "module entry list",
                         new IllegalStateException("No entry class found"));
@@ -725,7 +916,7 @@ public final class ModuleManager {
                 String line;
                 while ((line = reader.readLine()) != null) {
                     line = line.trim();
-                    if (!line.isEmpty()) result.add(line);
+                    if (!line.isEmpty() && !line.startsWith("#")) result.add(line);
                 }
             }
         }
@@ -744,7 +935,7 @@ public final class ModuleManager {
                 String line;
                 while ((line = reader.readLine()) != null) {
                     line = line.trim();
-                    if (!line.isEmpty()) result.add(line);
+                    if (!line.isEmpty() && !line.startsWith("#")) result.add(line);
                 }
             }
         }

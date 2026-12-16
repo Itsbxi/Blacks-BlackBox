@@ -55,6 +55,7 @@
     <string name="module_select_apps_to_restart">Select apps to restart</string>
     <string name="module_restart_requested">Restart requested for %1$d app(s)</string>
     <string name="module_remove">Remove module</string>
+    <string name="module_empty">No modules yet\nTap + to import a module APK (new LSPosed or legacy Xposed format).</string>
     <string name="blackbox_gallery_title">Black\'s BlackBox Gallery</string>
     <string name="blackbox_gallery_menu">Black\'s BlackBox Gallery</string>
     <string name="blackbox_gallery_choose_user">Choose Black\'s BlackBox user</string>

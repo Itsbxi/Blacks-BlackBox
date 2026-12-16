@@ -157,8 +157,14 @@ class LSPosedModulesActivity : BaseActivity() {
     private fun refresh() {
         lifecycleScope.launch {
             try {
-                val modules = withContext(Dispatchers.IO) { ModuleManager.getModules() }
+                val modules = withContext(Dispatchers.IO) {
+                    // Surface module APKs whose record was lost (failed import)
+                    ModuleManager.recoverImportedModules()
+                    ModuleManager.getModules()
+                }
                 adapter.submit(ArrayList(modules))
+                binding.emptyView.visibility = if (modules.isEmpty()) View.VISIBLE else View.GONE
+                binding.recyclerView.visibility = if (modules.isEmpty()) View.GONE else View.VISIBLE
             } catch (e: Exception) {
                 Toast.makeText(this@LSPosedModulesActivity, "Could not load modules: ${e.message}", Toast.LENGTH_LONG).show()
             }
@@ -373,12 +379,22 @@ class LSPosedModulesActivity : BaseActivity() {
         override fun onBindViewHolder(holder: Holder, position: Int) {
             val info = items[position]
             holder.name.text = info.name
+            holder.icon.setImageDrawable(loadModuleIcon(holder.itemView.context, info))
             holder.desc.text = buildString {
-                val api = if (info.apiLevel >= 0) "API ${info.apiLevel}" else "legacy API"
+                val api = when {
+                    info.format == "legacy" && info.legacyMinVersion >= 0 ->
+                        "Legacy Xposed (min API ${info.legacyMinVersion})"
+                    info.format == "legacy" -> "Legacy Xposed"
+                    info.apiLevel >= 0 -> "API ${info.apiLevel}"
+                    else -> "legacy API"
+                }
                 append("$api • ${info.version}\n${info.description.ifBlank { info.packageName }} • ${info.scopes.size} scoped app(s)")
                 if (info.lastLoadStatus.isNotBlank()) append("\n${info.lastLoadStatus}")
                 if (info.failureReason.isNotBlank()) append("\n${info.failureReason}")
             }
+            // Clear the recycled listener first, or setting isChecked would
+            // fire the previous module's toggle.
+            holder.enable.setOnCheckedChangeListener(null)
             holder.enable.isChecked = info.enabled
             holder.enable.setOnCheckedChangeListener { _, checked -> onToggle(info, checked) }
             holder.itemView.setOnLongClickListener {
@@ -399,7 +415,29 @@ class LSPosedModulesActivity : BaseActivity() {
             }
         }
 
+        private val iconCache = mutableMapOf<String, android.graphics.drawable.Drawable?>()
+
+        private fun loadModuleIcon(
+            context: Context,
+            info: ModuleManager.ModuleInfo
+        ): android.graphics.drawable.Drawable? {
+            if (iconCache.containsKey(info.packageName)) return iconCache[info.packageName]
+            val icon = try {
+                val pm = context.packageManager
+                val archive = pm.getPackageArchiveInfo(info.apkPath, 0)
+                archive?.applicationInfo?.apply {
+                    sourceDir = info.apkPath
+                    publicSourceDir = info.apkPath
+                }?.loadIcon(pm)
+            } catch (t: Throwable) {
+                null
+            }
+            iconCache[info.packageName] = icon
+            return icon
+        }
+
         class Holder(view: View) : RecyclerView.ViewHolder(view) {
+            val icon: android.widget.ImageView = view.findViewById(R.id.icon)
             val name: TextView = view.findViewById(R.id.name)
             val desc: TextView = view.findViewById(R.id.desc)
             val enable: CheckBox = view.findViewById(R.id.enable)
