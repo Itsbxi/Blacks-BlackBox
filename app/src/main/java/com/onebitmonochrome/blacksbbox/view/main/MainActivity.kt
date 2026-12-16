@@ -35,6 +35,7 @@ import com.onebitmonochrome.blacksbbox.view.list.ListActivity
 import com.onebitmonochrome.blacksbbox.view.spoof.DeviceSpoofingActivity
 import com.onebitmonochrome.blacksbbox.view.setting.SettingActivity
 import com.onebitmonochrome.blacksbbox.view.modules.LSPosedModulesActivity
+import com.onebitmonochrome.blacksbbox.view.toki.TokiActivity
 import com.onebitmonochrome.blacksbbox.view.superuser.SuperuserManagerActivity
 
 class MainActivity : LoadingActivity() {
@@ -610,6 +611,9 @@ class MainActivity : LoadingActivity() {
                 }
                 R.id.blackbox_gallery -> {
                     BlackBoxGalleryActivity.start(this, currentUser)
+                }
+                R.id.toki_features -> {
+                    TokiActivity.start(this, currentUser)
                 }
                 R.id.modules_lsposed -> {
                     LSPosedModulesActivity.start(this, currentUser)

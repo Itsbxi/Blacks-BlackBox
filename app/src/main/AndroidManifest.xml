@@ -48,6 +48,7 @@
         <activity android:name=".view.gms.GmsManagerActivity" />
         <activity android:name=".view.spoof.DeviceSpoofingActivity" />
         <activity android:name=".view.modules.LSPosedModulesActivity" />
+        <activity android:name=".view.toki.TokiActivity" />
         <activity android:name=".view.superuser.SuperuserManagerActivity" />
         <activity
             android:name=".view.superuser.SuRequestActivity"

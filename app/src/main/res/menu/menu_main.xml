@@ -23,6 +23,10 @@
         android:title="@string/blackbox_gallery_menu"
         app:showAsAction="never" />
     <item
+        android:id="@+id/toki_features"
+        android:title="@string/toki_title"
+        app:showAsAction="never" />
+    <item
         android:id="@+id/modules_lsposed"
         android:title="@string/modules_lsposed"
         app:showAsAction="never" />

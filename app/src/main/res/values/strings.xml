@@ -14,6 +14,13 @@
     <string name="fake_location_pick">Pick fake location</string>
     <string name="device_spoofing">Device Spoofing</string>
     <string name="modules_lsposed">Modules (LSPosed)</string>
+    <string name="toki_title">Toki</string>
+    <string name="toki_summary">TikTok features built into BlackBox — no module to clone, import or scope. Turn on the master switch, pick features, then restart TikTok inside BlackBox.</string>
+    <string name="toki_master">Enable Toki features</string>
+    <string name="toki_restart_tiktok">Restart TikTok in BlackBox</string>
+    <string name="toki_clone_tiktok">Clone TikTok</string>
+    <string name="toki_export">Export settings</string>
+    <string name="toki_import">Import settings</string>
     <string name="superuser_manager">Superuser</string>
     <string name="superuser_search">Search apps</string>
     <string name="superuser_granted">Granted</string>

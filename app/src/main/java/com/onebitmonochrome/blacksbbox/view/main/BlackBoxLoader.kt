@@ -10,6 +10,7 @@ import top.niunaijun.blackbox.core.xposed.ModuleManager
 import top.niunaijun.blackbox.core.xposed.VirtualRootManager
 import top.niunaijun.blackbox.core.shizuku.VirtualShizuku
 import top.niunaijun.blackbox.core.xposed.VirtualXposedService
+import top.niunaijun.blackbox.core.toki.TokiHooks
 import top.niunaijun.blackbox.app.configuration.AppLifecycleCallback
 import top.niunaijun.blackbox.app.configuration.ClientConfiguration
 import top.niunaijun.blackbox.fake.device.DeviceSpoofManager
@@ -179,6 +180,10 @@ class BlackBoxLoader {
                                             if (ModuleManager.hasEnabledModuleScopedTo(packageName, userId)) {
                                                 ModuleManager.loadForApplication(application, packageName, userId)
                                             }
+                                            // Built-in Toki features: only
+                                            // TikTok guests with the master
+                                            // toggle on; no-op otherwise.
+                                            TokiHooks.installIfEnabled(application, packageName, userId)
                                         }
                                     } catch (e: Exception) {
                                         Log.e(
