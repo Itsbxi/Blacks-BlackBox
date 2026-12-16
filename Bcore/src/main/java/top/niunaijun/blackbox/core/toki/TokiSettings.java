@@ -34,7 +34,7 @@ public final class TokiSettings {
         public final String section;
         public final String label;
         public final String description;
-        /** 1 = implemented now, 2/3 = planned phase (toggle disabled). */
+        /** 1/2 = implemented, 3 = planned phase (toggle disabled). */
         public final int phase;
         public final boolean defaultEnabled;
 
@@ -58,39 +58,74 @@ public final class TokiSettings {
 
     public static final List<Feature> FEATURES = Collections.unmodifiableList(Arrays.asList(
             new Feature("feed_hide_ads", SECTION_FEED, "Hide ads / sponsored",
-                    "Remove sponsored videos from the feed. Needs TikTok method discovery.",
+                    "Remove sponsored videos from every feed (Aweme isAd/isSoftAd), " +
+                            "at network, cache and adapter admission. Like Toki.",
                     2, false),
             new Feature("feed_hide_live", SECTION_FEED, "Hide LIVE streams",
-                    "Remove live streams from the feed. Needs TikTok method discovery.",
+                    "Remove live streams and live replays from For You.",
+                    2, false),
+            new Feature("feed_hide_photo", SECTION_FEED, "Hide photo posts",
+                    "Remove photo/image posts from For You.",
+                    2, false),
+            new Feature("feed_hide_ai", SECTION_FEED, "Hide AI-generated",
+                    "Remove AI-labeled videos and photos from For You.",
+                    2, false),
+            new Feature("feed_hide_cards", SECTION_FEED, "Hide topic / creator cards",
+                    "Remove topic and creator recommendation cards from For You.",
+                    2, false),
+            new Feature("feed_hide_offline", SECTION_FEED, "Block offline insertion",
+                    "Remove offline-inserted videos and disable offline recovery.",
+                    2, false),
+            new Feature("feed_filter_ranges", SECTION_FEED, "Views / likes / duration filters",
+                    "For You only. Set ranges below (0 = no bound).",
+                    2, false),
+            new Feature("feed_filter_keywords", SECTION_FEED, "Keyword / author filters",
+                    "For You only. Comma-separated words matched against " +
+                            "description, hashtags and author below.",
                     2, false),
             new Feature("feed_hide_shop", SECTION_FEED, "Hide Shop / commerce",
-                    "Remove shopping videos and entries. Needs TikTok method discovery.",
+                    "Layout cleanup hides shop entries; feed commerce cards are " +
+                            "covered by ad/card filtering.",
                     2, false),
-            new Feature("feed_hide_friends", SECTION_FEED, "Hide Friends tab content",
-                    "Filter friends-tab recommendations. Needs TikTok method discovery.",
-                    3, false),
 
             new Feature("layout_clean", SECTION_LAYOUT, "Clean layout (hide promo UI)",
                     "Hides sponsored/promotion/live/shop UI elements found in TikTok's " +
                             "view hierarchy by resource name. Actions are logged.",
                     1, false),
             new Feature("layout_hide_top_tabs", SECTION_LAYOUT, "Hide top tabs",
-                    "Hide Following/Friends/LIVE top tabs. Needs layout targeting.",
+                    "Hide the top tab strip (Following/Friends/LIVE) by resource " +
+                            "name and MainTabStrip class.",
                     2, false),
             new Feature("layout_hide_bottom_nav", SECTION_LAYOUT, "Hide bottom navigation",
-                    "Immersive feed without bottom bar. Needs layout targeting.",
-                    3, false),
+                    "Immersive feed without bottom bar, by resource name.",
+                    2, false),
+            new Feature("layout_clean_mode", SECTION_LAYOUT, "Clean mode",
+                    "Hide author, description and action buttons for a clean " +
+                            "video view. Restart TikTok to restore.",
+                    2, false),
+            new Feature("layout_opacity", SECTION_LAYOUT, "Control opacity",
+                    "Make feed controls semi-transparent (value below).",
+                    2, false),
 
             new Feature("playback_speed", SECTION_PLAYBACK, "Playback speed",
-                    "Forces MediaPlayer playback speed to the value below. " +
-                            "TikTok's own player may bypass MediaPlayer; the log shows if it applies.",
+                    "Forces playback speed to the value below via PlayerController " +
+                            "and MediaPlayer. The log shows which path applies.",
                     1, false),
-            new Feature("playback_background", SECTION_PLAYBACK, "Background playback",
-                    "Keep playing when TikTok is backgrounded. Needs player hooks.",
+            new Feature("playback_background", SECTION_PLAYBACK, "Background audio unlock",
+                    "Unlock TikTok's native background-audio experiment group, " +
+                            "like Toki. Symbol resolved by dex scan.",
+                    2, false),
+            new Feature("playback_auto_scroll", SECTION_PLAYBACK, "Auto-scroll unlock",
+                    "Unlock native auto-scroll (fyp_auto_scroll experiment, search " +
+                            "gate, ads don't block advancing), like Toki.",
                     2, false),
             new Feature("playback_skip_sponsored", SECTION_PLAYBACK, "Auto-skip sponsored",
-                    "Automatically skip sponsored videos. Needs feed detection.",
+                    "Covered by Hide ads feed filtering; enable that toggle.",
                     2, false),
+            new Feature("playback_music_unlock", SECTION_PLAYBACK, "Music unlock",
+                    "Corrects Music/MusicModel offline status and video mute flags " +
+                            "so region-locked audio can play. Approach learned from Toki (MIT).",
+                    1, false),
 
             new Feature("media_download_no_watermark", SECTION_MEDIA,
                     "Download without watermark",
@@ -101,10 +136,16 @@ public final class TokiSettings {
             new Feature("media_save_any", SECTION_MEDIA, "Save any video",
                     "Same ACL unlock as watermark-free download; enable that toggle.",
                     2, false),
-            new Feature("playback_music_unlock", SECTION_PLAYBACK, "Music unlock",
-                    "Corrects Music/MusicModel offline status and video mute flags " +
-                            "so region-locked audio can play. Approach learned from Toki (MIT).",
-                    1, false),
+            new Feature("comment_translate", SECTION_MEDIA, "Comment translation unlock",
+                    "Unlock TikTok's native comment translation gates (LIZ/LIZJ/LIZIZ), " +
+                            "like Toki. Gate class resolved by dex scan.",
+                    2, false),
+            new Feature("comment_copy", SECTION_MEDIA, "Copy comment text only",
+                    "Needs comment controller relation resolution.",
+                    3, false),
+            new Feature("author_region", SECTION_MEDIA, "Show author region",
+                    "Prefix author names with [flag + region code], like Toki.",
+                    2, false),
 
             // Region hiding, Toki-style (see TokiRegion): independent
             // toggles, preset-driven, follow-region defaults on.
@@ -126,9 +167,9 @@ public final class TokiSettings {
                     1, false),
 
             new Feature("discovery_scan", SECTION_MANAGEMENT, "Method discovery scan",
-                    "Scans TikTok's dex for candidate classes/methods (ads, download, " +
-                            "watermark, player…) and logs them for the next phase. " +
-                            "Send the activation log after enabling.",
+                    "Scans TikTok's dex for candidate classes/methods and logs " +
+                            "them. Phase-2 host symbols resolve automatically; " +
+                            "this is extra diagnostics.",
                     1, false)
     ));
 
@@ -262,6 +303,66 @@ public final class TokiSettings {
         return prefs == null ? 0L : prefs.getLong("report_time_" + userId, 0L);
     }
 
+
+    // ---- Feed filters (phase 2) ----------------------------------------
+    // Range bounds: 0 = unbounded. Duration in seconds in settings.
+
+    public static long getFeedRange(int userId, String key) {
+        SharedPreferences prefs = prefs();
+        return prefs == null ? 0L : prefs.getLong(key + "_" + userId, 0L);
+    }
+
+    public static void setFeedRange(int userId, String key, long value) {
+        SharedPreferences prefs = prefs();
+        if (prefs != null) {
+            prefs.edit().putLong(key + "_" + userId, Math.max(0L, value)).commit();
+        }
+    }
+
+    public static String getFeedKeywords(int userId, String key) {
+        SharedPreferences prefs = prefs();
+        return prefs == null ? "" : prefs.getString(key + "_" + userId, "");
+    }
+
+    public static void setFeedKeywords(int userId, String key, String value) {
+        SharedPreferences prefs = prefs();
+        if (prefs != null) {
+            prefs.edit().putString(key + "_" + userId,
+                    value == null ? "" : value.trim()).commit();
+        }
+    }
+
+    public static final String[] FEED_RANGE_KEYS = {
+            "feed_views_min", "feed_views_max", "feed_likes_min", "feed_likes_max",
+            "feed_duration_min_sec", "feed_duration_max_sec"
+    };
+    public static final String[] FEED_KEYWORD_KEYS = {
+            "feed_keywords_desc", "feed_keywords_tag", "feed_keywords_author"
+    };
+
+    public static float getLayoutOpacity(int userId) {
+        SharedPreferences prefs = prefs();
+        float value = prefs == null ? 0.5f : prefs.getFloat("layout_opacity_" + userId, 0.5f);
+        return Math.max(0.1f, Math.min(1.0f, value));
+    }
+
+    public static void setLayoutOpacity(int userId, float value) {
+        SharedPreferences prefs = prefs();
+        if (prefs != null) prefs.edit().putFloat("layout_opacity_" + userId, value).commit();
+    }
+
+    // ---- Host symbol scan cache -----------------------------------------
+
+    public static String getScanCache(int userId) {
+        SharedPreferences prefs = prefs();
+        return prefs == null ? "" : prefs.getString("host_scan_" + userId, "");
+    }
+
+    public static void setScanCache(int userId, String value) {
+        SharedPreferences prefs = prefs();
+        if (prefs != null) prefs.edit().putString("host_scan_" + userId, value).commit();
+    }
+
     public static String exportJson(int userId) throws Exception {
         JSONObject root = new JSONObject();
         root.put("schemaVersion", 1);
@@ -281,6 +382,11 @@ public final class TokiSettings {
             region.put(key, getRegionCustom(userId, key, ""));
         }
         root.put("region", region);
+        JSONObject feed = new JSONObject();
+        for (String key : FEED_RANGE_KEYS) feed.put(key, getFeedRange(userId, key));
+        for (String key : FEED_KEYWORD_KEYS) feed.put(key, getFeedKeywords(userId, key));
+        feed.put("layout_opacity", (double) getLayoutOpacity(userId));
+        root.put("feed", feed);
         return root.toString(2);
     }
 
@@ -312,6 +418,18 @@ public final class TokiSettings {
                 if (region.has(key)) {
                     setRegionCustom(userId, key, region.optString(key, ""));
                 }
+            }
+        }
+        JSONObject feed = root.optJSONObject("feed");
+        if (feed != null) {
+            for (String key : FEED_RANGE_KEYS) {
+                if (feed.has(key)) setFeedRange(userId, key, feed.optLong(key, 0L));
+            }
+            for (String key : FEED_KEYWORD_KEYS) {
+                if (feed.has(key)) setFeedKeywords(userId, key, feed.optString(key, ""));
+            }
+            if (feed.has("layout_opacity")) {
+                setLayoutOpacity(userId, (float) feed.optDouble("layout_opacity", 0.5));
             }
         }
     }

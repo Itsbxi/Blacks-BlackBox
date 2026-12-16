@@ -79,17 +79,88 @@ public final class TokiHooks {
                 log("Toki region: " + TokiRegion.resolve(userId).describe()
                         + " (built-in, takes precedence over Device Spoofing)");
             }
+            // Phase-2 host symbols: cached scan applies immediately;
+            // first launch scans in background and installs symbol
+            // hooks when done (feed network/adapter hooks do not wait).
+            TokiDexScan.Resolved resolved = null;
+            boolean needsScan = needsHostScan(userId);
+            if (needsScan && lsPlantOk) {
+                try {
+                    String identity = TokiDexScan.identity(
+                            TokiDexScan.codeFiles(application));
+                    resolved = TokiDexScan.loadCache(userId, identity);
+                    if (resolved != null) {
+                        log("Toki scan: cache hit " + resolved.describe());
+                    } else {
+                        log("Toki scan: no cache for this TikTok build, "
+                                + "scanning in background");
+                        startBackgroundScan(application, packageName, userId, xposed);
+                    }
+                } catch (Throwable failure) {
+                    log("Toki scan: cache check failed "
+                            + failure.getClass().getSimpleName());
+                }
+            }
+            final TokiDexScan.Resolved resolvedSymbols = resolved;
             int installed = 0;
+            boolean feedFilterInstalled = false;
+            boolean layoutModeInstalled = false;
             for (TokiSettings.Feature feature : TokiSettings.FEATURES) {
                 if (!TokiSettings.isFeatureEnabled(userId, feature)) continue;
-                if (feature.phase > 1) {
+                if (feature.phase > 2) {
                     log("Toki feature " + feature.id + ": not implemented yet (phase "
-                            + feature.phase + "), discovery data needed");
+                            + feature.phase + ")");
+                    continue;
+                }
+                // Feed-filter toggles share one installer.
+                if (feature.id.startsWith("feed_")) {
+                    if (feedFilterInstalled) continue;
+                    feedFilterInstalled = true;
+                    if (!lsPlantOk) {
+                        log("Toki feature feed_filter: failed LSPlant unavailable");
+                        continue;
+                    }
+                    try {
+                        TokiFeedFilter filter = TokiFeedFilter.install(
+                                application, userId, xposed, TokiHooks::logAndSave,
+                                resolvedSymbols);
+                        activeFeedFilter = filter;
+                        installed++;
+                        log("Toki feature feed_filter: installed (admission points; "
+                                + "filtered counts logged per batch)");
+                    } catch (Throwable failure) {
+                        log("Toki feature feed_filter: failed "
+                                + failure.getClass().getSimpleName() + ": "
+                                + failure.getMessage());
+                    }
+                    continue;
+                }
+                if (feature.id.equals("layout_hide_top_tabs")
+                        || feature.id.equals("layout_hide_bottom_nav")
+                        || feature.id.equals("layout_clean_mode")
+                        || feature.id.equals("layout_opacity")) {
+                    if (layoutModeInstalled) continue;
+                    layoutModeInstalled = true;
+                    try {
+                        String result = TokiPhase2.installLayoutMode(application, userId,
+                                featureEnabled(userId, "layout_hide_top_tabs"),
+                                featureEnabled(userId, "layout_hide_bottom_nav"),
+                                featureEnabled(userId, "layout_clean_mode"),
+                                featureEnabled(userId, "layout_opacity"),
+                                TokiHooks::logAndSave);
+                        installed++;
+                        log("Toki feature layout_modes: installed (" + result + ")");
+                    } catch (Throwable failure) {
+                        log("Toki feature layout_modes: failed "
+                                + failure.getClass().getSimpleName() + ": "
+                                + failure.getMessage());
+                    }
                     continue;
                 }
                 try {
                     String result = installFeature(
-                            feature, application, packageName, userId, xposed, lsPlantOk);
+                            feature, application, packageName, userId, xposed, lsPlantOk,
+                            resolvedSymbols);
                     installed++;
                     log("Toki feature " + feature.id + ": installed (" + result + ")");
                 } catch (Throwable failure) {
@@ -111,12 +182,110 @@ public final class TokiHooks {
         }
     }
 
+    private static volatile TokiFeedFilter activeFeedFilter;
+
+    private static boolean featureEnabled(int userId, String featureId) {
+        for (TokiSettings.Feature feature : TokiSettings.FEATURES) {
+            if (feature.id.equals(featureId)) {
+                return TokiSettings.isFeatureEnabled(userId, feature);
+            }
+        }
+        return false;
+    }
+
+    private static boolean needsHostScan(int userId) {
+        String[] ids = {
+                "feed_hide_ads", "feed_hide_live", "feed_hide_photo", "feed_hide_ai",
+                "feed_hide_cards", "feed_hide_offline", "feed_filter_ranges",
+                "feed_filter_keywords", "playback_background", "playback_auto_scroll",
+                "author_region", "comment_translate"
+        };
+        for (String id : ids) if (featureEnabled(userId, id)) return true;
+        return false;
+    }
+
+    private static void startBackgroundScan(Application application, String packageName,
+                                            int userId, ModuleXposedInterface xposed) {
+        Thread thread = new Thread(() -> {
+            try {
+                TokiDexScan.Resolved resolved =
+                        TokiDexScan.scan(application, TokiHooks::logAndSave);
+                TokiDexScan.saveCache(userId, resolved);
+                log("Toki scan: complete, cached for next launch; "
+                        + "installing symbol hooks now");
+                saveReport();
+                // Dynamic install for this session.
+                TokiFeedFilter filter = activeFeedFilter;
+                if (filter != null) {
+                    List<String> points = filter.hookResolvedSymbols(resolved);
+                    log("Toki feed_filter: symbol admission points added " + points);
+                }
+                installSymbolFeatures(application, userId, xposed, resolved);
+                saveReport();
+            } catch (Throwable failure) {
+                log("Toki scan: failed " + failure.getClass().getSimpleName()
+                        + ": " + failure.getMessage());
+                saveReport();
+            }
+        }, "toki-host-scan");
+        thread.setDaemon(true);
+        thread.setPriority(Thread.MIN_PRIORITY);
+        thread.start();
+    }
+
+    /** Symbol-dependent features, installed after scan or from cache. */
+    private static void installSymbolFeatures(Application application, int userId,
+                                              ModuleXposedInterface xposed,
+                                              TokiDexScan.Resolved resolved) {
+        if (featureEnabled(userId, "playback_auto_scroll")) {
+            try {
+                String result = TokiPhase2.installAutoScroll(
+                        application, xposed, resolved, TokiHooks::logAndSave);
+                log("Toki feature playback_auto_scroll: installed (" + result + ")");
+            } catch (Throwable failure) {
+                log("Toki feature playback_auto_scroll: failed "
+                        + failure.getClass().getSimpleName() + ": " + failure.getMessage());
+            }
+        }
+        if (featureEnabled(userId, "playback_background")) {
+            try {
+                String result = TokiPhase2.installBackgroundAudio(
+                        application, xposed, resolved, TokiHooks::logAndSave);
+                log("Toki feature playback_background: installed (" + result + ")");
+            } catch (Throwable failure) {
+                log("Toki feature playback_background: failed "
+                        + failure.getClass().getSimpleName() + ": " + failure.getMessage());
+            }
+        }
+        if (featureEnabled(userId, "author_region")) {
+            try {
+                String result = TokiPhase2.installAuthorRegion(
+                        application, xposed, resolved, TokiHooks::logAndSave);
+                log("Toki feature author_region: installed (" + result + ")");
+            } catch (Throwable failure) {
+                log("Toki feature author_region: failed "
+                        + failure.getClass().getSimpleName() + ": " + failure.getMessage());
+            }
+        }
+        if (featureEnabled(userId, "comment_translate")) {
+            try {
+                String result = TokiPhase2.installCommentTranslate(
+                        application, xposed, resolved, TokiHooks::logAndSave);
+                log("Toki feature comment_translate: installed (" + result + ")");
+            } catch (Throwable failure) {
+                log("Toki feature comment_translate: failed "
+                        + failure.getClass().getSimpleName() + ": " + failure.getMessage());
+            }
+        }
+    }
+
     private static String installFeature(TokiSettings.Feature feature,
                                          Application application,
                                          String packageName,
                                          int userId,
                                          ModuleXposedInterface xposed,
-                                         boolean lsPlantOk) throws Exception {
+                                         boolean lsPlantOk,
+                                         TokiDexScan.Resolved resolved) throws Exception {
         switch (feature.id) {
             case "playback_speed":
                 if (!lsPlantOk) throw new IllegalStateException("LSPlant unavailable");
@@ -150,10 +319,32 @@ public final class TokiHooks {
                 if (!lsPlantOk) throw new IllegalStateException("LSPlant unavailable");
                 return TokiRegion.installGps(xposed, TokiRegion.resolve(userId),
                         TokiHooks::logAndSave);
+            case "playback_auto_scroll":
+                if (!lsPlantOk) throw new IllegalStateException("LSPlant unavailable");
+                return TokiPhase2.installAutoScroll(
+                        application, xposed, resolved, TokiHooks::logAndSave);
+            case "playback_background":
+                if (!lsPlantOk) throw new IllegalStateException("LSPlant unavailable");
+                return TokiPhase2.installBackgroundAudio(
+                        application, xposed, resolved, TokiHooks::logAndSave);
+            case "author_region":
+                if (!lsPlantOk) throw new IllegalStateException("LSPlant unavailable");
+                return TokiPhase2.installAuthorRegion(
+                        application, xposed, resolved, TokiHooks::logAndSave);
+            case "comment_translate":
+                if (!lsPlantOk) throw new IllegalStateException("LSPlant unavailable");
+                return TokiPhase2.installCommentTranslate(
+                        application, xposed, resolved, TokiHooks::logAndSave);
+            case "media_save_any":
+                return "covered by media_download_no_watermark ACL unlock";
+            case "playback_skip_sponsored":
+                return "covered by feed_hide_ads filtering";
+            case "feed_hide_shop":
+                return "covered by layout_clean + feed ad/card filtering";
             case "discovery_scan":
                 return installDiscoveryScan(application, packageName);
             default:
-                throw new IllegalStateException("No phase-1 installer for " + feature.id);
+                throw new IllegalStateException("No installer for " + feature.id);
         }
     }
 

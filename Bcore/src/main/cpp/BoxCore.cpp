@@ -385,6 +385,29 @@ struct ElfArtResolver {
         return nullptr;
     }
 
+    // Diagnostic: names in the debugdata symtab containing a needle,
+    // to distinguish "inlined/absent" from "name variant" when a
+    // supplied implementation has to be used (build-37 log).
+    std::string debugNamesContaining(const std::string &needle) {
+        load();
+        std::string result;
+        const Table &t = debugSymtab;
+        if (t.syms == nullptr) return "no-debug-symtab";
+        int found = 0;
+        for (size_t i = 0; i < t.count && found < 4; i++) {
+            const ElfW(Sym) &sym = t.syms[i];
+            if (sym.st_name >= t.strSize) continue;
+            const char *symName = t.strs + sym.st_name;
+            if (strstr(symName, needle.c_str()) != nullptr) {
+                if (!result.empty()) result += "|";
+                result += symName;
+                result += sym.st_shndx == SHN_UNDEF ? "(undef)" : "";
+                found++;
+            }
+        }
+        return result.empty() ? "absent-from-debugdata" : result;
+    }
+
     void *lookup(const std::string &name, bool prefix = false,
                  std::string *source = nullptr) {
         load();
@@ -589,7 +612,8 @@ void *resolveArtSymbol(const std::string &name) {
     }
     // Supplied implementations, last resort (see above).
     if (name.find("SetEntryPointsToInterpreter") != std::string::npos) {
-        recordStrategy(name, "supplied BlackBox implementation");
+        recordStrategy(name, "supplied BlackBox implementation; debugdata names: " +
+                elfArt.debugNamesContaining("SetEntryPointsToInterpreter"));
         return reinterpret_cast<void *>(&suppliedSetEntryPointsToInterpreter);
     }
     if (name == "_ZN3art3jit12JitCodeCache19GarbageCollectCacheEPNS_6ThreadE") {
@@ -597,7 +621,8 @@ void *resolveArtSymbol(const std::string &name) {
         return reinterpret_cast<void *>(&suppliedGarbageCollectCache);
     }
     if (name == "_ZN3art15instrumentation15Instrumentation21InitializeMethodsCodeEPNS_9ArtMethodEPKv") {
-        recordStrategy(name, "supplied BlackBox implementation (debugdata unresolved)");
+        recordStrategy(name, "supplied BlackBox implementation; debugdata names: " +
+                elfArt.debugNamesContaining("InitializeMethodsCode"));
         return reinterpret_cast<void *>(&suppliedInitializeMethodsCode);
     }
     if (name == "_ZN3art15instrumentation15Instrumentation40UpdateMethodsCodeToInterpreterEntryPointEPNS_9ArtMethodE") {

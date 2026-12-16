@@ -36,7 +36,7 @@ import java.util.Date
 
 /**
  * Built-in Toki features screen. Features are reimplemented natively
- * in BlackBox (see TokiHooks); phase 2/3 toggles are shown disabled
+ * in BlackBox (see TokiHooks); phase 3 toggles are shown disabled
  * and labeled, never faked.
  */
 class TokiActivity : BaseActivity() {
@@ -90,6 +90,17 @@ class TokiActivity : BaseActivity() {
                 for (feature in TokiSettings.FEATURES.filter { it.section == section }) {
                     card.addView(featureRow(feature))
                     if (feature.id == "playback_speed") card.addView(speedRow())
+                    if (feature.id == "feed_filter_ranges") {
+                        card.addView(navButton("Views / likes / duration ranges…") {
+                            showFeedRangesDialog()
+                        })
+                    }
+                    if (feature.id == "feed_filter_keywords") {
+                        card.addView(navButton("Keyword / author filters…") {
+                            showFeedKeywordsDialog()
+                        })
+                    }
+                    if (feature.id == "layout_opacity") card.addView(opacityRow())
                     when (feature.id) {
                         "region_language" -> card.addView(
                             followRow("language_follow_region", "Language follows region"))
@@ -147,7 +158,7 @@ class TokiActivity : BaseActivity() {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
         texts.addView(TextView(this).apply {
-            text = if (feature.phase > 1) {
+            text = if (feature.phase > 2) {
                 "${feature.label} (phase ${feature.phase})"
             } else {
                 feature.label
@@ -162,7 +173,7 @@ class TokiActivity : BaseActivity() {
         row.addView(texts)
         val switch = SwitchMaterial(this).apply {
             isChecked = TokiSettings.isFeatureEnabled(userId, feature)
-            isEnabled = feature.phase == 1
+            isEnabled = feature.phase <= 2
             setOnCheckedChangeListener { _, checked ->
                 TokiSettings.setFeatureEnabled(userId, feature.id, checked)
                 toast("Restart TikTok inside BlackBox to apply")
@@ -196,6 +207,128 @@ class TokiActivity : BaseActivity() {
             }
         }
         return button
+    }
+
+
+    private fun opacityRow(): View {
+        val values = listOf(0.2f, 0.35f, 0.5f, 0.65f, 0.8f, 1.0f)
+        val button = MaterialButton(
+            ContextThemeWrapper(
+                this, com.google.android.material.R.style.Widget_Material3_Button_TonalButton
+            )
+        ).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+            fun label() {
+                text = "Opacity: ${TokiSettings.getLayoutOpacity(userId)} (tap to change)"
+            }
+            label()
+            setOnClickListener {
+                val current = TokiSettings.getLayoutOpacity(userId)
+                val next = values.firstOrNull { it > current + 0.01f } ?: values.first()
+                TokiSettings.setLayoutOpacity(userId, next)
+                label()
+                toast("Restart TikTok inside BlackBox to apply")
+            }
+        }
+        return button
+    }
+
+    private fun showFeedRangesDialog() {
+        val fields = linkedMapOf<String, EditText>()
+        val column = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(24), dp(8), dp(24), dp(8))
+        }
+        column.addView(TextView(this).apply {
+            text = "For You only. 0 = no bound. Counts accept 20K / 1.5M."
+            textSize = 13f
+            alpha = 0.75f
+        })
+        fun field(key: String, label: String) {
+            column.addView(TextView(this).apply {
+                text = label
+                textSize = 13f
+                setPadding(0, dp(12), 0, 0)
+            })
+            val input = EditText(this).apply {
+                setText(TokiSettings.getFeedRange(userId, key).toString())
+                setSingleLine(true)
+            }
+            fields[key] = input
+            column.addView(input)
+        }
+        field("feed_views_min", "Views min")
+        field("feed_views_max", "Views max")
+        field("feed_likes_min", "Likes min")
+        field("feed_likes_max", "Likes max")
+        field("feed_duration_min_sec", "Duration min (seconds)")
+        field("feed_duration_max_sec", "Duration max (seconds)")
+        AlertDialog.Builder(this)
+            .setTitle("Feed ranges")
+            .setView(ScrollView(this).apply { addView(column) })
+            .setPositiveButton(R.string.done) { _, _ ->
+                for ((key, input) in fields) {
+                    TokiSettings.setFeedRange(userId, key, parseCount(input.text.toString()))
+                }
+                toast("Saved. Restart TikTok inside BlackBox to apply.")
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
+    private fun parseCount(raw: String): Long {
+        val text = raw.trim().uppercase()
+        if (text.isEmpty()) return 0L
+        val multiplier = when {
+            text.endsWith("K") -> 1_000.0
+            text.endsWith("M") -> 1_000_000.0
+            else -> 1.0
+        }
+        val number = text.removeSuffix("K").removeSuffix("M").toDoubleOrNull() ?: 0.0
+        return (number * multiplier).toLong().coerceAtLeast(0L)
+    }
+
+    private fun showFeedKeywordsDialog() {
+        val fields = linkedMapOf<String, EditText>()
+        val column = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(24), dp(8), dp(24), dp(8))
+        }
+        column.addView(TextView(this).apply {
+            text = "For You only. Comma-separated, case-insensitive."
+            textSize = 13f
+            alpha = 0.75f
+        })
+        fun field(key: String, label: String) {
+            column.addView(TextView(this).apply {
+                text = label
+                textSize = 13f
+                setPadding(0, dp(12), 0, 0)
+            })
+            val input = EditText(this).apply {
+                setText(TokiSettings.getFeedKeywords(userId, key))
+                hint = "word1, word2"
+            }
+            fields[key] = input
+            column.addView(input)
+        }
+        field("feed_keywords_desc", "Description keywords")
+        field("feed_keywords_tag", "Hashtag keywords (without #)")
+        field("feed_keywords_author", "Author keywords (without @)")
+        AlertDialog.Builder(this)
+            .setTitle("Keyword filters")
+            .setView(ScrollView(this).apply { addView(column) })
+            .setPositiveButton(R.string.done) { _, _ ->
+                for ((key, input) in fields) {
+                    TokiSettings.setFeedKeywords(userId, key, input.text.toString())
+                }
+                toast("Saved. Restart TikTok inside BlackBox to apply.")
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
     }
 
     private fun regionHeader(): View {
