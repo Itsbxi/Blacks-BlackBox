@@ -91,8 +91,20 @@ inline static bool ClearFastNativeFlag(char *art_method) {
 static void *GetArtMethod(JNIEnv *env, jclass clazz, jmethodID methodId) {
     if (HookEnv.api_level >= __ANDROID_API_Q__) {
         jclass executable = env->FindClass("java/lang/reflect/Executable");
+        if (executable == nullptr) {
+            env->ExceptionClear();
+            return methodId;
+        }
         jfieldID artId = env->GetFieldID(executable, "artMethod", "J");
+        if (artId == nullptr) {
+            env->ExceptionClear();
+            return methodId;
+        }
         jobject method = env->ToReflectedMethod(clazz, methodId, true);
+        if (method == nullptr) {
+            env->ExceptionClear();
+            return methodId;
+        }
         return reinterpret_cast<void *>(env->GetLongField(method, artId));
     } else {
         return methodId;
@@ -101,9 +113,26 @@ static void *GetArtMethod(JNIEnv *env, jclass clazz, jmethodID methodId) {
 
 static void *GetFieldMethod(JNIEnv *env, jobject field) {
     if (HookEnv.api_level >= __ANDROID_API_Q__) {
+        // java.lang.reflect.Field has no getArtField() method on
+        // Android 13 (observed SIGABRT in guest process:
+        // "JNI CallLongMethodV called with pending exception
+        // NoSuchMethodError: no non-static method
+        // Ljava/lang/reflect/Field;.getArtField()J"). The ART field
+        // pointer is the private long field "artField", mirroring
+        // Executable.artMethod used in GetArtMethod above. Guard
+        // every lookup: a pending JNI exception must never reach the
+        // next JNI call (CheckJNI aborts the process).
         jclass fieldClass = env->FindClass("java/lang/reflect/Field");
-        jmethodID getArtField = env->GetMethodID(fieldClass, "getArtField", "()J");
-        return reinterpret_cast<void *>(env->CallLongMethod(field, getArtField));
+        if (fieldClass == nullptr) {
+            env->ExceptionClear();
+            return env->FromReflectedField(field);
+        }
+        jfieldID artFieldId = env->GetFieldID(fieldClass, "artField", "J");
+        if (artFieldId == nullptr) {
+            env->ExceptionClear();
+            return env->FromReflectedField(field);
+        }
+        return reinterpret_cast<void *>(env->GetLongField(field, artFieldId));
     } else {
         return env->FromReflectedField(field);
     }

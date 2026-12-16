@@ -449,6 +449,35 @@ public class BActivityThread extends IBActivityThread.Stub {
             Slog.w(TAG, "Apache legacy injection failed for " + packageName + ": " + t.getMessage());
         }
 
+        // Stage-3: some guests (TikTok) ship most of their code in dex
+        // archives disguised as native libraries (libdex_*.so, actually
+        // ZIPs containing classes*.dex) and load them from their own
+        // Application.attachBaseContext. If that loading does not run
+        // or fails in the virtual environment, the guest dies with
+        // ClassNotFoundException for its launcher activity (observed:
+        // com.ss.android.ugc.aweme.main.MainActivity, 35x in one log,
+        // UI stuck on BlackBox loading screen) even though base.apk and
+        // every split are already on the DexPathList -- the class simply
+        // is not in any of those dex files. Inject disguised-dex
+        // archives into the guest classloader before makeApplication
+        // so both the Application class and activities resolve.
+        try {
+            ClassLoader guestCl = BRLoadedApk.get(loadedApk).getClassLoader();
+            Slog.d(TAG, "bindApplication diag pkg=" + packageName
+                    + " appClass=" + applicationInfo.className
+                    + " appComponentFactory=" + (Build.VERSION.SDK_INT >= 28
+                            ? applicationInfo.appComponentFactory : "n/a")
+                    + " classLoaderName=" + (Build.VERSION.SDK_INT >= 28
+                            ? applicationInfo.classLoaderName : "n/a")
+                    + " splits=" + (applicationInfo.splitNames == null
+                            ? 0 : applicationInfo.splitNames.length)
+                    + " nativeLibraryDir=" + applicationInfo.nativeLibraryDir
+                    + " guestCl=" + guestCl);
+            injectDisguisedDexLibraries(guestCl, applicationInfo, packageContext);
+        } catch (Throwable t) {
+            Slog.w(TAG, "Disguised-dex injection failed for " + packageName, t);
+        }
+
         int targetSdkVersion = applicationInfo.targetSdkVersion;
         if (targetSdkVersion < Build.VERSION_CODES.GINGERBREAD) {
             StrictMode.ThreadPolicy newPolicy = new StrictMode.ThreadPolicy.Builder(StrictMode.getThreadPolicy()).permitNetwork().build();
@@ -560,6 +589,15 @@ public class BActivityThread extends IBActivityThread.Stub {
                 throw new RuntimeException("Unable to create application - all creation methods failed");
             }
             
+            Slog.d(TAG, "makeApplication result pkg=" + packageName
+                    + " expected=" + applicationInfo.className
+                    + " actual=" + application.getClass().getName()
+                    + (applicationInfo.className != null
+                            && !applicationInfo.className.equals(
+                                    application.getClass().getName())
+                            ? "  <-- MISMATCH (plain/fallback Application; "
+                                    + "guest attachBaseContext dex loading "
+                                    + "will not run)" : ""));
             mInitialApplication = application;
             BRActivityThread.get(BlackBoxCore.mainThread())._set_mInitialApplication(mInitialApplication);
             ContextCompat.fix((Context) BRActivityThread.get(BlackBoxCore.mainThread()).getSystemContext());
@@ -645,6 +683,209 @@ public class BActivityThread extends IBActivityThread.Stub {
             expandFieldArray(pathList, "dexElements", newElements);
         } catch (Throwable t) {
             Slog.w(TAG, "Failed to inject jar into classloader: " + t.getMessage());
+        }
+    }
+
+    /**
+     * Find dex archives disguised as native libraries (libdex_*.so
+     * files that are really ZIPs containing classes*.dex, as shipped
+     * by TikTok) and add them to the guest classloader's dexElements.
+     *
+     * Sources, in order:
+     * 1. Files already extracted into nativeLibraryDir.
+     * 2. For TikTok variants only (native libs not extracted, so (1)
+     *    finds nothing): lib/<abi>/libdex*.so entries inside base.apk
+     *    and the splits, extracted once into the host code cache.
+     *    Gated to known packages because scanning every split zip of
+     *    every guest at bind time is wasteful; (1) already covers
+     *    any guest whose libs are extracted.
+     */
+    private static void injectDisguisedDexLibraries(ClassLoader target,
+                                                    ApplicationInfo info,
+                                                    Context context) {
+        if (target == null || info == null) {
+            return;
+        }
+        java.util.LinkedHashMap<String, File> dexArchives =
+                new java.util.LinkedHashMap<>();
+
+        if (info.nativeLibraryDir != null) {
+            File[] libs = new File(info.nativeLibraryDir).listFiles();
+            if (libs != null) {
+                for (File lib : libs) {
+                    if (isDisguisedDexName(lib.getName())
+                            && isZipContainingDex(lib)) {
+                        dexArchives.put(lib.getName(), lib);
+                    }
+                }
+            }
+        }
+
+        if (dexArchives.isEmpty() && isTikTokPackage(info.packageName)) {
+            extractDisguisedDexFromApks(info, dexArchives);
+        }
+
+        if (dexArchives.isEmpty()) {
+            Slog.d(TAG, "No disguised dex libraries for " + info.packageName);
+            return;
+        }
+
+        try {
+            Object pathList = top.niunaijun.blackbox.utils.Reflector
+                    .on("dalvik.system.BaseDexClassLoader")
+                    .field("pathList")
+                    .get(target);
+            if (pathList == null) {
+                Slog.w(TAG, "Guest classloader has no pathList; cannot inject "
+                        + dexArchives.keySet());
+                return;
+            }
+            java.util.ArrayList<File> files =
+                    new java.util.ArrayList<>(dexArchives.values());
+            java.util.ArrayList<java.io.IOException> suppressed =
+                    new java.util.ArrayList<>();
+            File optimizedDir = null;
+            try {
+                if (context != null) {
+                    optimizedDir = context.getCodeCacheDir();
+                }
+            } catch (Throwable ignored) {
+            }
+            Object[] newElements = makeDexElements(pathList, files, optimizedDir, suppressed);
+            for (java.io.IOException e : suppressed) {
+                Slog.w(TAG, "Disguised dex open failed for " + info.packageName
+                        + ": " + e.getMessage());
+            }
+            if (newElements == null || newElements.length == 0) {
+                Slog.w(TAG, "Disguised dex injection produced no elements for "
+                        + info.packageName + " from " + dexArchives.keySet());
+                return;
+            }
+            expandFieldArray(pathList, "dexElements", newElements);
+            Slog.d(TAG, "Injected " + newElements.length
+                    + " disguised dex element(s) into guest classloader for "
+                    + info.packageName + ": " + dexArchives.keySet());
+        } catch (Throwable t) {
+            Slog.w(TAG, "Disguised dex injection failed for " + info.packageName, t);
+        }
+    }
+
+    private static boolean isTikTokPackage(String packageName) {
+        return "com.zhiliaoapp.musically".equals(packageName)
+                || "com.ss.android.ugc.trill".equals(packageName)
+                || "com.ss.android.ugc.aweme".equals(packageName);
+    }
+
+    private static boolean isDisguisedDexName(String name) {
+        return name != null && name.startsWith("libdex") && name.endsWith(".so");
+    }
+
+    /** True if the file is a ZIP containing at least one classes*.dex. */
+    private static boolean isZipContainingDex(File file) {
+        if (file == null || !file.isFile() || file.length() < 4) {
+            return false;
+        }
+        try (java.util.zip.ZipFile zip = new java.util.zip.ZipFile(file)) {
+            java.util.Enumeration<? extends java.util.zip.ZipEntry> entries =
+                    zip.entries();
+            while (entries.hasMoreElements()) {
+                String name = entries.nextElement().getName();
+                if (name.startsWith("classes") && name.endsWith(".dex")
+                        && name.indexOf('/') < 0) {
+                    return true;
+                }
+            }
+        } catch (Throwable ignored) {
+            // Not a zip (real native library) or unreadable.
+        }
+        return false;
+    }
+
+    private static void extractDisguisedDexFromApks(
+            ApplicationInfo info,
+            java.util.LinkedHashMap<String, File> out) {
+        File extractDir;
+        try {
+            File cache = BlackBoxCore.getContext().getCodeCacheDir();
+            extractDir = new File(cache,
+                    "blackbox-libdex/" + info.packageName);
+            if (!extractDir.exists() && !extractDir.mkdirs()) {
+                Slog.w(TAG, "Cannot create libdex extract dir " + extractDir);
+                return;
+            }
+        } catch (Throwable t) {
+            Slog.w(TAG, "libdex extract dir unavailable", t);
+            return;
+        }
+
+        java.util.ArrayList<String> apks = new java.util.ArrayList<>();
+        if (info.sourceDir != null) {
+            apks.add(info.sourceDir);
+        }
+        if (info.splitSourceDirs != null) {
+            apks.addAll(Arrays.asList(info.splitSourceDirs));
+        }
+
+        for (String apkPath : apks) {
+            if (apkPath == null) {
+                continue;
+            }
+            try (java.util.zip.ZipFile zip = new java.util.zip.ZipFile(apkPath)) {
+                java.util.Enumeration<? extends java.util.zip.ZipEntry> entries =
+                        zip.entries();
+                while (entries.hasMoreElements()) {
+                    java.util.zip.ZipEntry entry = entries.nextElement();
+                    String name = entry.getName();
+                    // lib/<abi>/libdex*.so
+                    if (!name.startsWith("lib/") || entry.isDirectory()) {
+                        continue;
+                    }
+                    String baseName = name.substring(name.lastIndexOf('/') + 1);
+                    if (!isDisguisedDexName(baseName)
+                            || out.containsKey(baseName)) {
+                        continue;
+                    }
+                    File dest = new File(extractDir, baseName + ".jar");
+                    if (!dest.isFile() || dest.length() != entry.getSize()) {
+                        extractZipEntry(zip, entry, dest);
+                    }
+                    if (isZipContainingDex(dest)) {
+                        // Android 14+ requires dynamically loaded code
+                        // to be read-only.
+                        dest.setReadOnly();
+                        out.put(baseName, dest);
+                        Slog.d(TAG, "Extracted disguised dex " + baseName
+                                + " from " + apkPath);
+                    } else {
+                        Slog.d(TAG, "Skipping " + baseName + " from " + apkPath
+                                + ": not a dex archive");
+                    }
+                }
+            } catch (Throwable t) {
+                Slog.w(TAG, "Scanning " + apkPath + " for libdex failed", t);
+            }
+        }
+    }
+
+    private static void extractZipEntry(java.util.zip.ZipFile zip,
+                                        java.util.zip.ZipEntry entry,
+                                        File dest) throws java.io.IOException {
+        File tmp = new File(dest.getParentFile(), dest.getName() + ".tmp");
+        try (java.io.InputStream in = zip.getInputStream(entry);
+             java.io.OutputStream os = new java.io.FileOutputStream(tmp)) {
+            byte[] buffer = new byte[64 * 1024];
+            int read;
+            while ((read = in.read(buffer)) != -1) {
+                os.write(buffer, 0, read);
+            }
+        }
+        if (dest.exists() && !dest.delete()) {
+            // Previous extract may be read-only from an earlier run.
+            dest.setWritable(true);
+            dest.delete();
+        }
+        if (!tmp.renameTo(dest)) {
+            throw new java.io.IOException("rename failed: " + tmp + " -> " + dest);
         }
     }
 
