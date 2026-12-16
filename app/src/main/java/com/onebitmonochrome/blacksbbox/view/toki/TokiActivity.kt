@@ -24,16 +24,13 @@ import com.onebitmonochrome.blacksbbox.R
 import com.onebitmonochrome.blacksbbox.databinding.ActivityTokiBinding
 import com.onebitmonochrome.blacksbbox.util.inflate
 import com.onebitmonochrome.blacksbbox.view.base.BaseActivity
-import com.onebitmonochrome.blacksbbox.view.fake.FakeManagerActivity
-import com.onebitmonochrome.blacksbbox.view.spoof.DeviceSpoofingActivity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import top.niunaijun.blackbox.BlackBoxCore
-import top.niunaijun.blackbox.core.tor.TorManager
+import top.niunaijun.blackbox.core.toki.TokiRegion
 import top.niunaijun.blackbox.core.toki.TokiSettings
 import top.niunaijun.blackbox.core.xposed.ModuleManager
-import top.niunaijun.blackbox.fake.device.DeviceSpoofManager
 import java.text.DateFormat
 import java.util.Date
 
@@ -84,19 +81,31 @@ class TokiActivity : BaseActivity() {
         container.removeAllViews()
         for (section in TokiSettings.sections()) {
             container.addView(sectionCard(section) { card ->
+                if (section == TokiSettings.SECTION_REGION) {
+                    // Self-contained Toki-style region hiding: preset
+                    // picker + independent SIM/language/timezone/GPS
+                    // toggles. Does not use the Device Spoofing menu.
+                    card.addView(regionHeader())
+                }
                 for (feature in TokiSettings.FEATURES.filter { it.section == section }) {
                     card.addView(featureRow(feature))
                     if (feature.id == "playback_speed") card.addView(speedRow())
+                    when (feature.id) {
+                        "region_language" -> card.addView(
+                            followRow("language_follow_region", "Language follows region"))
+                        "region_timezone" -> card.addView(
+                            followRow("timezone_follow_region", "Timezone follows region"))
+                        "region_gps" -> card.addView(
+                            followRow("gps_follow_region", "GPS follows region"))
+                    }
                 }
-                if (section == TokiSettings.SECTION_MANAGEMENT) {
-                    // Region controls live with management of identity:
-                    // they write the existing spoofing prefs directly.
+                if (section == TokiSettings.SECTION_REGION) {
+                    card.addView(navButton("Custom region values…") {
+                        showCustomRegionDialog()
+                    })
                 }
             })
         }
-        container.addView(sectionCard(TokiSettings.SECTION_REGION) { card ->
-            card.addView(regionRows())
-        })
     }
 
     private fun sectionCard(title: String, fill: (LinearLayout) -> Unit): View {
@@ -189,43 +198,126 @@ class TokiActivity : BaseActivity() {
         return button
     }
 
-    private fun regionRows(): View {
+    private fun regionHeader(): View {
         val column = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-
-        val profile = DeviceSpoofManager.getProfile(userId)
-        column.addView(toggleRow(
-            "SIM / carrier country spoofing",
-            "Uses the country preset from Device Spoofing " +
-                "(${profile.simCountryIso.uppercase()} / ${profile.carrierName}).",
-            profile.simSpoofingEnabled
-        ) { checked ->
-            val p = DeviceSpoofManager.getProfile(userId)
-            DeviceSpoofManager.saveSimSpoofingProfile(
-                userId, checked, p.countryPreset, p.simCountryIso,
-                p.networkCountryIso, p.operatorCode, p.carrierName,
-                p.imsi, p.iccid, p.phoneNumber
-            )
-            toast("Restart TikTok inside BlackBox to apply")
+        val config = TokiRegion.resolve(userId)
+        column.addView(TextView(this).apply {
+            text = "TikTok sees this region instead of yours. Built into " +
+                "Toki features (like the Toki module); independent from " +
+                "Device Spoofing, and takes precedence inside TikTok."
+            textSize = 13f
+            alpha = 0.75f
+            setPadding(0, dp(8), 0, 0)
         })
-
-        column.addView(toggleRow(
-            "Tor routing (hide IP / country)",
-            "Built-in Tor for guest apps. Slow; TikTok may block some exits.",
-            TorManager.isEnabled()
-        ) { checked ->
-            TorManager.setSettings(checked, TorManager.getExitCountry())
-            toast("Restart TikTok inside BlackBox to apply")
-        })
-
-        column.addView(navButton("Timezone, locale, fake IP, proxy…") {
-            DeviceSpoofingActivity.start(this, userId)
-        })
-        column.addView(navButton("Fake GPS location…") {
-            val intent = Intent(this, FakeManagerActivity::class.java)
-            intent.putExtra("userID", userId)
-            startActivity(intent)
+        column.addView(navButton(
+            "Region: ${TokiRegion.flagEmoji(config.isoCode)} ${config.countryName} " +
+                "(${config.isoCode}) — tap to change"
+        ) { showRegionPresetDialog() })
+        column.addView(TextView(this).apply {
+            text = "SIM ${config.operatorCode} ${config.operatorName} · " +
+                "${config.languageTag} · ${config.timeZoneId} · " +
+                "GPS ${config.latitude}, ${config.longitude}"
+            textSize = 13f
+            alpha = 0.75f
+            setPadding(0, dp(8), 0, 0)
         })
         return column
+    }
+
+    private fun followRow(key: String, label: String): View =
+        toggleRow(label, "On: use the preset value. Off: use your custom value below.",
+            TokiSettings.isRegionFollow(userId, key)) { checked ->
+            TokiSettings.setRegionFollow(userId, key, checked)
+            toast("Restart TikTok inside BlackBox to apply")
+        }
+
+    private fun showRegionPresetDialog() {
+        val presets = TokiRegion.PRESETS
+        val items = presets.map {
+            "${it.flagEmoji()} ${it.englishName} (${it.isoCode}) · ${it.operatorName}"
+        }.toTypedArray()
+        val current = presets.indexOfFirst {
+            it.isoCode == TokiSettings.getRegionIso(userId)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Target region")
+            .setSingleChoiceItems(items, current) { dialog, which ->
+                val preset = presets[which]
+                TokiSettings.setRegionIso(userId, preset.isoCode)
+                dialog.dismiss()
+                buildSections()
+                refreshStatus()
+                toast("Region: ${preset.englishName}. Restart TikTok inside BlackBox.")
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
+    private fun showCustomRegionDialog() {
+        val config = TokiRegion.resolve(userId)
+        val fields = linkedMapOf<String, EditText>()
+        val column = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(24), dp(8), dp(24), dp(8))
+        }
+        fun field(key: String, label: String, value: String) {
+            column.addView(TextView(this).apply {
+                text = label
+                textSize = 13f
+                setPadding(0, dp(12), 0, 0)
+            })
+            val input = EditText(this).apply {
+                setText(value)
+                setSingleLine(true)
+            }
+            fields[key] = input
+            column.addView(input)
+        }
+        field("sim_operator_code", "Operator code MCC+MNC (blank = preset)",
+            TokiSettings.getRegionCustom(userId, "sim_operator_code", ""))
+        field("sim_operator_name", "Operator name (blank = preset)",
+            TokiSettings.getRegionCustom(userId, "sim_operator_name", ""))
+        field("custom_language", "Custom language (e.g. en-US)",
+            TokiSettings.getRegionCustom(userId, "custom_language", config.languageTag))
+        field("custom_timezone", "Custom timezone (e.g. America/New_York)",
+            TokiSettings.getRegionCustom(userId, "custom_timezone", config.timeZoneId))
+        field("custom_latitude", "Custom latitude",
+            TokiSettings.getRegionCustom(userId, "custom_latitude", config.latitude.toString()))
+        field("custom_longitude", "Custom longitude",
+            TokiSettings.getRegionCustom(userId, "custom_longitude", config.longitude.toString()))
+        val scroll = ScrollView(this).apply { addView(column) }
+        AlertDialog.Builder(this)
+            .setTitle("Custom region values")
+            .setView(scroll)
+            .setPositiveButton(R.string.done) { _, _ ->
+                val code = fields.getValue("sim_operator_code").text.toString().trim()
+                val lat = fields.getValue("custom_latitude").text.toString().trim()
+                val lng = fields.getValue("custom_longitude").text.toString().trim()
+                val tz = fields.getValue("custom_timezone").text.toString().trim()
+                when {
+                    code.isNotEmpty() && !code.matches(Regex("[0-9]{5,6}")) ->
+                        toast("Operator code must be 5-6 digits")
+                    lat.isNotEmpty() && (lat.toDoubleOrNull() == null ||
+                        lat.toDouble() !in -90.0..90.0) ->
+                        toast("Latitude must be between -90 and 90")
+                    lng.isNotEmpty() && (lng.toDoubleOrNull() == null ||
+                        lng.toDouble() !in -180.0..180.0) ->
+                        toast("Longitude must be between -180 and 180")
+                    tz.isNotEmpty() && tz !in java.util.TimeZone.getAvailableIDs() ->
+                        toast("Unknown timezone ID")
+                    else -> {
+                        for ((key, input) in fields) {
+                            TokiSettings.setRegionCustom(
+                                userId, key, input.text.toString())
+                        }
+                        buildSections()
+                        refreshStatus()
+                        toast("Saved. Restart TikTok inside BlackBox to apply.")
+                    }
+                }
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
     }
 
     private fun toggleRow(
@@ -315,6 +407,17 @@ class TokiActivity : BaseActivity() {
         }
         lines += "Known-good TikTok versions: " +
             TokiSettings.SUPPORTED_TIKTOK_VERSIONS.joinToString(" / ")
+        val region = TokiRegion.resolve(userId)
+        val regionToggles = TokiSettings.FEATURES
+            .filter { it.id.startsWith("region_") }
+            .joinToString(", ") {
+                "${it.id.removePrefix("region_")}=" +
+                    if (TokiSettings.isFeatureEnabled(userId, it)) "on" else "off"
+            }
+        lines += "Toki region: ${TokiRegion.flagEmoji(region.isoCode)} " +
+            "${region.countryName} (${region.isoCode}), SIM " +
+            "${region.operatorCode} ${region.operatorName}, " +
+            "${region.languageTag}, ${region.timeZoneId} [$regionToggles]"
         val report = TokiSettings.getReport(userId)
         val reportTime = TokiSettings.getReportTime(userId)
         if (report.isEmpty()) {

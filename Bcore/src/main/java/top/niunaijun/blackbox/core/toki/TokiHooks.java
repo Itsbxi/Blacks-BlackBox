@@ -67,6 +67,18 @@ public final class TokiHooks {
 
             ModuleXposedInterface xposed =
                     new ModuleXposedInterface(MODULE_ID, application, userId, packageName);
+            boolean anyRegion = false;
+            for (TokiSettings.Feature feature : TokiSettings.FEATURES) {
+                if (feature.id.startsWith("region_")
+                        && TokiSettings.isFeatureEnabled(userId, feature)) {
+                    anyRegion = true;
+                    break;
+                }
+            }
+            if (anyRegion) {
+                log("Toki region: " + TokiRegion.resolve(userId).describe()
+                        + " (built-in, takes precedence over Device Spoofing)");
+            }
             int installed = 0;
             for (TokiSettings.Feature feature : TokiSettings.FEATURES) {
                 if (!TokiSettings.isFeatureEnabled(userId, feature)) continue;
@@ -117,6 +129,27 @@ public final class TokiHooks {
             case "playback_music_unlock":
                 if (!lsPlantOk) throw new IllegalStateException("LSPlant unavailable");
                 return installMusicUnlock(application, xposed);
+            case "region_sim":
+                if (!lsPlantOk) throw new IllegalStateException("LSPlant unavailable");
+                return TokiRegion.installSim(xposed, TokiRegion.resolve(userId),
+                        TokiHooks::logAndSave);
+            case "region_language":
+                if (!lsPlantOk) throw new IllegalStateException("LSPlant unavailable");
+                return TokiRegion.installLanguage(xposed, TokiRegion.resolve(userId),
+                        TokiHooks::logAndSave);
+            case "region_timezone": {
+                TokiRegion.Config config = TokiRegion.resolve(userId);
+                if (!lsPlantOk) {
+                    // setDefault half still applies without hooks.
+                    TokiRegion.applyTimeZoneDefault(config);
+                    return "setDefault only (LSPlant unavailable) -> " + config.timeZoneId;
+                }
+                return TokiRegion.installTimeZone(xposed, config, TokiHooks::logAndSave);
+            }
+            case "region_gps":
+                if (!lsPlantOk) throw new IllegalStateException("LSPlant unavailable");
+                return TokiRegion.installGps(xposed, TokiRegion.resolve(userId),
+                        TokiHooks::logAndSave);
             case "discovery_scan":
                 return installDiscoveryScan(application, packageName);
             default:
@@ -498,6 +531,11 @@ public final class TokiHooks {
             ModuleManager.appendLog(message);
         } catch (Throwable ignored) {
         }
+    }
+
+    private static void logAndSave(String message) {
+        log(message);
+        saveReport();
     }
 
     private static void saveReport() {

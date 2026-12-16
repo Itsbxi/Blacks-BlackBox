@@ -106,6 +106,25 @@ public final class TokiSettings {
                             "so region-locked audio can play. Approach learned from Toki (MIT).",
                     1, false),
 
+            // Region hiding, Toki-style (see TokiRegion): independent
+            // toggles, preset-driven, follow-region defaults on.
+            new Feature("region_sim", SECTION_REGION, "SIM / carrier region",
+                    "TelephonyManager reports the preset country, MCC+MNC and " +
+                            "carrier, SIM ready, GSM. Like Toki's SimHook.",
+                    1, false),
+            new Feature("region_language", SECTION_REGION, "Language / locale",
+                    "Locale.getDefault reports the preset language; the real " +
+                            "LocaleList is kept for text layout. Like Toki's LocaleHook.",
+                    1, false),
+            new Feature("region_timezone", SECTION_REGION, "Timezone",
+                    "TimeZone/ZoneId/ICU report the preset timezone. " +
+                            "Like Toki's TimeZoneHook.",
+                    1, false),
+            new Feature("region_gps", SECTION_REGION, "GPS location",
+                    "Location reports the preset city's coordinates and is " +
+                            "never flagged as mock. Like Toki's GpsHook.",
+                    1, false),
+
             new Feature("discovery_scan", SECTION_MANAGEMENT, "Method discovery scan",
                     "Scans TikTok's dex for candidate classes/methods (ads, download, " +
                             "watermark, player…) and logs them for the next phase. " +
@@ -172,6 +191,56 @@ public final class TokiSettings {
         if (prefs != null) prefs.edit().putFloat("speed_" + userId, speed).commit();
     }
 
+    // ---- Region (Toki-style keys, per virtual user) -------------------
+    // Key names mirror Toki's ConfigSchema: target_region,
+    // sim_operator_code/name, custom_language/timezone/latitude/
+    // longitude, language/timezone/gps_follow_region (default true).
+
+    public static String getRegionIso(int userId) {
+        SharedPreferences prefs = prefs();
+        return prefs == null ? "JP" : prefs.getString("target_region_" + userId, "JP");
+    }
+
+    public static void setRegionIso(int userId, String isoCode) {
+        SharedPreferences prefs = prefs();
+        if (prefs != null) {
+            prefs.edit().putString("target_region_" + userId,
+                    isoCode.trim().toUpperCase(java.util.Locale.ROOT)).commit();
+        }
+    }
+
+    public static boolean isRegionFollow(int userId, String key) {
+        SharedPreferences prefs = prefs();
+        return prefs == null || prefs.getBoolean(key + "_" + userId, true);
+    }
+
+    public static void setRegionFollow(int userId, String key, boolean follow) {
+        SharedPreferences prefs = prefs();
+        if (prefs != null) prefs.edit().putBoolean(key + "_" + userId, follow).commit();
+    }
+
+    public static String getRegionCustom(int userId, String key, String fallback) {
+        SharedPreferences prefs = prefs();
+        return prefs == null ? fallback
+                : prefs.getString(key + "_" + userId, fallback);
+    }
+
+    public static void setRegionCustom(int userId, String key, String value) {
+        SharedPreferences prefs = prefs();
+        if (prefs != null) {
+            prefs.edit().putString(key + "_" + userId,
+                    value == null ? "" : value.trim()).commit();
+        }
+    }
+
+    private static final String[] REGION_FOLLOW_KEYS = {
+            "language_follow_region", "timezone_follow_region", "gps_follow_region"
+    };
+    private static final String[] REGION_CUSTOM_KEYS = {
+            "sim_operator_code", "sim_operator_name", "custom_language",
+            "custom_timezone", "custom_latitude", "custom_longitude"
+    };
+
     /** Last guest-run feature report (one line per feature). */
     public static void saveReport(int userId, String report) {
         SharedPreferences prefs = prefs();
@@ -203,6 +272,15 @@ public final class TokiSettings {
             features.put(feature.id, isFeatureEnabled(userId, feature));
         }
         root.put("features", features);
+        JSONObject region = new JSONObject();
+        region.put("target_region", getRegionIso(userId));
+        for (String key : REGION_FOLLOW_KEYS) {
+            region.put(key, isRegionFollow(userId, key));
+        }
+        for (String key : REGION_CUSTOM_KEYS) {
+            region.put(key, getRegionCustom(userId, key, ""));
+        }
+        root.put("region", region);
         return root.toString(2);
     }
 
@@ -218,6 +296,21 @@ public final class TokiSettings {
                 if (features.has(feature.id)) {
                     setFeatureEnabled(userId, feature.id,
                             features.optBoolean(feature.id, feature.defaultEnabled));
+                }
+            }
+        }
+        JSONObject region = root.optJSONObject("region");
+        if (region != null) {
+            String iso = region.optString("target_region", "");
+            if (iso.trim().length() == 2) setRegionIso(userId, iso);
+            for (String key : REGION_FOLLOW_KEYS) {
+                if (region.has(key)) {
+                    setRegionFollow(userId, key, region.optBoolean(key, true));
+                }
+            }
+            for (String key : REGION_CUSTOM_KEYS) {
+                if (region.has(key)) {
+                    setRegionCustom(userId, key, region.optString(key, ""));
                 }
             }
         }
