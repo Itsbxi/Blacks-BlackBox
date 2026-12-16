@@ -523,6 +523,31 @@ public final class ModuleManager {
         }
     }
 
+    /**
+     * Effective scope for a user: persisted scopes with per-user
+     * scopeOverride entries applied. Used by VirtualXposedService
+     * getScope() so module apps see the same scope the UI configured.
+     */
+    public static List<String> getEffectiveScope(String modulePackage, int userId) {
+        Set<String> scope = new LinkedHashSet<>();
+        try {
+            Bundle state = stateService().getModuleState(modulePackage);
+            ArrayList<String> scopes = state.getStringArrayList("scopes");
+            if (scopes == null) scopes = state.getStringArrayList("defaultScopes");
+            if (scopes != null) scope.addAll(scopes);
+            String prefix = "scopeOverride|" + userId + "|";
+            for (String key : state.keySet()) {
+                if (!key.startsWith(prefix)) continue;
+                String target = key.substring(prefix.length());
+                if (state.getBoolean(key, false)) scope.add(target);
+                else scope.remove(target);
+            }
+        } catch (Throwable failure) {
+            Log.w(TAG, "Effective scope read failed for " + modulePackage, failure);
+        }
+        return new ArrayList<>(scope);
+    }
+
     public static boolean isScopedForApplication(String modulePackage, String targetPackage, int userId) {
         if (TextUtils.isEmpty(modulePackage) || TextUtils.isEmpty(targetPackage)) return false;
         try {
