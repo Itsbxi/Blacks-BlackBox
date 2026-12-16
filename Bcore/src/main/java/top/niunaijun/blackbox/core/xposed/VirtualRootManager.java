@@ -21,6 +21,7 @@ public final class VirtualRootManager {
     private static final String TAG = "VirtualRootManager";
     public static final long SU_PROMPT_TIMEOUT_MILLIS = 30_000L;
     private static final Map<String, Boolean> ENABLED_CACHE = new ConcurrentHashMap<>();
+    private static final Map<String, Boolean> SU_OPTED_IN_CACHE = new ConcurrentHashMap<>();
     private static final Object SERVICE_LOCK = new Object();
     private static volatile IBinder serviceBinder;
     private static volatile IVirtualRootSettingsService service;
@@ -33,10 +34,19 @@ public final class VirtualRootManager {
                 public void onVirtualRootSettingChanged(
                         int userId, String packageName, boolean enabled) {
                     ENABLED_CACHE.put(key(userId, packageName), enabled);
+                    SU_OPTED_IN_CACHE.remove(key(userId, packageName));
                     if (BActivityThread.isThreadInit()
                             && BActivityThread.getUserId() == userId
                             && packageName.equals(BActivityThread.getAppPackageName())) {
                         NativeCore.updateVirtualRootState(enabled);
+                        if (enabled) {
+                            // Guest opted in after startup: install the
+                            // ProcessBuilder su hook now (it is skipped at
+                            // bind time for non-opted-in guests). The native
+                            // execve hook is only installed at startup, so a
+                            // restart is still recommended after enabling.
+                            SuAuthorizationHooks.install();
+                        }
                     }
                 }
             };
@@ -65,6 +75,63 @@ public final class VirtualRootManager {
         return isEnabled(BActivityThread.getUserId(), BActivityThread.getAppPackageName());
     }
 
+    /** Fail-safe variant: any service/Binder failure means "not enabled". */
+    public static boolean isEnabledSafe(int userId, String packageName) {
+        try {
+            return isEnabled(userId, packageName);
+        } catch (Throwable failure) {
+            Log.w(TAG, "Virtual root check failed for " + packageName
+                    + "; treating as disabled", failure);
+            return false;
+        }
+    }
+
+    public static boolean isCurrentProcessEnabledSafe() {
+        if (!BActivityThread.isThreadInit()) return false;
+        return isEnabledSafe(BActivityThread.getUserId(), BActivityThread.getAppPackageName());
+    }
+
+    /**
+     * Whether this guest has opted into virtual su: either the legacy
+     * per-app virtual-root toggle is on, or a non-deny su grant exists.
+     * Guests that have not opted in must get baseline behaviour: no su
+     * hooks at startup and immediate denial instead of a prompt.
+     * Result is cached for the startup path; su attempts re-check fresh
+     * (see {@link #isSuOptedInFresh}) so grants set while the guest is
+     * running still take effect.
+     */
+    public static boolean isSuOptedIn(int userId, String packageName) {
+        if (userId < 0 || packageName == null || packageName.isEmpty()) return false;
+        Boolean cached = SU_OPTED_IN_CACHE.get(key(userId, packageName));
+        if (cached != null) return cached;
+        boolean optedIn = isSuOptedInFresh(userId, packageName);
+        SU_OPTED_IN_CACHE.put(key(userId, packageName), optedIn);
+        return optedIn;
+    }
+
+    public static boolean isSuOptedInFresh(int userId, String packageName) {
+        if (userId < 0 || packageName == null || packageName.isEmpty()) return false;
+        if (isEnabledSafe(userId, packageName)) return true;
+        try {
+            Bundle grant = getSuGrant(userId, packageName);
+            if (grant == null || !grant.getBoolean("hasPolicy", false)) return false;
+            SuGrantPolicy policy = SuGrantPolicy.fromValue(
+                    grant.getInt("policy", SuGrantPolicy.DENY.getValue()));
+            if (policy == SuGrantPolicy.DENY) return false;
+            return policy != SuGrantPolicy.MINUTES
+                    || grant.getLong("expiresAt", 0) > System.currentTimeMillis();
+        } catch (Throwable failure) {
+            Log.w(TAG, "Su grant check failed for " + packageName
+                    + "; treating as not opted in", failure);
+            return false;
+        }
+    }
+
+    public static boolean isCurrentProcessSuOptedInFresh() {
+        if (!BActivityThread.isThreadInit()) return false;
+        return isSuOptedInFresh(BActivityThread.getUserId(), BActivityThread.getAppPackageName());
+    }
+
     public static void setEnabled(int userId, String packageName, boolean enabled) {
         if (userId < 0 || packageName == null || packageName.isEmpty()) {
             throw new IllegalArgumentException("Package name and user ID are required");
@@ -75,6 +142,7 @@ public final class VirtualRootManager {
             throw new IllegalStateException("Unable to persist virtual root setting", e);
         }
         ENABLED_CACHE.put(key(userId, packageName), enabled);
+        SU_OPTED_IN_CACHE.remove(key(userId, packageName));
         if (BActivityThread.isThreadInit()
                 && BActivityThread.getUserId() == userId
                 && packageName.equals(BActivityThread.getAppPackageName())) {
@@ -98,6 +166,7 @@ public final class VirtualRootManager {
         } catch (RemoteException e) {
             throw new IllegalStateException("Unable to persist virtual su grant", e);
         }
+        SU_OPTED_IN_CACHE.remove(key(userId, packageName));
     }
 
     public static SuGrantPolicy requestSuAuthorization(String command) {
@@ -108,6 +177,14 @@ public final class VirtualRootManager {
         String packageName = BActivityThread.getAppPackageName();
         if (packageName == null || packageName.isEmpty()) {
             throw new IllegalStateException("Virtual app package is unavailable");
+        }
+        // Baseline behaviour for guests that never opted into virtual su:
+        // deny immediately. Prompting here can block the guest's startup
+        // thread for up to SU_PROMPT_TIMEOUT_MILLIS (observed as TikTok
+        // stuck loading). Opted-in guests (legacy toggle or grant) keep
+        // the full prompt/grant flow below.
+        if (!isSuOptedInFresh(userId, packageName)) {
+            return SuGrantPolicy.DENY;
         }
         try {
             IVirtualRootSettingsService settings = getService();
@@ -184,24 +261,29 @@ public final class VirtualRootManager {
         }
     }
 
+    /**
+     * Register for virtual-root setting changes. Only called for opted-in
+     * guests. Never throws: a settings-service failure must degrade to
+     * baseline behaviour, not hang or crash guest startup.
+     */
     public static void registerCurrentProcess(Context processContext) {
-        if (processContext == null) throw new IllegalArgumentException("Process context is required");
-        IVirtualRootSettingsService settings = getService();
-        IBinder binder = settings.asBinder();
-        synchronized (SERVICE_LOCK) {
-            if (registeredCallbackBinder != binder) {
-                try {
+        if (processContext == null) return;
+        try {
+            IVirtualRootSettingsService settings = getService();
+            IBinder binder = settings.asBinder();
+            synchronized (SERVICE_LOCK) {
+                if (registeredCallbackBinder != binder) {
                     settings.registerCallback(CALLBACK);
                     registeredCallbackBinder = binder;
-                } catch (RemoteException e) {
-                    throw new IllegalStateException("Unable to register virtual root invalidation callback", e);
                 }
             }
+        } catch (Throwable failure) {
+            Log.w(TAG, "Unable to register virtual root invalidation callback", failure);
         }
         if (BActivityThread.isThreadInit()) {
             ENABLED_CACHE.remove(key(BActivityThread.getUserId(), BActivityThread.getAppPackageName()));
         }
-        NativeCore.updateVirtualRootState(isCurrentProcessEnabled());
+        NativeCore.updateVirtualRootState(isCurrentProcessEnabledSafe());
     }
 
     private static IVirtualRootSettingsService getService() {
@@ -241,6 +323,7 @@ public final class VirtualRootManager {
             registeredCallbackBinder = null;
             serviceDeathRecipient = null;
             ENABLED_CACHE.clear();
+            SU_OPTED_IN_CACHE.clear();
         }
         NativeCore.updateVirtualRootState(false);
         Log.w(TAG, "Virtual root settings service died; cached access was disabled");

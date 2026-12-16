@@ -67,6 +67,7 @@ import top.niunaijun.blackbox.core.IBActivityThread;
 import top.niunaijun.blackbox.core.IOCore;
 import top.niunaijun.blackbox.core.NativeCore;
 import top.niunaijun.blackbox.core.xposed.SuAuthorizationHooks;
+import top.niunaijun.blackbox.core.xposed.VirtualRootManager;
 import top.niunaijun.blackbox.core.env.VirtualRuntime;
 import top.niunaijun.blackbox.core.system.user.BUserHandle;
 import top.niunaijun.blackbox.entity.AppConfig;
@@ -476,7 +477,21 @@ public class BActivityThread extends IBActivityThread.Stub {
         }
 
         NativeCore.init(Build.VERSION.SDK_INT);
-        SuAuthorizationHooks.install();
+        // Stage-2 regression guard: the LSPosed/virtual-root startup
+        // hooks only exist for guests that opted into virtual su.
+        // Baseline guests (e.g. TikTok cloned from installed apps) must
+        // start exactly as they did before that series: no ART hook on
+        // ProcessBuilder.start, no native execve hook, no su prompt
+        // that can block startup. Module-scoped guests still get LSPlant
+        // via ModuleManager when their modules load.
+        boolean suOptedIn = VirtualRootManager.isSuOptedIn(virtualUserId, packageName);
+        NativeCore.updateSuHookOptedIn(suOptedIn);
+        if (suOptedIn) {
+            SuAuthorizationHooks.install();
+        } else {
+            Slog.d(TAG, "Virtual su not opted in for " + packageName
+                    + "; skipping su hooks (baseline startup)");
+        }
         assert packageContext != null;
         IOCore.get().enableRedirect(packageContext);
 

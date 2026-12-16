@@ -158,8 +158,18 @@ class BlackBoxLoader {
                                                 "beforeApplicationOnCreate: pkg $packageName, processName $processName"
                                         )
                                         if (packageName != null && application != null) {
-                                            VirtualRootManager.registerCurrentProcess(application)
-                                            ModuleManager.loadForApplication(application, packageName, userId)
+                                            // Stage-2 regression guard: only
+                                            // guests that opted into virtual
+                                            // su / LSPosed modules pay the
+                                            // Binder + hook startup cost.
+                                            // Everyone else keeps baseline
+                                            // startup (TikTok regression).
+                                            if (VirtualRootManager.isSuOptedIn(userId, packageName)) {
+                                                VirtualRootManager.registerCurrentProcess(application)
+                                            }
+                                            if (ModuleManager.hasEnabledModuleScopedTo(packageName, userId)) {
+                                                ModuleManager.loadForApplication(application, packageName, userId)
+                                            }
                                         }
                                     } catch (e: Exception) {
                                         Log.e(

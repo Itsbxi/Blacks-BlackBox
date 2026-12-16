@@ -453,9 +453,38 @@ public final class ModuleManager {
         }
     }
 
+    /**
+     * Cheap startup gate: does any enabled module scope to this guest?
+     * Fail-safe to false so module-service problems degrade to baseline
+     * guest startup instead of hanging/crashing it.
+     */
+    public static boolean hasEnabledModuleScopedTo(String targetPackage, int userId) {
+        if (TextUtils.isEmpty(targetPackage)) return false;
+        try {
+            for (ModuleInfo module : getModules()) {
+                if (module.enabled
+                        && isScopedForApplication(module.packageName, targetPackage, userId)) {
+                    return true;
+                }
+            }
+        } catch (Throwable failure) {
+            Log.w(TAG, "Module scope check failed for " + targetPackage
+                    + "; treating as no scoped modules", failure);
+        }
+        return false;
+    }
+
     public static void loadForApplication(Application application, String targetPackage, int userId) {
         if (application == null || TextUtils.isEmpty(targetPackage)) return;
-        for (ModuleInfo module : getModules()) {
+        List<ModuleInfo> modules;
+        try {
+            modules = getModules();
+        } catch (Throwable failure) {
+            Log.w(TAG, "Unable to list modules for " + targetPackage
+                    + "; continuing without modules", failure);
+            return;
+        }
+        for (ModuleInfo module : modules) {
             try {
                 if (!module.enabled || !isScopedForApplication(module.packageName, targetPackage, userId)) continue;
                 loadModule(application, module, targetPackage, userId);
@@ -491,7 +520,15 @@ public final class ModuleManager {
         }
         for (LoadedModule module : snapshot) {
             try {
-                if (!isEnabled(module.packageName)) continue;
+                boolean moduleEnabled;
+                try {
+                    moduleEnabled = isEnabled(module.packageName);
+                } catch (Throwable failure) {
+                    Log.w(TAG, "Module enabled check failed for "
+                            + module.packageName + "; skipping it", failure);
+                    continue;
+                }
+                if (!moduleEnabled) continue;
                 module.instance.onPackageReady(param);
             } catch (Throwable t) {
                 try {

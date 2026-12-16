@@ -38,6 +38,7 @@ struct {
 
 std::atomic<bool> virtualRootEnabled(false);
 std::atomic<bool> virtualRootOnce(false);
+std::atomic<bool> suHookOptedIn(false);
 
 namespace {
 std::once_flag lsplantInitOnce;
@@ -174,6 +175,10 @@ void nativeSetVirtualRootEnabled(
                           std::memory_order_release);
 }
 
+void nativeSetSuHookOptedIn(JNIEnv *env, jclass clazz, jboolean optedIn) {
+    suHookOptedIn.store(optedIn == JNI_TRUE, std::memory_order_release);
+}
+
 jobject nativeHookMethod(JNIEnv *env, jclass clazz, jobject target,
                          jobject hooker, jobject callback) {
     if (target == nullptr || hooker == nullptr || callback == nullptr) {
@@ -277,6 +282,7 @@ static JNINativeMethod gMethods[] = {
         {"enableIO",   "()V",                                     (void *) enableIO},
         {"nativeInit", "(I)V",                                    (void *) init},
         {"nativeSetVirtualRootEnabled", "(ZZ)V",                  (void *) nativeSetVirtualRootEnabled},
+        {"nativeSetSuHookOptedIn", "(Z)V",                        (void *) nativeSetSuHookOptedIn},
         {"hookMethod", "(Ljava/lang/reflect/Method;Ljava/lang/Object;Ljava/lang/reflect/Method;)Ljava/lang/reflect/Method;", (void *) nativeHookMethod},
         {"unhookMethod", "(Ljava/lang/reflect/Method;)Z", (void *) nativeUnhookMethod},
         {"deoptimizeMethod", "(Ljava/lang/reflect/Method;)Z", (void *) nativeDeoptimizeMethod},

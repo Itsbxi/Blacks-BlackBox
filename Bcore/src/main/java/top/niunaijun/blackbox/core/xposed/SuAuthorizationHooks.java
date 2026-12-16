@@ -1,5 +1,7 @@
 package top.niunaijun.blackbox.core.xposed;
 
+import android.util.Log;
+
 import androidx.annotation.Keep;
 
 import java.io.IOException;
@@ -10,6 +12,7 @@ import java.util.List;
 import top.niunaijun.blackbox.core.NativeCore;
 
 public final class SuAuthorizationHooks {
+    private static final String TAG = "SuAuthorizationHooks";
     private static final Object DISPATCHER = new Dispatcher();
     private static final ThreadLocal<Boolean> AUTHORIZED_EXEC =
             ThreadLocal.withInitial(() -> false);
@@ -17,6 +20,11 @@ public final class SuAuthorizationHooks {
 
     private SuAuthorizationHooks() {}
 
+    /**
+     * Install the ProcessBuilder.start su hook. Only called for guests
+     * that opted into virtual su. Never throws: a hook failure must not
+     * break bindApplication (baseline guests had no such hook at all).
+     */
     public static synchronized void install() {
         if (processBuilderStartBackup != null) return;
         try {
@@ -24,11 +32,15 @@ public final class SuAuthorizationHooks {
             Method callback = Dispatcher.class.getDeclaredMethod("dispatch", Object[].class);
             callback.setAccessible(true);
             Method backup = NativeCore.hookMethod(target, DISPATCHER, callback);
-            if (backup == null) throw new IllegalStateException("LSPlant failed to hook ProcessBuilder.start");
+            if (backup == null) {
+                Log.w(TAG, "LSPlant failed to hook ProcessBuilder.start; "
+                        + "su via ProcessBuilder will not be intercepted");
+                return;
+            }
             backup.setAccessible(true);
             processBuilderStartBackup = backup;
-        } catch (NoSuchMethodException e) {
-            throw new IllegalStateException("Unable to find ProcessBuilder.start", e);
+        } catch (Throwable failure) {
+            Log.w(TAG, "Unable to install ProcessBuilder su hook", failure);
         }
     }
 
@@ -56,10 +68,15 @@ public final class SuAuthorizationHooks {
             return invokeOriginal(builder);
         }
 
+        // Fast-fail for guests that never opted into virtual su: no
+        // prompt, no blocking wait on the guest's startup thread.
+        if (!VirtualRootManager.isCurrentProcessSuOptedInFresh()) {
+            throw new IOException("Virtual su request denied");
+        }
         SuGrantPolicy policy = VirtualRootManager.requestSuAuthorization(String.join(" ", command));
         if (policy == SuGrantPolicy.DENY) throw new IOException("Virtual su request denied");
 
-        boolean previousState = VirtualRootManager.isCurrentProcessEnabled();
+        boolean previousState = VirtualRootManager.isCurrentProcessEnabledSafe();
         NativeCore.updateVirtualRootState(true,
                 policy == SuGrantPolicy.ONCE || !previousState);
         AUTHORIZED_EXEC.set(true);
