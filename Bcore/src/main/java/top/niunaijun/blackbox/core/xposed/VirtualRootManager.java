@@ -22,6 +22,7 @@ public final class VirtualRootManager {
     public static final long SU_PROMPT_TIMEOUT_MILLIS = 30_000L;
     private static final Map<String, Boolean> ENABLED_CACHE = new ConcurrentHashMap<>();
     private static final Map<String, Boolean> SU_OPTED_IN_CACHE = new ConcurrentHashMap<>();
+    private static final Map<String, Boolean> SHIZUKU_CACHE = new ConcurrentHashMap<>();
     private static final Object SERVICE_LOCK = new Object();
     private static volatile IBinder serviceBinder;
     private static volatile IVirtualRootSettingsService service;
@@ -148,6 +149,35 @@ public final class VirtualRootManager {
                 && packageName.equals(BActivityThread.getAppPackageName())) {
             NativeCore.updateVirtualRootState(enabled);
         }
+    }
+
+    /** Virtual Shizuku: per-guest opt-in, fail-safe to disabled. */
+    public static boolean isShizukuEnabledSafe(int userId, String packageName) {
+        if (userId < 0 || packageName == null || packageName.isEmpty()) return false;
+        Boolean cached = SHIZUKU_CACHE.get(key(userId, packageName));
+        if (cached != null) return cached;
+        boolean enabled;
+        try {
+            enabled = getService().isShizukuEnabled(userId, packageName);
+        } catch (Throwable failure) {
+            Log.w(TAG, "Virtual Shizuku check failed for " + packageName
+                    + "; treating as disabled", failure);
+            return false;
+        }
+        SHIZUKU_CACHE.put(key(userId, packageName), enabled);
+        return enabled;
+    }
+
+    public static void setShizukuEnabled(int userId, String packageName, boolean enabled) {
+        if (userId < 0 || packageName == null || packageName.isEmpty()) {
+            throw new IllegalArgumentException("Package name and user ID are required");
+        }
+        try {
+            getService().setShizukuEnabled(userId, packageName, enabled);
+        } catch (RemoteException e) {
+            throw new IllegalStateException("Unable to persist virtual Shizuku setting", e);
+        }
+        SHIZUKU_CACHE.put(key(userId, packageName), enabled);
     }
 
     public static Bundle getSuGrant(int userId, String packageName) {

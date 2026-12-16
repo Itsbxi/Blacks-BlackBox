@@ -353,6 +353,10 @@ class AppsFragment : Fragment() {
                                     if (enabled) R.string.shealth_login_fallback_disable else R.string.shealth_login_fallback_enable
                             )
                         }
+                        val shizukuEnabled = VirtualRootManager.isShizukuEnabledSafe(userID, data.packageName)
+                        it.menu.findItem(R.id.app_virtual_shizuku)?.setTitle(
+                            if (shizukuEnabled) R.string.app_virtual_shizuku_disable else R.string.app_virtual_shizuku_enable
+                        )
                         val virtualRootEnabled = VirtualRootManager.isEnabled(userID, data.packageName)
                         it.menu.findItem(R.id.app_virtual_root)?.setTitle(
                             if (virtualRootEnabled) R.string.app_virtual_root_disable else R.string.app_virtual_root_enable
@@ -390,6 +394,11 @@ class AppsFragment : Fragment() {
 
                                     R.id.app_shealth_login_fallback -> {
                                         toggleSamsungHealthLoginFallback(data)
+                                    }
+                                    R.id.app_virtual_shizuku -> {
+                                        val enabled = !VirtualRootManager.isShizukuEnabledSafe(userID, data.packageName)
+                                        VirtualRootManager.setShizukuEnabled(userID, data.packageName, enabled)
+                                        toast(if (enabled) R.string.app_virtual_shizuku_enabled_hint else R.string.app_virtual_shizuku_disabled_hint)
                                     }
                                     R.id.app_virtual_root -> {
                                         val enabled = !VirtualRootManager.isEnabled(userID, data.packageName)

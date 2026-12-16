@@ -8,6 +8,7 @@ import top.niunaijun.blackbox.BlackBoxCore
 import top.niunaijun.blackbox.app.BActivityThread
 import top.niunaijun.blackbox.core.xposed.ModuleManager
 import top.niunaijun.blackbox.core.xposed.VirtualRootManager
+import top.niunaijun.blackbox.core.shizuku.VirtualShizuku
 import top.niunaijun.blackbox.app.configuration.AppLifecycleCallback
 import top.niunaijun.blackbox.app.configuration.ClientConfiguration
 import top.niunaijun.blackbox.fake.device.DeviceSpoofManager
@@ -167,6 +168,9 @@ class BlackBoxLoader {
                                             if (VirtualRootManager.isSuOptedIn(userId, packageName)) {
                                                 VirtualRootManager.registerCurrentProcess(application)
                                             }
+                                            // Virtual Shizuku: only for guests
+                                            // the user opted in via long-press menu.
+                                            VirtualShizuku.installIfEnabled(application, packageName, userId)
                                             if (ModuleManager.hasEnabledModuleScopedTo(packageName, userId)) {
                                                 ModuleManager.loadForApplication(application, packageName, userId)
                                             }

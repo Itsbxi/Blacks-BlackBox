@@ -28,6 +28,7 @@ import top.niunaijun.blackbox.BlackBoxCore;
 import top.niunaijun.blackbox.app.BActivityThread;
 import top.niunaijun.blackbox.core.env.AppSystemEnv;
 import top.niunaijun.blackbox.core.env.SamsungHealthCompat;
+import top.niunaijun.blackbox.core.shizuku.VirtualShizuku;
 import top.niunaijun.blackbox.fake.FakeCore;
 import top.niunaijun.blackbox.fake.hook.BinderInvocationStub;
 import top.niunaijun.blackbox.fake.hook.MethodHook;
@@ -342,6 +343,11 @@ public class IPackageManagerProxy extends BinderInvocationStub {
             }
             
             
+            if (VirtualShizuku.MANAGER_PACKAGE.equals(packageName)
+                    && VirtualShizuku.isEnabledForCurrentGuest()) {
+                return VirtualShizuku.fakeManagerPackageInfo();
+            }
+
             if ("com.android.vending".equals(packageName)) {
                 PackageInfo fake = createFakeGooglePlayServicesPackageInfo();
                 // Privacy-first (OG): by default keep Play Store fully fake.
@@ -564,6 +570,11 @@ public class IPackageManagerProxy extends BinderInvocationStub {
 
 
 
+            if (VirtualShizuku.MANAGER_PACKAGE.equals(packageName)
+                    && VirtualShizuku.isEnabledForCurrentGuest()) {
+                return VirtualShizuku.fakeManagerApplicationInfo();
+            }
+
             ApplicationInfo applicationInfo = BlackBoxCore.getBPackageManager().getApplicationInfo(packageName, flags, BlackBoxCore.getUserId());
             if (applicationInfo != null) {
                 return applicationInfo;
@@ -760,6 +771,11 @@ public class IPackageManagerProxy extends BinderInvocationStub {
             String packageName = (String) args[1];
             
             
+            if (VirtualShizuku.PERMISSION_API_V23.equals(permission)
+                    && VirtualShizuku.isEnabledForCurrentGuest()) {
+                return PackageManager.PERMISSION_GRANTED;
+            }
+
             if (isAudioPermission(permission)) {
                 Slog.d(TAG, "SimpleAudioPermissionHook: Granting audio permission: " + permission + " to " + packageName);
                 return PackageManager.PERMISSION_GRANTED;
@@ -790,6 +806,11 @@ public class IPackageManagerProxy extends BinderInvocationStub {
             String packageName = (String) args[1];
             
             
+            if (VirtualShizuku.PERMISSION_API_V23.equals(permission)
+                    && VirtualShizuku.isEnabledForCurrentGuest()) {
+                return PackageManager.PERMISSION_GRANTED;
+            }
+
             if (isAudioPermission(permission)) {
                 Slog.d(TAG, "CheckSelfPermission: Granting audio permission: " + permission + " to " + packageName);
                 return PackageManager.PERMISSION_GRANTED;

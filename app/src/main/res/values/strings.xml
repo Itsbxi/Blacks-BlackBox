@@ -254,4 +254,8 @@
     <string name="clone_app">Clone app</string>
     <string name="empty_title">No apps here yet</string>
     <string name="empty_subtitle">Tap Clone app to add an app to this space.</string>
+    <string name="app_virtual_shizuku_enable">Enable Virtual Shizuku</string>
+    <string name="app_virtual_shizuku_disable">Disable Virtual Shizuku</string>
+    <string name="app_virtual_shizuku_enabled_hint">Virtual Shizuku enabled. Restart the app to apply.</string>
+    <string name="app_virtual_shizuku_disabled_hint">Virtual Shizuku disabled. Restart the app to apply.</string>
 </resources>
