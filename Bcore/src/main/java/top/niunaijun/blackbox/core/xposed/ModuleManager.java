@@ -1049,6 +1049,10 @@ public final class ModuleManager {
     static final class FrameworkClassLoader extends ClassLoader {
         private final ClassLoader guestLoader;
         private final ClassLoader hostLoader;
+        // ClassLoader.getClassLoadingLock is not in the Android SDK stub,
+        // so per-name locks are kept here instead.
+        private final ConcurrentHashMap<String, Object> classLoadingLocks =
+                new ConcurrentHashMap<>();
 
         FrameworkClassLoader(ClassLoader guestLoader, ClassLoader hostLoader) {
             super(null);
@@ -1064,7 +1068,7 @@ public final class ModuleManager {
         @Override
         protected Class<?> loadClass(String name, boolean resolve)
                 throws ClassNotFoundException {
-            synchronized (getClassLoadingLock(name)) {
+            synchronized (classLoadingLocks.computeIfAbsent(name, k -> new Object())) {
                 Class<?> loaded = findLoadedClass(name);
                 if (loaded != null) {
                     if (resolve) resolveClass(loaded);
