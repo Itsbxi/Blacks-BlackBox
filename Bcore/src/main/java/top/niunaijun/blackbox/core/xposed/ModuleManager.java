@@ -397,6 +397,65 @@ public final class ModuleManager {
         return recovered;
     }
 
+    /**
+     * Auto-detect a cloned/imported app that is itself an Xposed/LSPosed
+     * module (either format) and register it so it shows in the Modules
+     * list. Called after every successful clone/import; non-modules are
+     * ignored quietly. Deduped by package: an existing record (e.g. from
+     * the Modules-screen import) keeps its enabled state and scopes, only
+     * metadata/entry classes are refreshed. New auto-detected modules
+     * default to disabled -- the user enables and scopes them explicitly,
+     * so merely cloning a module app never hooks anything by surprise.
+     * The APK is copied into the module directory; the record never points
+     * at the host-installed APK (which removeModule would try to delete).
+     * Returns the module record, or null if the APK is not a module.
+     */
+    public static ModuleInfo registerInstalledModuleIfModule(File apkFile) {
+        Context context = BlackBoxCore.getContext();
+        if (context == null || apkFile == null || !apkFile.isFile()) return null;
+        ParsedModule parsed;
+        try {
+            parsed = parseModuleApk(context, apkFile);
+        } catch (Throwable notAModule) {
+            return null;
+        }
+        try {
+            IModuleStateService stateService = stateService();
+            Bundle existing = stateService.getModuleState(parsed.packageName);
+            File installed = new File(getModuleDirectory(), parsed.packageName + ".apk");
+            boolean alreadyRecorded = existing.containsKey("apk");
+            if (!installed.isFile()
+                    && !apkFile.getCanonicalPath().equals(installed.getCanonicalPath())) {
+                java.nio.file.Files.copy(apkFile.toPath(), installed.toPath(),
+                        java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            }
+            Bundle state = new Bundle();
+            state.putString("apk", installed.getAbsolutePath());
+            state.putString("name", parsed.name);
+            state.putString("version", parsed.version);
+            state.putString("description", parsed.description);
+            state.putInt("apiLevel", parsed.apiLevel);
+            state.putString("format", parsed.legacy ? "legacy" : "modern");
+            state.putInt("legacyMinVersion", parsed.legacyMinVersion);
+            state.putStringArrayList("entryClasses", new ArrayList<>(parsed.entries));
+            if (!alreadyRecorded) {
+                state.putBoolean("enabled", false);
+                state.putStringArrayList("defaultScopes", new ArrayList<>(parsed.scope));
+                state.putStringArrayList("scopes", new ArrayList<>(parsed.scope));
+            }
+            if (!stateService.saveModuleState(parsed.packageName, state)) return null;
+            if (!alreadyRecorded) {
+                appendLog("Detected module " + parsed.packageName
+                        + (parsed.legacy ? " (legacy Xposed format)" : "")
+                        + " from clone/import; enable and scope it in Modules");
+            }
+            return readModule(stateService.getModuleState(parsed.packageName), parsed.packageName);
+        } catch (Throwable failure) {
+            Log.w(TAG, "Module auto-detection failed for " + apkFile, failure);
+            return null;
+        }
+    }
+
     static boolean isValidPackageName(String packageName) {
         return packageName != null && PACKAGE_NAME_PATTERN.matcher(packageName).matches();
     }

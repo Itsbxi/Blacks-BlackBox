@@ -39,6 +39,7 @@ import top.niunaijun.blackbox.app.configuration.ClientConfiguration;
 import top.niunaijun.blackbox.core.GmsCore;
 import top.niunaijun.blackbox.core.NativeCore;
 import top.niunaijun.blackbox.core.env.BEnvironment;
+import top.niunaijun.blackbox.core.xposed.ModuleManager;
 import top.niunaijun.blackbox.core.system.DaemonService;
 import top.niunaijun.blackbox.core.system.ServiceManager;
 import top.niunaijun.blackbox.core.system.user.BUserHandle;
@@ -1148,7 +1149,8 @@ public class BlackBoxCore extends ClientConfiguration {
             }
             
             PackageInfo packageInfo = getPackageManager().getPackageInfo(packageName, 0);
-            return getBPackageManager().installPackageAsUser(packageInfo.applicationInfo.sourceDir, InstallOption.installBySystem(), userId);
+            InstallResult result = getBPackageManager().installPackageAsUser(packageInfo.applicationInfo.sourceDir, InstallOption.installBySystem(), userId);
+            return afterInstall(result, packageInfo.applicationInfo.sourceDir);
         } catch (PackageManager.NameNotFoundException e) {
             e.printStackTrace();
             return new InstallResult().installError(e.getMessage());
@@ -1170,17 +1172,56 @@ public class BlackBoxCore extends ClientConfiguration {
             Slog.w(TAG, "Could not verify package info for APK: " + apk.getAbsolutePath());
         }
         
-        return getBPackageManager().installPackageAsUser(apk.getAbsolutePath(), InstallOption.installByStorage(), userId);
+        InstallResult result = getBPackageManager().installPackageAsUser(apk.getAbsolutePath(), InstallOption.installByStorage(), userId);
+        return afterInstall(result, apk.getAbsolutePath());
     }
 
     public InstallResult installPackageAsUser(Uri apk, int userId) {
         
-        return getBPackageManager().installPackageAsUser(apk.toString(), InstallOption.installByStorage().makeUriFile(), userId);
+        InstallResult result = getBPackageManager().installPackageAsUser(apk.toString(), InstallOption.installByStorage().makeUriFile(), userId);
+        return afterInstall(result, null);
     }
 
 
 
 
+
+    /**
+     * If a just-cloned/imported app is itself an Xposed/LSPosed module,
+     * register it so it appears in the Modules list. Best-effort only:
+     * detection must never fail or slow down a normal install, and it does
+     * not install anything itself, so there is no recursion with
+     * ModuleManager.importModule's virtual install (that path dedupes by
+     * package against the record importModule already saved).
+     */
+    private InstallResult afterInstall(InstallResult result, String apkPathHint) {
+        try {
+            if (result != null && result.success && result.packageName != null
+                    && !result.packageName.equals(getHostPkg())) {
+                java.io.File apk = apkPathHint != null ? new java.io.File(apkPathHint) : null;
+                if (apk == null || !apk.isFile()) {
+                    java.io.File installed = BEnvironment.getBaseApkDir(result.packageName);
+                    if (installed.isFile()) apk = installed;
+                }
+                if ((apk == null || !apk.isFile())) {
+                    try {
+                        PackageInfo host = getPackageManager().getPackageInfo(result.packageName, 0);
+                        if (host.applicationInfo != null
+                                && host.applicationInfo.sourceDir != null) {
+                            apk = new java.io.File(host.applicationInfo.sourceDir);
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+                if (apk != null && apk.isFile()) {
+                    ModuleManager.registerInstalledModuleIfModule(apk);
+                }
+            }
+        } catch (Throwable detectionFailure) {
+            Slog.w(TAG, "Module auto-detection after install failed", detectionFailure);
+        }
+        return result;
+    }
 
     public List<ApplicationInfo> getInstalledApplications(int flags, int userId) {
         return getBPackageManager().getInstalledApplications(flags, userId);

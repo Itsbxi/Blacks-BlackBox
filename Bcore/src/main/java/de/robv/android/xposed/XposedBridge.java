@@ -17,6 +17,13 @@ import io.github.libxposed.api.XposedInterface;
 public final class XposedBridge {
     public static final String TAG = "Xposed";
 
+    /** Legacy modules commonly reference this; the boot/system loader. */
+    public static final ClassLoader BOOTCLASSLOADER = ClassLoader.getSystemClassLoader();
+
+    public static int getXposedVersion() {
+        return 82;
+    }
+
     private static final ThreadLocal<XposedInterface> CURRENT_MODULE = new ThreadLocal<>();
     private static final ConcurrentHashMap<HookKey, CopyOnWriteArrayList<HookRegistration>> HOOKS =
             new ConcurrentHashMap<>();
