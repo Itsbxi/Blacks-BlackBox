@@ -12,6 +12,7 @@ import androidx.preference.PreferenceManager
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.preference.Preference
 import androidx.preference.PreferenceFragmentCompat
+import androidx.preference.ListPreference
 import androidx.preference.SwitchPreferenceCompat
 import top.niunaijun.blackbox.BlackBoxCore
 import com.onebitmonochrome.blacksbbox.R
@@ -49,7 +50,7 @@ class SettingFragment : PreferenceFragmentCompat() {
 
         initGms()
 
-        initDarkMode()
+        initThemeMode()
 
         initHostSigningFallback()
         initInstantFreezeButton()
@@ -190,7 +191,7 @@ class SettingFragment : PreferenceFragmentCompat() {
         }
     }
 
-    private fun initDarkMode() {
+    private fun initThemeMode() {
         val darkModePref = findPreference<SwitchPreferenceCompat>("dark_mode") ?: return
 
         // Ensure UI reflects persisted preference (in case delegate was changed elsewhere).

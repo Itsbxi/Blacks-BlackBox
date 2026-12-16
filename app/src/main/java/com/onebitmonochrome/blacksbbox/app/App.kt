@@ -77,14 +77,25 @@ class App : Application() {
             }
 
             try {
+                // Material You auto theme: follow system dark/light by
+                // default; user can force Light or Dark in Settings.
+                // Migrates the old dark_mode boolean on first run.
                 val sp = PreferenceManager.getDefaultSharedPreferences(this)
-                val darkMode = sp.getBoolean("dark_mode", false)
+                val themeMode = sp.getString("theme_mode", null)
+                        ?: if (sp.contains("dark_mode")) {
+                            if (sp.getBoolean("dark_mode", false)) "dark" else "light"
+                        } else {
+                            "auto"
+                        }
                 AppCompatDelegate.setDefaultNightMode(
-                        if (darkMode) AppCompatDelegate.MODE_NIGHT_YES
-                        else AppCompatDelegate.MODE_NIGHT_NO
+                        when (themeMode) {
+                            "dark" -> AppCompatDelegate.MODE_NIGHT_YES
+                            "light" -> AppCompatDelegate.MODE_NIGHT_NO
+                            else -> AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM
+                        }
                 )
             } catch (e: Exception) {
-                Log.e("App", "Error applying dark mode: ${e.message}")
+                Log.e("App", "Error applying theme mode: ${e.message}")
             }
 
             AppManager.doOnCreate(mContext)
