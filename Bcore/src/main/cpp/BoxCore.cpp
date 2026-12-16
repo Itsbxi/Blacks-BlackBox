@@ -34,6 +34,13 @@
 #include "Dobby/dobby.h"
 #include "xdl.h"
 #include <lsplant.hpp>
+// Bundled XZ Embedded decoder (0BSD, xz/COPYING) for libart
+// .gnu_debugdata; the platform liblzma is not dlopen-able from app
+// processes (linker namespace: build-36 "liblzma.so not found").
+#define XZ_USE_CRC64
+extern "C" {
+#include "xz/xz.h"
+}
 
 struct {
     JavaVM *vm;
@@ -110,10 +117,9 @@ struct ElfArtResolver {
     // .gnu_debugdata: XZ-compressed mini-ELF with the full .symtab.
     // Stripped libart (symtab=0 on OPPO Android 13) keeps hidden ART
     // symbols only there; xDL's own debugdata path depends on
-    // force-loading /system/lib64/liblzma.so, which apparently fails
-    // in the guest (build-31: SetEntryPointsToInterpreter and
-    // GarbageCollectCache missed). Parse it ourselves, trying every
-    // plausible liblzma location, and log the outcome.
+    // force-loading the platform liblzma, which fails in the guest
+    // (linker namespace). Parse it ourselves with the bundled XZ
+    // Embedded decoder (xzDecompress below) and log the outcome.
     Table debugSymtab;
     char *debugMap = nullptr;
     size_t debugMapSize = 0;
@@ -256,112 +262,67 @@ struct ElfArtResolver {
         ALOGD("LSPlant %s", diag.c_str());
     }
 
-    // XZ-decompress via the platform liblzma (7-Zip XzUnpacker API,
-    // same ABI xDL uses), trying every plausible location. Returns
-    // nullptr and sets error on failure.
+    // XZ-decompress .gnu_debugdata with the bundled XZ Embedded
+    // decoder (xz/, 0BSD). The previous platform-liblzma dlopen path
+    // always failed in the guest: liblzma.so is not in the app
+    // linker namespace (build-36: debugdata=303672B present, but
+    // "liblzma dlopen failed: library \"liblzma.so\" not found"), so
+    // every hidden ART symbol that only exists in the debugdata
+    // symtab missed. Returns nullptr and sets error on failure.
     uint8_t *xzDecompress(const uint8_t *src, size_t srcSize,
                           size_t *outSize, std::string &error) {
-        struct SzAlloc {
-            void *(*Alloc)(const SzAlloc *, size_t);
-            void (*Free)(const SzAlloc *, void *);
-        };
-        using CrcGen = void (*)();
-        using Construct = void (*)(void *, const SzAlloc *);
-        using IsFinished = int (*)(const void *);
-        using FreeFn = void (*)(void *);
-        // XzUnpacker_Code with the extra int argument Android's
-        // liblzma exports (see xdl_lzma.c, api_level >= 10 branch).
-        using Code = int (*)(void *, uint8_t *, size_t *, const uint8_t *,
-                             size_t *, int, int, int *);
-#if defined(__LP64__)
-        static const char *kPaths[] = {
-            "/system/lib64/liblzma.so",
-            "/apex/com.android.runtime/lib64/liblzma.so",
-            "/apex/com.android.art/lib64/liblzma.so",
-            "liblzma.so",
-        };
-#else
-        static const char *kPaths[] = {
-            "/system/lib/liblzma.so",
-            "/apex/com.android.runtime/lib/liblzma.so",
-            "/apex/com.android.art/lib/liblzma.so",
-            "liblzma.so",
-        };
-#endif
-        void *lib = nullptr;
-        const char *usedPath = nullptr;
-        for (const char *path : kPaths) {
-            lib = dlopen(path, RTLD_NOW | RTLD_LOCAL);
-            if (lib != nullptr) { usedPath = path; break; }
-        }
-        if (lib == nullptr) {
-            const char *e = dlerror();
-            error = std::string("liblzma dlopen failed: ") + (e ? e : "?");
+        static std::once_flag crcOnce;
+        std::call_once(crcOnce, [] {
+            xz_crc32_init();
+            xz_crc64_init();
+        });
+        struct xz_dec *dec = xz_dec_init(XZ_DYNALLOC, 64u << 20);
+        if (dec == nullptr) {
+            error = "bundled xz_dec_init failed";
             return nullptr;
         }
-        auto crcGen = reinterpret_cast<CrcGen>(dlsym(lib, "CrcGenerateTable"));
-        auto crc64Gen = reinterpret_cast<CrcGen>(dlsym(lib, "Crc64GenerateTable"));
-        auto construct = reinterpret_cast<Construct>(dlsym(lib, "XzUnpacker_Construct"));
-        auto isFinished = reinterpret_cast<IsFinished>(
-            dlsym(lib, "XzUnpacker_IsStreamWasFinished"));
-        auto freeFn = reinterpret_cast<FreeFn>(dlsym(lib, "XzUnpacker_Free"));
-        auto code = reinterpret_cast<Code>(dlsym(lib, "XzUnpacker_Code"));
-        if (!crcGen || !crc64Gen || !construct || !isFinished || !freeFn || !code) {
-            error = std::string("liblzma XzUnpacker symbols missing in ") + usedPath;
-            return nullptr;
-        }
-        crcGen();
-        crc64Gen();
-        SzAlloc alloc{[](const SzAlloc *, size_t n) { return malloc(n); },
-                      [](const SzAlloc *, void *ptr) { free(ptr); }};
-        alignas(16) unsigned char state[4096];
-        construct(state, &alloc);
-        size_t srcOffset = 0;
-        size_t dstOffset = 0;
-        size_t dstCapacity = srcSize * 4;
+        size_t dstCapacity = srcSize * 4 + 65536;
         uint8_t *dst = nullptr;
-        int status = 0;
+        enum xz_ret ret = XZ_OK;
+        struct xz_buf buf {};
+        buf.in = src;
+        buf.in_size = srcSize;
         while (true) {
-            dstCapacity *= 2;
             auto *grown = static_cast<uint8_t *>(realloc(dst, dstCapacity));
             if (grown == nullptr) {
                 free(dst);
-                freeFn(state);
-                error = "xz decompress out of memory";
+                xz_dec_end(dec);
+                error = "bundled xz decompress out of memory";
                 return nullptr;
             }
             dst = grown;
-            size_t srcRemaining = srcSize - srcOffset;
-            size_t dstRemaining = dstCapacity - dstOffset;
-            // finishMode 0 = CODER_FINISH_ANY
-            int result = code(state, dst + dstOffset, &dstRemaining,
-                              src + srcOffset, &srcRemaining, 1, 0, &status);
-            if (result != 0) {
+            buf.out = dst;
+            buf.out_size = dstCapacity;
+            ret = xz_dec_run(dec, &buf);
+            if (ret == XZ_STREAM_END) break;
+            if (ret != XZ_OK || buf.out_pos < dstCapacity) {
+                // Real error, or decoder needs more input than the
+                // section holds (truncated/corrupt debugdata).
                 free(dst);
-                freeFn(state);
-                error = "XzUnpacker_Code failed result=" + std::to_string(result);
+                xz_dec_end(dec);
+                error = "bundled xz_dec_run failed ret=" +
+                        std::to_string(static_cast<int>(ret)) +
+                        " in=" + std::to_string(buf.in_pos) + "/" +
+                        std::to_string(srcSize) +
+                        " out=" + std::to_string(buf.out_pos);
                 return nullptr;
             }
-            srcOffset += srcRemaining;
-            dstOffset += dstRemaining;
-            // status 2 = CODER_STATUS_NOT_FINISHED
-            if (status != 2) break;
             if (dstCapacity > (64u << 20)) {
                 free(dst);
-                freeFn(state);
-                error = "xz decompressed size unreasonable";
+                xz_dec_end(dec);
+                error = "bundled xz decompressed size unreasonable";
                 return nullptr;
             }
+            dstCapacity *= 2;
         }
-        bool finished = isFinished(state) != 0;
-        freeFn(state);
-        if (!finished) {
-            free(dst);
-            error = "xz stream not finished";
-            return nullptr;
-        }
-        *outSize = dstOffset;
-        error = std::string("liblzma=") + usedPath;
+        xz_dec_end(dec);
+        *outSize = buf.out_pos;
+        error = "xz=bundled";
         return dst;
     }
 
@@ -462,7 +423,7 @@ void *resolveRawArtSymbol(const std::string &name, std::string *source = nullptr
 // On OPPO Android 13, ClassLinker::SetEntryPointsToInterpreter and
 // JitCodeCache::GarbageCollectCache are hidden symbols: absent from
 // .dynsym, .symtab stripped, and (if .gnu_debugdata is absent or
-// liblzma cannot load) unresolvable. LSPlant treats both as required
+// debugdata cannot be read) unresolvable. LSPlant treats both as required
 // and Init fails, so no module can hook at all. The resolver is ours,
 // so as a last resort return BlackBox implementations with the exact
 // ABI LSPlant expects:
@@ -546,6 +507,51 @@ void suppliedGarbageCollectCache(void * /*jitCodeCache*/, void * /*thread*/) {
     // Intentionally empty; see comment above.
 }
 
+// --- Supplied Instrumentation implementations (last resort) --------
+// Build-36: with SetEntryPointsToInterpreter supplied and
+// GarbageCollectCache aliased, Init still failed on
+// Instrumentation::InitializeMethodsCode(ArtMethod*, const void*) and
+// Instrumentation::UpdateMethodsCodeToInterpreterEntryPoint(ArtMethod*)
+// -- hidden symbols that only exist in the .gnu_debugdata symtab,
+// which could not be decompressed (liblzma dlopen). The bundled XZ
+// decoder above is the root fix; these supplied bodies only run if
+// debugdata resolution still fails. LSPlant hooks both functions so
+// it can keep hooked methods' entry points pointing at its backup /
+// interpreter bridge when ART (re)initializes method code
+// (deoptimization). If LSPlant hooks our supplied copies instead,
+// ART never calls them, so that protection is absent -- same risk
+// class as the supplied GarbageCollectCache no-op. The bodies
+// replicate the AOSP entry-point stores so that if anything does
+// call them (e.g. via the resolver address), behavior is sane:
+//  - InitializeMethodsCode(this, method, quick_code): AOSP sets the
+//    entry point to quick_code when no method-entry listeners are
+//    registered (the common case; LSPlant's own hook intercepts the
+//    real function for the listener case).
+//  - UpdateMethodsCodeToInterpreterEntryPoint(this, method): AOSP
+//    sets the entry point to the quick-to-interpreter bridge.
+void storeMethodEntryPoint(void *method, const void *entry) {
+    if (method == nullptr || entry == nullptr) return;
+    auto *bytes = static_cast<uint8_t *>(method);
+#if defined(__LP64__)
+    auto *entryField = reinterpret_cast<const void **>(bytes + 32);
+#else
+    auto *entryField = reinterpret_cast<const void **>(bytes + 24);
+#endif
+    __atomic_store_n(entryField, entry, __ATOMIC_RELEASE);
+}
+
+void suppliedInitializeMethodsCode(void * /*instrumentation*/, void *method,
+                                   const void *quickCode) {
+    storeMethodEntryPoint(method, quickCode);
+}
+
+void suppliedUpdateMethodsCodeToInterpreterEntryPoint(void * /*instrumentation*/,
+                                                      void *method) {
+    // Reuse the supplied SetEntryPointsToInterpreter logic: it stores
+    // the interpreter bridge (or generic JNI stub for native methods).
+    suppliedSetEntryPointsToInterpreter(nullptr, method);
+}
+
 void *resolveArtSymbol(const std::string &name) {
     std::string source;
     if (void *a = resolveRawArtSymbol(name, &source)) {
@@ -589,6 +595,15 @@ void *resolveArtSymbol(const std::string &name) {
     if (name == "_ZN3art3jit12JitCodeCache19GarbageCollectCacheEPNS_6ThreadE") {
         recordStrategy(name, "supplied no-op (DoCollection also missing)");
         return reinterpret_cast<void *>(&suppliedGarbageCollectCache);
+    }
+    if (name == "_ZN3art15instrumentation15Instrumentation21InitializeMethodsCodeEPNS_9ArtMethodEPKv") {
+        recordStrategy(name, "supplied BlackBox implementation (debugdata unresolved)");
+        return reinterpret_cast<void *>(&suppliedInitializeMethodsCode);
+    }
+    if (name == "_ZN3art15instrumentation15Instrumentation40UpdateMethodsCodeToInterpreterEntryPointEPNS_9ArtMethodE") {
+        recordStrategy(name, "supplied BlackBox implementation (debugdata unresolved)");
+        return reinterpret_cast<void *>(
+            &suppliedUpdateMethodsCodeToInterpreterEntryPoint);
     }
     return nullptr;
 }
@@ -826,15 +841,16 @@ jstring nativeInitLsPlant(JNIEnv *env, jclass clazz) {
     if (initializeLsPlant(env)) {
         // Report non-trivial resolution strategies in the activation
         // log; plain "ok" when everything resolved normally.
-        std::string detail = "ok";
+        std::string detail = "ok (" + elfArt.diag;
         if (!lsplantStrategies.empty()) {
-            detail += " (";
+            detail += "; resolved via: [";
             for (size_t i = 0; i < lsplantStrategies.size(); i++) {
                 if (i) detail += ", ";
                 detail += lsplantStrategies[i];
             }
-            detail += "; " + elfArt.diag + ")";
+            detail += "]";
         }
+        detail += ")";
         if (detail.size() > 1800) detail.resize(1800);
         return env->NewStringUTF(detail.c_str());
     }
