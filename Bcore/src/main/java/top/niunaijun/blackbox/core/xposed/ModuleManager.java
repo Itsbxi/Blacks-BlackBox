@@ -417,12 +417,31 @@ public final class ModuleManager {
      * Returns the module record, or null if the APK is not a module.
      */
     public static ModuleInfo registerInstalledModuleIfModule(File apkFile) {
+        return registerInstalledModuleIfModule(apkFile, true);
+    }
+
+    private static ModuleInfo registerInstalledModuleIfModule(
+            File apkFile, boolean logNotModule) {
         Context context = BlackBoxCore.getContext();
-        if (context == null || apkFile == null || !apkFile.isFile()) return null;
+        if (context == null || apkFile == null || !apkFile.isFile()) {
+            if (logNotModule) {
+                appendLog("Auto-detect: no readable APK to check ("
+                        + apkFile + ")");
+            }
+            return null;
+        }
         ParsedModule parsed;
         try {
             parsed = parseModuleApk(context, apkFile);
         } catch (Throwable notAModule) {
+            // Previously swallowed silently, so a cloned module that
+            // failed detection simply never appeared in the Modules
+            // list with no trace. Log the outcome.
+            if (logNotModule) {
+                appendLog("Auto-detect: " + apkFile.getName()
+                        + " is not a module (" + describeThrowable(notAModule)
+                        + ")");
+            }
             return null;
         }
         try {
@@ -476,24 +495,111 @@ public final class ModuleManager {
                 state.putStringArrayList("defaultScopes", new ArrayList<>(parsed.scope));
                 state.putStringArrayList("scopes", new ArrayList<>(parsed.scope));
             }
-            if (!stateService.saveModuleState(parsed.packageName, state)) return null;
-            if (!alreadyRecorded) {
-                appendLog("Detected module " + parsed.packageName
-                        + (parsed.legacy ? " (legacy Xposed format)" : "")
-                        + " from clone/import; enable and scope it in Modules");
+            if (!stateService.saveModuleState(parsed.packageName, state)) {
+                appendLog("Auto-detect: detected module " + parsed.packageName
+                        + " but saving its record failed");
+                return null;
             }
+            appendLog(alreadyRecorded
+                    ? "Auto-detect: module " + parsed.packageName
+                            + " already registered; record refreshed"
+                    : "Detected module " + parsed.packageName
+                            + (parsed.legacy ? " (legacy Xposed format)" : "")
+                            + " from clone/import; enable and scope it in Modules");
             return readModule(stateService.getModuleState(parsed.packageName), parsed.packageName);
         } catch (Throwable failure) {
             Log.w(TAG, "Module auto-detection failed for " + apkFile, failure);
+            appendLog("Auto-detect: failed to register module "
+                    + parsed.packageName + " (" + describeThrowable(failure)
+                    + ")");
             return null;
         }
+    }
+
+    // Packages already checked by the guest scan in this process and
+    // found not to be modules, so opening Modules does not re-parse
+    // every cloned app's APK each time.
+    private static final Set<String> SCANNED_NON_MODULES =
+            Collections.newSetFromMap(new ConcurrentHashMap<>());
+
+    /**
+     * Self-healing scan: register any already-cloned guest app that is
+     * a module but has no record (auto-detection at clone time missed
+     * or failed, or the record was lost). Called from the Modules UI
+     * before listing, so a cloned module always appears there without
+     * a manual import. New records default to disabled, same as
+     * clone-time detection. Returns how many were newly registered.
+     */
+    public static int registerInstalledGuestModules() {
+        int registered = 0;
+        try {
+            Set<String> known = new LinkedHashSet<>();
+            for (ModuleInfo info : getModules()) known.add(info.packageName);
+            Context context = BlackBoxCore.getContext();
+            for (BUserInfo user : BlackBoxCore.get().getUsers()) {
+                for (android.content.pm.ApplicationInfo app
+                        : BlackBoxCore.get().getInstalledApplications(0, user.id)) {
+                    String packageName = app.packageName;
+                    if (packageName == null || known.contains(packageName)
+                            || SCANNED_NON_MODULES.contains(packageName)
+                            || packageName.equals(BlackBoxCore.getHostPkg())) {
+                        continue;
+                    }
+                    File apk = BEnvironment.getBaseApkDir(packageName);
+                    if (!apk.isFile() && context != null) {
+                        try {
+                            android.content.pm.PackageInfo host = context
+                                    .getPackageManager()
+                                    .getPackageInfo(packageName, 0);
+                            if (host.applicationInfo != null
+                                    && host.applicationInfo.sourceDir != null) {
+                                apk = new File(host.applicationInfo.sourceDir);
+                            }
+                        } catch (Throwable noHostInstall) {
+                            // Guest-only install; base.apk path above is
+                            // the only candidate.
+                        }
+                    }
+                    if (!apk.isFile()) continue;
+                    ModuleInfo info =
+                            registerInstalledModuleIfModule(apk, false);
+                    if (info != null) {
+                        known.add(packageName);
+                        registered++;
+                    } else {
+                        SCANNED_NON_MODULES.add(packageName);
+                    }
+                }
+            }
+        } catch (Throwable failure) {
+            Log.w(TAG, "Installed-guest module scan failed", failure);
+        }
+        return registered;
     }
 
     private static void copyIfStale(File source, File dest) throws Exception {
         if (source.getCanonicalPath().equals(dest.getCanonicalPath())) return;
         if (dest.isFile() && dest.length() == source.length()) return;
-        java.nio.file.Files.copy(source.toPath(), dest.toPath(),
-                java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        File parent = dest.getParentFile();
+        if (parent != null) BzFileUtils.mkdirs(parent);
+        try {
+            java.nio.file.Files.copy(source.toPath(), dest.toPath(),
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        } catch (Throwable copyFailure) {
+            // Files.copy can fail on some storage/SELinux combinations
+            // where a plain stream copy works; a failed copy here used
+            // to abort auto-registration silently.
+            Log.w(TAG, "Files.copy failed for " + dest
+                    + ", falling back to stream copy", copyFailure);
+            try (InputStream in = new java.io.FileInputStream(source);
+                 FileOutputStream out = new FileOutputStream(dest)) {
+                byte[] buffer = new byte[8192];
+                int count;
+                while ((count = in.read(buffer)) != -1) {
+                    out.write(buffer, 0, count);
+                }
+            }
+        }
     }
 
     static boolean isValidPackageName(String packageName) {
@@ -647,10 +753,13 @@ public final class ModuleManager {
     }
 
     public static void appendLog(String message) {
+        // Logging must never break the operation being logged (module
+        // detection runs inside install; a dead state binder there
+        // would otherwise abort auto-registration).
         try {
             stateService().appendLog(message);
-        } catch (RemoteException e) {
-            throw new IllegalStateException("Unable to append module log", e);
+        } catch (Throwable logFailure) {
+            Log.w(TAG, "Unable to append module log: " + message, logFailure);
         }
     }
 

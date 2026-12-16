@@ -154,12 +154,23 @@ class LSPosedModulesActivity : BaseActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        // A module cloned/imported while this screen was in the back
+        // stack must show up when returning to it.
+        if (::adapter.isInitialized) refresh()
+    }
+
     private fun refresh() {
         lifecycleScope.launch {
             try {
                 val modules = withContext(Dispatchers.IO) {
                     // Surface module APKs whose record was lost (failed import)
                     ModuleManager.recoverImportedModules()
+                    // Register cloned guest apps that are modules but
+                    // were missed at clone time, so they appear here
+                    // without a manual import
+                    ModuleManager.registerInstalledGuestModules()
                     ModuleManager.getModules()
                 }
                 adapter.submit(ArrayList(modules))
