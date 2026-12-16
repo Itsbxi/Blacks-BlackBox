@@ -467,8 +467,7 @@ public class BActivityThread extends IBActivityThread.Stub {
                     + " appClass=" + applicationInfo.className
                     + " appComponentFactory=" + (Build.VERSION.SDK_INT >= 28
                             ? applicationInfo.appComponentFactory : "n/a")
-                    + " classLoaderName=" + (Build.VERSION.SDK_INT >= 28
-                            ? applicationInfo.classLoaderName : "n/a")
+                    + " classLoaderName=" + getClassLoaderName(applicationInfo)
                     + " splits=" + (applicationInfo.splitNames == null
                             ? 0 : applicationInfo.splitNames.length)
                     + " nativeLibraryDir=" + applicationInfo.nativeLibraryDir
@@ -700,6 +699,19 @@ public class BActivityThread extends IBActivityThread.Stub {
      *    every guest at bind time is wasteful; (1) already covers
      *    any guest whose libs are extracted.
      */
+    /** ApplicationInfo.classLoaderName is a hidden field (not in the
+     *  public SDK), so read it reflectively for diagnostics only. */
+    private static String getClassLoaderName(ApplicationInfo info) {
+        try {
+            java.lang.reflect.Field f =
+                    ApplicationInfo.class.getField("classLoaderName");
+            Object v = f.get(info);
+            return v == null ? "null" : v.toString();
+        } catch (Throwable ignored) {
+            return "n/a";
+        }
+    }
+
     private static void injectDisguisedDexLibraries(ClassLoader target,
                                                     ApplicationInfo info,
                                                     Context context) {
