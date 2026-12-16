@@ -203,7 +203,8 @@ public final class BModuleStateService extends IModuleStateService.Stub implemen
                     .putString(packageName + "|failureReason", update.reason);
             if (update.disable) editor.putBoolean(packageName + "|enabled", false);
             requireSaved(editor.commit(), "module failure state");
-            appendLogLocked(packageName + ": failed " + entry + " (" + exceptionType + ")");
+            appendLogLocked(packageName + ": failed " + entry + " (" + exceptionType
+                    + (detail == null || detail.isEmpty() ? "" : ": " + detail) + ")");
             if (update.count == MAX_FAILURES) {
                 appendLogLocked(packageName + ": disabled after repeated load failures");
             }
@@ -217,6 +218,7 @@ public final class BModuleStateService extends IModuleStateService.Stub implemen
         if (targetPackage == null) throw new IllegalArgumentException("Target package is required");
         synchronized (stateLock) {
             requireSaved(preferences().edit()
+                    .putInt(packageName + "|failureCount", 0)
                     .putString(packageName + "|lastStatus", "Loaded for " + targetPackage)
                     .remove(packageName + "|failureReason")
                     .commit(), "module success state");

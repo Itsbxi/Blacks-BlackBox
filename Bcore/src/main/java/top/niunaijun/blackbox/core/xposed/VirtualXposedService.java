@@ -94,26 +94,139 @@ public final class VirtualXposedService extends IXposedService.Stub {
                     break;
                 }
             }
-            if (self == null || !self.enabled) return;
+            if (self == null) return;
+            if (!self.enabled) {
+                // Auto-disable after repeated load failures lands here:
+                // no binder, module UI stays "Inactive". Re-enabling in
+                // Modules resets the failure count (setModuleEnabled).
+                Log.w(TAG, packageName + " is a disabled module; "
+                        + "XposedService binder not delivered");
+                ModuleManager.appendLog(packageName
+                        + ": XposedService not delivered (module disabled; "
+                        + "re-enable it in Modules to reset load failures)");
+                return;
+            }
 
-            Class<?> helper;
-            try {
-                helper = Class.forName("io.github.libxposed.service.XposedServiceHelper",
-                        false, application.getClassLoader());
-            } catch (ClassNotFoundException e) {
-                Log.d(TAG, packageName + " is an enabled module but has no "
-                        + "libxposed service classes (legacy module?)");
+            Class<?> helper = findServiceHelper(application);
+            if (helper == null) {
+                // Modern modules compile against libxposed service
+                // compileOnly: Toki 1.0.4 references XposedServiceHelper
+                // but does not define it, expecting the framework to
+                // inject the service classes into the module app
+                // process (as real LSPosed does). Inject the BlackBox
+                // host dex (which contains io.github.libxposed.*) into
+                // the guest classloader, appended after the guest's own
+                // dex elements so guest classes still win.
+                injectHostDex(application);
+                helper = findServiceHelper(application);
+            }
+            if (helper == null) {
+                Log.w(TAG, packageName + " is an enabled module but "
+                        + "XposedServiceHelper is still unavailable after host dex injection");
+                ModuleManager.appendLog(packageName
+                        + ": XposedServiceHelper unavailable after host dex injection");
                 return;
             }
             VirtualXposedService service =
                     new VirtualXposedService(application, packageName, userId);
-            Method onBinderReceived = helper.getMethod("onBinderReceived", IBinder.class);
+            // onBinderReceived is package-private upstream.
+            Method onBinderReceived = helper.getDeclaredMethod("onBinderReceived", IBinder.class);
+            onBinderReceived.setAccessible(true);
             onBinderReceived.invoke(null, service);
             Log.i(TAG, "Virtual XposedService binder delivered to " + packageName);
             ModuleManager.appendLog(packageName + ": XposedService binder delivered (activation)");
         } catch (Throwable t) {
             Log.w(TAG, "Virtual XposedService install failed for " + packageName, t);
+            try {
+                ModuleManager.appendLog(packageName + ": XposedService delivery failed ("
+                        + t.getClass().getSimpleName() + ": " + t.getMessage() + ")");
+            } catch (Throwable ignored) {
+            }
         }
+    }
+
+    private static Class<?> findServiceHelper(Application application) {
+        try {
+            return Class.forName("io.github.libxposed.service.XposedServiceHelper",
+                    false, application.getClassLoader());
+        } catch (Throwable e) {
+            return null;
+        }
+    }
+
+    /**
+     * Append the BlackBox host APK dex elements to the guest
+     * classloader so framework classes (io.github.libxposed.api/service,
+     * de.robv.android.xposed) resolve in the module app process.
+     * Only called for enabled module apps, before Application.onCreate.
+     */
+    private static void injectHostDex(Application application) {
+        try {
+            String hostApk = application.getPackageManager()
+                    .getApplicationInfo(application.getPackageName(), 0).sourceDir;
+            // In a guest process the package manager is virtualized and
+            // sourceDir points at the guest APK; the host APK path comes
+            // from the host context instead.
+            android.content.Context hostContext =
+                    top.niunaijun.blackbox.BlackBoxCore.getContext();
+            if (hostContext != null) {
+                hostApk = hostContext.getPackageCodePath();
+            }
+            if (TextUtils.isEmpty(hostApk)) return;
+            ClassLoader loader = application.getClassLoader();
+            java.lang.reflect.Field pathListField =
+                    Class.forName("dalvik.system.BaseDexClassLoader")
+                            .getDeclaredField("pathList");
+            pathListField.setAccessible(true);
+            Object pathList = pathListField.get(loader);
+            if (pathList == null) return;
+            java.util.ArrayList<java.io.File> files = new java.util.ArrayList<>();
+            files.add(new java.io.File(hostApk));
+            java.util.ArrayList<java.io.IOException> suppressed = new java.util.ArrayList<>();
+            java.io.File optimizedDir = null;
+            try {
+                optimizedDir = application.getCodeCacheDir();
+            } catch (Throwable ignored) {
+            }
+            Object[] newElements = makeDexElements(pathList, files, optimizedDir, suppressed);
+            for (java.io.IOException e : suppressed) {
+                Log.w(TAG, "Host dex open failed: " + e.getMessage());
+            }
+            if (newElements == null || newElements.length == 0) return;
+            java.lang.reflect.Field dexElementsField =
+                    pathList.getClass().getDeclaredField("dexElements");
+            dexElementsField.setAccessible(true);
+            Object[] original = (Object[]) dexElementsField.get(pathList);
+            Object[] combined = (Object[]) java.lang.reflect.Array.newInstance(
+                    original.getClass().getComponentType(),
+                    original.length + newElements.length);
+            System.arraycopy(original, 0, combined, 0, original.length);
+            System.arraycopy(newElements, 0, combined, original.length, newElements.length);
+            dexElementsField.set(pathList, combined);
+            Log.i(TAG, "Injected host dex (" + newElements.length
+                    + " elements) into module app classloader");
+        } catch (Throwable t) {
+            Log.w(TAG, "Host dex injection failed", t);
+        }
+    }
+
+    private static Object[] makeDexElements(Object dexPathList,
+                                            java.util.ArrayList<java.io.File> files,
+                                            java.io.File optimizedDirectory,
+                                            java.util.ArrayList<java.io.IOException> suppressed)
+            throws Exception {
+        Class<?> cls = dexPathList.getClass();
+        try {
+            Method m = cls.getDeclaredMethod("makePathElements",
+                    java.util.List.class, java.io.File.class, java.util.List.class);
+            m.setAccessible(true);
+            return (Object[]) m.invoke(dexPathList, files, optimizedDirectory, suppressed);
+        } catch (NoSuchMethodException ignored) {
+        }
+        Method m = cls.getDeclaredMethod("makeDexElements",
+                java.util.ArrayList.class, java.io.File.class, java.util.ArrayList.class);
+        m.setAccessible(true);
+        return (Object[]) m.invoke(dexPathList, files, optimizedDirectory, suppressed);
     }
 
     // ---- framework details ----

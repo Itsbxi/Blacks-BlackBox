@@ -73,6 +73,8 @@ public final class ModuleManager {
         public String version;
         public String description;
         public String apkPath;
+        /** Base APK plus any split APKs copied alongside it. */
+        public List<String> apkPaths = new ArrayList<>();
         public int apiLevel = -1;
         public boolean enabled;
         public Set<String> scopes = new LinkedHashSet<>();
@@ -144,6 +146,8 @@ public final class ModuleManager {
         Bundle existingState = stateService.getModuleState(packageName);
         Bundle state = new Bundle();
         state.putString("apk", installed.getAbsolutePath());
+        state.putStringArrayList("apkPaths",
+                new ArrayList<>(Collections.singletonList(installed.getAbsolutePath())));
         state.putString("name", parsed.name);
         state.putString("version", parsed.version);
         state.putString("description", parsed.description);
@@ -371,6 +375,8 @@ public final class ModuleManager {
                     if (known.contains(parsed.packageName)) continue;
                     Bundle state = new Bundle();
                     state.putString("apk", file.getAbsolutePath());
+                    state.putStringArrayList("apkPaths",
+                            new ArrayList<>(Collections.singletonList(file.getAbsolutePath())));
                     state.putString("name", parsed.name);
                     state.putString("version", parsed.version);
                     state.putString("description", parsed.description);
@@ -424,13 +430,40 @@ public final class ModuleManager {
             Bundle existing = stateService.getModuleState(parsed.packageName);
             File installed = new File(getModuleDirectory(), parsed.packageName + ".apk");
             boolean alreadyRecorded = existing.containsKey("apk");
-            if (!installed.isFile()
-                    && !apkFile.getCanonicalPath().equals(installed.getCanonicalPath())) {
-                java.nio.file.Files.copy(apkFile.toPath(), installed.toPath(),
-                        java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            // Always refresh the copy when it is missing or its size
+            // differs from the source: a stale/truncated copy from an
+            // earlier import would otherwise be kept forever and the
+            // entry class would never load from it.
+            copyIfStale(apkFile, installed);
+            // Split installs: the entry class may live in a split dex,
+            // so copy every split of the host install alongside the base
+            // and record all paths for the module classloader.
+            List<String> apkPaths = new ArrayList<>();
+            apkPaths.add(installed.getAbsolutePath());
+            try {
+                android.content.pm.PackageInfo host = context.getPackageManager()
+                        .getPackageInfo(parsed.packageName, 0);
+                String[] splits = host.applicationInfo != null
+                        ? host.applicationInfo.splitSourceDirs : null;
+                if (splits != null) {
+                    File splitDir = new File(getModuleDirectory(),
+                            parsed.packageName + "_splits");
+                    BzFileUtils.mkdirs(splitDir);
+                    for (String splitPath : splits) {
+                        File split = new File(splitPath);
+                        if (!split.isFile()) continue;
+                        File copied = new File(splitDir, split.getName());
+                        copyIfStale(split, copied);
+                        apkPaths.add(copied.getAbsolutePath());
+                    }
+                }
+            } catch (Throwable noHostInstall) {
+                // Imported-from-file module with no host install: base only.
+                Log.d(TAG, "No host install splits for " + parsed.packageName);
             }
             Bundle state = new Bundle();
             state.putString("apk", installed.getAbsolutePath());
+            state.putStringArrayList("apkPaths", new ArrayList<>(apkPaths));
             state.putString("name", parsed.name);
             state.putString("version", parsed.version);
             state.putString("description", parsed.description);
@@ -454,6 +487,13 @@ public final class ModuleManager {
             Log.w(TAG, "Module auto-detection failed for " + apkFile, failure);
             return null;
         }
+    }
+
+    private static void copyIfStale(File source, File dest) throws Exception {
+        if (source.getCanonicalPath().equals(dest.getCanonicalPath())) return;
+        if (dest.isFile() && dest.length() == source.length()) return;
+        java.nio.file.Files.copy(source.toPath(), dest.toPath(),
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING);
     }
 
     static boolean isValidPackageName(String packageName) {
@@ -484,6 +524,10 @@ public final class ModuleManager {
         ModuleInfo info = new ModuleInfo();
         info.packageName = packageName;
         info.apkPath = state.getString("apk");
+        ArrayList<String> apkPaths = state.getStringArrayList("apkPaths");
+        info.apkPaths = apkPaths == null || apkPaths.isEmpty()
+                ? new ArrayList<>(Collections.singletonList(info.apkPath))
+                : apkPaths;
         info.name = first(state.getString("name"), packageName);
         info.version = state.getString("version", "");
         info.description = state.getString("description", "");
@@ -584,6 +628,9 @@ public final class ModuleManager {
             throw new IllegalStateException("Unable to read module state", e);
         }
         if (info != null && info.apkPath != null) new File(info.apkPath).delete();
+        if (info != null && info.apkPaths != null) {
+            for (String path : info.apkPaths) new File(path).delete();
+        }
         try {
             for (BUserInfo user : BlackBoxCore.get().getUsers()) {
                 BlackBoxCore.get().uninstallPackageAsUser(packageName, user.id);
@@ -848,8 +895,40 @@ public final class ModuleManager {
                     nativeLibraryPath = installedNativeLibraryPath + File.pathSeparator + nativeLibraryPath;
                 }
             }
-            DexClassLoader loader = new DexClassLoader(apk.getAbsolutePath(), optimized.getAbsolutePath(),
-                    nativeLibraryPath, targetLoader);
+            // Dex path: base + copied splits (entry class may be in a split).
+            List<String> dexPaths = new ArrayList<>();
+            if (module.apkPaths != null) {
+                for (String path : module.apkPaths) {
+                    if (!TextUtils.isEmpty(path) && new File(path).isFile()
+                            && !dexPaths.contains(path)) {
+                        dexPaths.add(path);
+                    }
+                }
+            }
+            if (dexPaths.isEmpty()) dexPaths.add(apk.getAbsolutePath());
+            String dexPath = TextUtils.join(File.pathSeparator, dexPaths);
+
+            // Parent classloader MUST see the framework API classes.
+            // Modern modules compile against libxposed api/service
+            // compileOnly (verified for Toki 1.0.4: TokiModule is defined
+            // in its dex, io.github.libxposed.api.XposedModule is only
+            // referenced), so with the guest (TikTok) loader as parent
+            // the entry class fails to link its superclass and loadClass
+            // surfaces ClassNotFoundException -- the exact build-22
+            // activation-log failure. The composite parent resolves
+            // framework packages from the BlackBox host loader (single
+            // copy, so instanceof XposedModuleInterface works) and
+            // everything else from the guest loader first.
+            ClassLoader frameworkParent = new FrameworkClassLoader(
+                    targetLoader, ModuleManager.class.getClassLoader());
+            DexClassLoader loader = new DexClassLoader(dexPath, optimized.getAbsolutePath(),
+                    nativeLibraryPath, frameworkParent);
+            appendLog(module.packageName + ": loading for " + targetPackage
+                    + " apk=" + apk.getAbsolutePath()
+                    + " size=" + apk.length()
+                    + " canRead=" + apk.canRead()
+                    + " dexFiles=" + dexPaths.size()
+                    + " dexEntries=" + describeDexEntries(dexPaths));
 
             List<String> entries = new ArrayList<>();
             if (module.entryClasses != null) {
@@ -888,10 +967,12 @@ public final class ModuleManager {
                         try {
                             entryClass = targetLoader.loadClass(entry);
                         } catch (ClassNotFoundException notInAppLoader) {
-                            entryClass = loader.loadClass(entry);
+                            entryClass = loadEntryClass(loader, dexPaths,
+                                    nativeLibraryPath, frameworkParent, entry, module);
                         }
                     } else {
-                        entryClass = loader.loadClass(entry);
+                        entryClass = loadEntryClass(loader, dexPaths,
+                                nativeLibraryPath, frameworkParent, entry, module);
                     }
                     java.lang.reflect.Constructor<?> constructor = entryClass.getDeclaredConstructor();
                     constructor.setAccessible(true);
@@ -956,6 +1037,172 @@ public final class ModuleManager {
             recordModuleFailure(module.packageName, targetPackage, "module loader", t);
             Log.e(TAG, "Unable to load module " + module.packageName, t);
         }
+    }
+
+    /**
+     * Parent for module DexClassLoaders: framework API packages
+     * (io.github.libxposed.*, de.robv.android.xposed.*) resolve from the
+     * BlackBox host loader -- modules compile against them compileOnly
+     * and expect the framework to provide them -- everything else from
+     * the guest loader first, host as fallback.
+     */
+    static final class FrameworkClassLoader extends ClassLoader {
+        private final ClassLoader guestLoader;
+        private final ClassLoader hostLoader;
+
+        FrameworkClassLoader(ClassLoader guestLoader, ClassLoader hostLoader) {
+            super(null);
+            this.guestLoader = guestLoader;
+            this.hostLoader = hostLoader;
+        }
+
+        private static boolean isFrameworkClass(String name) {
+            return name.startsWith("io.github.libxposed.")
+                    || name.startsWith("de.robv.android.xposed.");
+        }
+
+        @Override
+        protected Class<?> loadClass(String name, boolean resolve)
+                throws ClassNotFoundException {
+            synchronized (getClassLoadingLock(name)) {
+                Class<?> loaded = findLoadedClass(name);
+                if (loaded != null) {
+                    if (resolve) resolveClass(loaded);
+                    return loaded;
+                }
+                ClassLoader first = isFrameworkClass(name) ? hostLoader : guestLoader;
+                ClassLoader second = first == hostLoader ? guestLoader : hostLoader;
+                try {
+                    return first.loadClass(name);
+                } catch (ClassNotFoundException | NoClassDefFoundError e) {
+                    return second.loadClass(name);
+                }
+            }
+        }
+
+        @Override
+        protected java.net.URL findResource(String name) {
+            java.net.URL url = guestLoader.getResource(name);
+            return url != null ? url : hostLoader.getResource(name);
+        }
+
+        @Override
+        protected java.util.Enumeration<java.net.URL> findResources(String name)
+                throws java.io.IOException {
+            java.util.List<java.net.URL> urls = new ArrayList<>();
+            java.util.Enumeration<java.net.URL> guest = guestLoader.getResources(name);
+            while (guest.hasMoreElements()) urls.add(guest.nextElement());
+            java.util.Enumeration<java.net.URL> host = hostLoader.getResources(name);
+            while (host.hasMoreElements()) urls.add(host.nextElement());
+            return Collections.enumeration(urls);
+        }
+
+        @Override
+        protected String findLibrary(String libName) {
+            try {
+                java.lang.reflect.Method m = ClassLoader.class
+                        .getDeclaredMethod("findLibrary", String.class);
+                m.setAccessible(true);
+                String path = (String) m.invoke(guestLoader, libName);
+                if (path != null) return path;
+                return (String) m.invoke(hostLoader, libName);
+            } catch (Throwable ignored) {
+                return null;
+            }
+        }
+    }
+
+    /**
+     * Load a module entry class, falling back to PathClassLoader and
+     * then InMemoryDexClassLoader if the DexClassLoader cannot open the
+     * dex (e.g. optimized-dir problems in the guest process). Every
+     * attempt is logged with suppressed exceptions so the activation
+     * log pinpoints the failure instead of a bare ClassNotFoundException.
+     */
+    private static Class<?> loadEntryClass(DexClassLoader loader, List<String> dexPaths,
+                                           String nativeLibraryPath,
+                                           ClassLoader frameworkParent,
+                                           String entry, ModuleInfo module) throws Exception {
+        try {
+            return loader.loadClass(entry);
+        } catch (ClassNotFoundException | NoClassDefFoundError first) {
+            appendLog(module.packageName + ": DexClassLoader failed for " + entry
+                    + " (" + describeThrowable(first) + "); trying PathClassLoader");
+        }
+        String dexPath = TextUtils.join(File.pathSeparator, dexPaths);
+        try {
+            dalvik.system.PathClassLoader pathLoader = Build.VERSION.SDK_INT >= 27
+                    ? new dalvik.system.PathClassLoader(
+                            dexPath, nativeLibraryPath, frameworkParent)
+                    : new dalvik.system.PathClassLoader(dexPath, frameworkParent);
+            return pathLoader.loadClass(entry);
+        } catch (ClassNotFoundException | NoClassDefFoundError second) {
+            appendLog(module.packageName + ": PathClassLoader failed for " + entry
+                    + " (" + describeThrowable(second) + "); trying in-memory dex");
+        }
+        List<java.nio.ByteBuffer> dexBuffers = new ArrayList<>();
+        for (String path : dexPaths) {
+            try (ZipFile zip = new ZipFile(new File(path))) {
+                java.util.Enumeration<? extends ZipEntry> entries = zip.entries();
+                while (entries.hasMoreElements()) {
+                    ZipEntry zipEntry = entries.nextElement();
+                    String name = zipEntry.getName();
+                    if (name.matches("classes\\d*\\.dex")) {
+                        try (InputStream in = zip.getInputStream(zipEntry)) {
+                            java.io.ByteArrayOutputStream out =
+                                    new java.io.ByteArrayOutputStream();
+                            byte[] buffer = new byte[8192];
+                            int count;
+                            while ((count = in.read(buffer)) != -1) {
+                                out.write(buffer, 0, count);
+                            }
+                            dexBuffers.add(java.nio.ByteBuffer.wrap(out.toByteArray()));
+                        }
+                    }
+                }
+            }
+        }
+        if (dexBuffers.isEmpty()) {
+            throw new ClassNotFoundException(
+                    entry + " (no classes*.dex in " + dexPaths + ")");
+        }
+        dalvik.system.InMemoryDexClassLoader memoryLoader = Build.VERSION.SDK_INT >= 27
+                ? new dalvik.system.InMemoryDexClassLoader(
+                        dexBuffers.toArray(new java.nio.ByteBuffer[0]),
+                        nativeLibraryPath, frameworkParent)
+                : new dalvik.system.InMemoryDexClassLoader(
+                        dexBuffers.toArray(new java.nio.ByteBuffer[0]), frameworkParent);
+        return memoryLoader.loadClass(entry);
+    }
+
+    private static String describeThrowable(Throwable t) {
+        StringBuilder sb = new StringBuilder(t.getClass().getSimpleName());
+        if (t.getMessage() != null) sb.append(": ").append(t.getMessage());
+        for (Throwable suppressed : t.getSuppressed()) {
+            sb.append(" [suppressed ").append(suppressed.getClass().getSimpleName())
+                    .append(": ").append(suppressed.getMessage()).append(']');
+        }
+        String text = sb.toString();
+        return text.length() > 300 ? text.substring(0, 300) : text;
+    }
+
+    private static String describeDexEntries(List<String> dexPaths) {
+        List<String> found = new ArrayList<>();
+        for (String path : dexPaths) {
+            try (ZipFile zip = new ZipFile(new File(path))) {
+                java.util.Enumeration<? extends ZipEntry> entries = zip.entries();
+                while (entries.hasMoreElements()) {
+                    String name = entries.nextElement().getName();
+                    if (name.matches("classes\\d*\\.dex")) {
+                        found.add(new File(path).getName() + "!" + name);
+                    }
+                }
+            } catch (Throwable t) {
+                found.add(new File(path).getName() + "!<unreadable:"
+                        + t.getClass().getSimpleName() + ">");
+            }
+        }
+        return found.toString();
     }
 
     public static void reportRuntimeHookFailure(String packageName, Throwable failure) {
