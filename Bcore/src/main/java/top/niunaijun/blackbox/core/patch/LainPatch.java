@@ -101,6 +101,26 @@ public final class LainPatch {
         }
     }
 
+    /** One APK Editor rule block, executed in order by the overlay. */
+    public static final class Step {
+        public String type = "";      // MATCH_REPLACE, ADD_FILES, ...
+        public String name = "";
+        public String target = "";
+        public String match = "";
+        public String replace = "";
+        public boolean regex;
+        public String source = "";
+        public boolean extract;
+        public String assign = "";
+        public String gotoName = "";
+
+        public String describe() {
+            return "[" + type + "]" + (name.isEmpty() ? "" : " " + name)
+                    + (target.isEmpty() ? "" : " target=" + firstLine(target))
+                    + (source.isEmpty() ? "" : " source=" + firstLine(source));
+        }
+    }
+
     public String name = "";
     public String author = "";
     public String description = "";
@@ -108,6 +128,8 @@ public final class LainPatch {
     /** Raw [PACKAGE] value: a package, "*", or comma-separated list. */
     public String targetPackage = "";
     public final List<Rule> rules = new ArrayList<>();
+    /** Ordered APK Editor script steps (phase 3), in file order. */
+    public final List<Step> steps = new ArrayList<>();
     public final List<String> unsupported = new ArrayList<>();
     public final List<String> errors = new ArrayList<>();
 
@@ -263,6 +285,18 @@ public final class LainPatch {
     // ---- APK Editor rule blocks ----------------------------------------
 
     private void finishBlock(String section, Map<String, String> block) {
+        Step step = new Step();
+        step.type = section;
+        step.name = value(block, "NAME");
+        step.target = value(block, "TARGET");
+        step.match = unescape(value(block, "MATCH"));
+        step.replace = unescape(value(block, "REPLACE"));
+        step.regex = "true".equalsIgnoreCase(firstLine(value(block, "REGEX")));
+        step.source = value(block, "SOURCE");
+        step.extract = "true".equalsIgnoreCase(firstLine(value(block, "EXTRACT")));
+        step.assign = value(block, "ASSIGN");
+        step.gotoName = firstLine(value(block, "GOTO"));
+        if (!section.equals("EXECUTE_DEX")) steps.add(step);
         String ruleName = value(block, "NAME");
         String label = "[" + section + "]"
                 + (ruleName.isEmpty() ? "" : " " + ruleName);
@@ -276,11 +310,8 @@ public final class LainPatch {
                 if (source.toLowerCase(Locale.ROOT).endsWith(".dex")) {
                     rules.add(new Rule(Kind.ADD_DEX, "", source, target,
                             -1, null, label));
-                } else {
-                    unsupported.add(label + " ADD_FILES " + source + " -> "
-                            + target + " (file injection needs an APK "
-                            + "rebuild; only .dex injection runs at runtime)");
                 }
+                // Non-dex ADD_FILES run as script steps (phase 3).
                 break;
             }
             case "EXECUTE_DEX": {
@@ -299,20 +330,11 @@ public final class LainPatch {
                 break;
             }
             case "REMOVE_FILES":
-                unsupported.add(label + " REMOVE_FILES "
-                        + value(block, "TARGET").replace('\n', ',')
-                        + " (deleting APK entries needs a rebuild)");
-                break;
             case "MERGE":
-                unsupported.add(label + " MERGE " + value(block, "SOURCE")
-                        + " (resource merging needs a rebuild)");
-                break;
             case "MATCH_ASSIGN":
             case "MATCH_GOTO":
             case "GOTO":
-                unsupported.add(label + " " + section
-                        + " (patch-script branching/variables are not "
-                        + "evaluated at runtime; following rules still run)");
+                // Executed as ordered script steps (phase 3).
                 break;
             case "DUMMY":
                 break;
@@ -351,11 +373,12 @@ public final class LainPatch {
         if (className == null || sig == null) {
             if (smaliTarget && !match.isEmpty()) {
                 addOverlayRule(label, block, target, match, replace);
-            } else {
+            } else if (target.contains("AndroidManifest")
+                    || target.endsWith(".arsc")) {
                 unsupported.add(label + " MATCH_REPLACE target=" + target
-                        + " (non-smali target; resource/asset edits need "
-                        + "an APK rebuild)");
+                        + " (binary XML/arsc editing is phase 4)");
             }
+            // Other text targets (assets/, res/raw/) run as steps.
             return;
         }
         String body = methodBody(replace);

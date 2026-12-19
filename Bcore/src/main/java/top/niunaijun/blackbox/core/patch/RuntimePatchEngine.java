@@ -98,7 +98,8 @@ public final class RuntimePatchEngine {
                     report.add("  parse error: " + error);
                 }
                 for (LainPatch.Rule rule : patch.rules) {
-                    if (rule.kind == LainPatch.Kind.OVERLAY) {
+                    if (rule.kind == LainPatch.Kind.OVERLAY
+                            || rule.kind == LainPatch.Kind.ADD_DEX) {
                         // Applied earlier, before makeApplication, by
                         // DexOverlayBuilder; see overlay log below.
                         continue;

@@ -36,8 +36,9 @@ dropped.
 | `[EXECUTE_DEX]` | ✅ Script dex loaded (guest classloader as parent), `MAIN_CLASS.ENTRANCE(String, String, String, String)` called with package, source dir, data dir, `PARAM` |
 | `[MATCH_REPLACE]` arbitrary smali rewrites | ✅ Dex overlay (phase 2): targeted classes disassembled, edited, assembled into a small overlay dex prepended before `makeApplication`; guest APK untouched |
 | `[MATCH_REPLACE]` resource/asset/manifest rewrites | ⚠️ Reported unsupported (needs rebuild) |
-| `[ADD_FILES]` non-dex files, `[REMOVE_FILES]`, `[MERGE]` | ⚠️ Reported unsupported (needs rebuild); pack files are kept on disk for a future dex-overlay phase |
-| `[MATCH_ASSIGN]`, `[MATCH_GOTO]`, `[GOTO]`, `[DUMMY]` | ⚠️ Branching/variables not evaluated; following rules still run |
+| `[ADD_FILES]` any file / zip extract, `[MERGE]` zip | ✅ Phase 3: dex/smali/native-lib injection, other entries via overlay assets zip (`addAssetPath`) |
+| `[REMOVE_FILES]` | ⚠️ Phase 3 best effort: empty shadow entry in overlay assets zip; smali class removal skipped/logged |
+| `[MATCH_ASSIGN]`, `[MATCH_GOTO]`, `[GOTO]`, `[DUMMY]` | ✅ Phase 3: ordered script execution with variables and branching |
 | `[PACKAGE]` | ✅ Package, `*`, or comma-separated list; mismatched patches are rejected on import |
 | `[AUTHOR]`, `[MIN_ENGINE_VER]` | ✅ Parsed/shown |
 
@@ -103,6 +104,7 @@ extracted with zip-slip protection.
    classes on first launch (cached afterwards), so first launch of a
    large app with overlay rules can be slow.
 2. `field`/`freeze` only cover static fields in v1.
-3. Resource/asset/manifest edits cannot apply at runtime.
+3. Binary AndroidManifest.xml / resources.arsc edits are phase 4;
+   asset/res overlay precedence depends on AssetManager ordering.
 4. Not yet device-tested; CI build + on-device test with a real patch
    pack are required before merging to `main`.

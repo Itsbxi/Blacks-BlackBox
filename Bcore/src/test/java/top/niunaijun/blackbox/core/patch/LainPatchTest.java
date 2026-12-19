@@ -46,7 +46,11 @@ public class LainPatchTest {
         LainPatch patch = LainPatch.parse(text);
         assertTrue(patch.targetsPackage("anything.at.all"));
         assertEquals(0, patch.rules.size());
-        assertEquals(2, patch.unsupported.size());
+        // Phase 3: these execute as ordered script steps.
+        assertEquals(2, patch.steps.size());
+        assertEquals("REMOVE_FILES", patch.steps.get(0).type);
+        assertEquals("MERGE", patch.steps.get(1).type);
+        assertTrue(patch.unsupported.isEmpty());
     }
 
     @Test

@@ -1,18 +1,23 @@
 package top.niunaijun.blackbox.core.patch;
 
-import android.app.Application;
+import android.content.Context;
 import android.content.pm.ApplicationInfo;
 import android.util.Log;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Enumeration;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -22,11 +27,14 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
+import java.util.zip.ZipInputStream;
+import java.util.zip.ZipOutputStream;
 
 import org.jf.baksmali.Baksmali;
 import org.jf.baksmali.BaksmaliOptions;
 import org.jf.dexlib2.DexFileFactory;
 import org.jf.dexlib2.Opcodes;
+import org.jf.dexlib2.iface.ClassDef;
 import org.jf.dexlib2.iface.DexFile;
 import org.jf.smali.Smali;
 import org.jf.smali.SmaliOptions;
@@ -34,131 +42,590 @@ import org.jf.smali.SmaliOptions;
 import top.niunaijun.blackbox.core.xposed.VirtualRootManager;
 
 /**
- * LainPatch phase 2: dex overlay for arbitrary smali MATCH_REPLACE.
+ * LainPatch phase 2+3: run APK Editor patch scripts at runtime.
  *
- * The guest APK is never modified, rebuilt or re-signed. Instead:
- *   1. Guest classes*.dex entries are extracted (read-only) from the
- *      clone's APK/splits.
- *   2. Dex files containing targeted classes are disassembled with
- *      baksmali into a cache directory (once per guest dex identity).
- *   3. Each OVERLAY rule's MATCH/REPLACE (literal or regex, with
- *      ${GROUPn} capture refs) is applied to the targeted .smali
- *      files.
- *   4. Only the modified .smali files are assembled with smali into a
- *      small overlay dex, cached keyed by guest dex identity + patch
- *      contents.
- *   5. The overlay dex is prepended to the guest classloader before
- *      makeApplication, so patched classes shadow the originals.
- *
- * Removing/disabling the patch and restarting fully reverts, because
- * the original dex in the APK was never touched.
+ * The guest APK is never modified, rebuilt or re-signed. Script steps
+ * execute in order (with MATCH_ASSIGN variables and MATCH_GOTO/GOTO/
+ * DUMMY branching) against overlays:
+ *   - Smali MATCH_REPLACE / ADD_FILES .smali / MERGE smali: targeted
+ *     guest classes are disassembled (baksmali, cached), edited, and
+ *     only patched/added classes are assembled (smali) into an
+ *     overlay dex prepended to the guest classloader before
+ *     makeApplication, shadowing originals.
+ *   - ADD_FILES / MERGE dex: injected into the guest classloader.
+ *   - ADD_FILES / REMOVE_FILES / MERGE / text MATCH_REPLACE on
+ *     assets/res entries: collected into an overlay zip registered
+ *     with the guest AssetManager via addAssetPath. Removal is an
+ *     empty shadow entry (best effort; original entry still exists
+ *     in the APK).
+ *   - ADD_FILES lib/*.so: extracted and prepended to the guest
+ *     classloader native library directories.
+ * Binary AndroidManifest.xml / resources.arsc editing is not done
+ * (phase 4) and is reported in the log.
  */
 public final class DexOverlayBuilder {
     private static final String TAG = "LainPatch";
+    private static final int MAX_STEPS = 10000;
 
     private DexOverlayBuilder() {
     }
 
-    /**
-     * Called from BActivityThread before makeApplication, when the
-     * guest classloader exists but no guest class has loaded yet.
-     * No-op (baseline startup) unless the app has enabled patches with
-     * overlay rules and Virtual Root opted in.
-     */
+    private static final class PatchSteps {
+        PatchStore.PatchInfo info;
+        List<LainPatch.Step> steps;
+    }
+
     public static void installIfEnabled(ApplicationInfo info,
                                         String packageName, int userId,
                                         ClassLoader guestClassLoader,
-                                        android.content.Context context) {
+                                        Context context) {
         List<String> report = new ArrayList<>();
         try {
-            List<PatchStore.PatchInfo> enabled = new ArrayList<>();
-            List<LainPatch.Rule> overlayRules = new ArrayList<>();
+            List<PatchSteps> patches = new ArrayList<>();
+            int stepCount = 0;
             for (PatchStore.PatchInfo patchInfo
                     : PatchStore.list(userId, packageName)) {
                 if (!patchInfo.enabled) continue;
                 LainPatch patch = PatchStore.loadPatch(patchInfo);
-                boolean hasOverlay = false;
-                for (LainPatch.Rule rule : patch.rules) {
-                    if (rule.kind == LainPatch.Kind.OVERLAY) {
-                        overlayRules.add(rule);
-                        hasOverlay = true;
-                    }
-                }
-                if (hasOverlay) enabled.add(patchInfo);
+                if (patch.steps.isEmpty()) continue;
+                PatchSteps entry = new PatchSteps();
+                entry.info = patchInfo;
+                entry.steps = patch.steps;
+                patches.add(entry);
+                stepCount += patch.steps.size();
             }
-            if (overlayRules.isEmpty()) return;
+            if (patches.isEmpty()) return;
 
-            report.add("LainPatch overlay for " + packageName + " (user "
-                    + userId + "): " + overlayRules.size() + " rule(s)");
+            report.add("LainPatch script for " + packageName + " (user "
+                    + userId + "): " + stepCount + " step(s) from "
+                    + patches.size() + " patch(es)");
             if (!VirtualRootManager.isEnabledSafe(userId, packageName)) {
-                report.add("SKIPPED overlay: Virtual Root not enabled");
+                report.add("SKIPPED script: Virtual Root not enabled");
                 finish(userId, packageName, report);
                 return;
             }
 
             File appDir = PatchStore.appDir(userId, packageName);
-            String cacheKey = cacheKey(info, enabled, overlayRules);
-            File overlayDex = new File(appDir, "overlay-" + cacheKey + ".dex");
-            if (overlayDex.isFile() && overlayDex.length() > 0) {
-                report.add("Overlay cache hit: " + overlayDex.getName());
+            String cacheKey = cacheKey(info, patches);
+            File cacheDir = new File(appDir, "overlay-" + cacheKey);
+            File marker = new File(cacheDir, "done.marker");
+            if (marker.isFile()) {
+                report.add("Overlay cache hit: " + cacheDir.getName());
             } else {
-                buildOverlay(info, appDir, cacheKey, overlayRules,
-                        overlayDex, report);
+                build(info, appDir, cacheDir, patches, report);
+                cacheDir.mkdirs();
+                writeText(marker, "ok");
             }
-            if (overlayDex.isFile() && overlayDex.length() > 0) {
-                RuntimePatchEngine.injectDexFile(context, guestClassLoader,
-                        overlayDex);
-                report.add("Overlay dex prepended to guest classloader ("
-                        + overlayDex.length() + " bytes)");
-            } else {
-                report.add("No overlay dex produced (no rule matched?)");
-            }
+            applyOutputs(cacheDir, guestClassLoader, context, report);
         } catch (Throwable t) {
-            Log.e(TAG, "Dex overlay failed for " + packageName, t);
-            report.add("Overlay FAILED: " + t.getClass().getSimpleName()
+            Log.e(TAG, "Patch script failed for " + packageName, t);
+            report.add("Script FAILED: " + t.getClass().getSimpleName()
                     + ": " + t.getMessage());
         }
         finish(userId, packageName, report);
     }
 
-    private static void finish(int userId, String packageName,
-                               List<String> report) {
-        if (report.isEmpty()) return;
-        StringBuilder text = new StringBuilder();
-        for (String line : report) {
-            Log.i(TAG, line);
-            text.append(line).append('\n');
+    private static void applyOutputs(File cacheDir, ClassLoader loader,
+                                     Context context,
+                                     List<String> report) throws Exception {
+        File overlayDex = new File(cacheDir, "overlay.dex");
+        if (overlayDex.isFile() && overlayDex.length() > 0) {
+            RuntimePatchEngine.injectDexFile(context, loader, overlayDex);
+            report.add("Overlay dex prepended (" + overlayDex.length()
+                    + " bytes)");
         }
-        PatchStore.writeOverlayLog(userId, packageName, text.toString());
+        File extraDexDir = new File(cacheDir, "dex");
+        File[] extraDex = extraDexDir.listFiles();
+        if (extraDex != null) {
+            Arrays.sort(extraDex);
+            for (File dex : extraDex) {
+                if (dex.getName().endsWith(".dex")) {
+                    RuntimePatchEngine.injectDexFile(context, loader, dex);
+                    report.add("Injected dex " + dex.getName());
+                }
+            }
+        }
+        File assetsZip = new File(cacheDir, "overlay-assets.zip");
+        if (assetsZip.isFile() && assetsZip.length() > 0) {
+            int result = addAssetPath(context, assetsZip);
+            report.add("Overlay assets zip registered via addAssetPath"
+                    + " (result=" + result + ", " + assetsZip.length()
+                    + " bytes)");
+        }
+        File libDir = new File(cacheDir, "lib");
+        if (libDir.isDirectory()) {
+            boolean ok = prependNativeLibraryDir(loader, libDir);
+            report.add("Native lib overlay dir prepended: " + ok);
+        }
     }
 
-    private static void buildOverlay(ApplicationInfo info, File appDir,
-                                     String cacheKey,
-                                     List<LainPatch.Rule> rules,
-                                     File overlayDex,
-                                     List<String> report) throws Exception {
-        File workDir = new File(appDir, "overlay-work-" + cacheKey);
-        File smaliRoot = new File(workDir, "smali");
-        smaliRoot.mkdirs();
+    private static int addAssetPath(Context context, File zip) {
+        try {
+            Object assets = context.getAssets();
+            Method method = assets.getClass()
+                    .getMethod("addAssetPath", String.class);
+            method.setAccessible(true);
+            Object result = method.invoke(assets, zip.getAbsolutePath());
+            return result instanceof Integer ? (Integer) result : -1;
+        } catch (Throwable t) {
+            Log.w(TAG, "addAssetPath failed", t);
+            return -1;
+        }
+    }
 
-        // Which class paths do rules target? A rule target is a smali
-        // file, a directory prefix, or a glob like smali/com/foo/*.smali.
-        List<File> guestDexFiles = extractGuestDex(info, workDir, report);
-        Set<String> disassembledDex = new LinkedHashSet<>();
-        for (File dexFile : guestDexFiles) {
+    private static boolean prependNativeLibraryDir(ClassLoader loader,
+                                                   File libDir) {
+        try {
+            Field pathListField = findField(loader.getClass(), "pathList");
+            pathListField.setAccessible(true);
+            Object pathList = pathListField.get(loader);
+            Field dirsField = findField(pathList.getClass(),
+                    "nativeLibraryDirectories");
+            dirsField.setAccessible(true);
+            @SuppressWarnings("unchecked")
+            List<File> dirs = (List<File>) dirsField.get(pathList);
+            List<File> merged = new ArrayList<>();
+            merged.add(libDir);
+            if (dirs != null) merged.addAll(dirs);
+            dirsField.set(pathList, merged);
+            // Clear cached native library path elements if present.
+            try {
+                Field elementsField = findField(pathList.getClass(),
+                        "nativeLibraryPathElements");
+                elementsField.setAccessible(true);
+                Method make = findMethod(pathList.getClass(),
+                        "makePathElements", List.class);
+                make.setAccessible(true);
+                elementsField.set(pathList, make.invoke(pathList, merged));
+            } catch (Throwable ignored) {
+            }
+            return true;
+        } catch (Throwable t) {
+            Log.w(TAG, "prependNativeLibraryDir failed", t);
+            return false;
+        }
+    }
+
+    // ---- Script execution ------------------------------------------------
+
+    private static final class Work {
+        ApplicationInfo info;
+        File cacheDir;
+        File smaliRoot;
+        Map<File, String> modifiedSmali = new LinkedHashMap<>();
+        List<File> addedSmali = new ArrayList<>();
+        Map<String, byte[]> overlayEntries = new LinkedHashMap<>();
+        Map<String, String> variables = new HashMap<>();
+        Set<String> disassembled = new LinkedHashSet<>();
+        List<File> guestDexFiles;
+        List<String> report;
+    }
+
+    private static void build(ApplicationInfo info, File appDir,
+                              File cacheDir, List<PatchSteps> patches,
+                              List<String> report) throws Exception {
+        Work work = new Work();
+        work.info = info;
+        work.cacheDir = cacheDir;
+        work.report = report;
+        File workDir = new File(cacheDir, "work");
+        work.smaliRoot = new File(workDir, "smali");
+        work.smaliRoot.mkdirs();
+        work.guestDexFiles = extractGuestDex(info, workDir, report);
+
+        for (PatchSteps patch : patches) {
+            report.add("Patch '" + patch.info.name + "':");
+            executeSteps(work, patch);
+        }
+
+        // Assemble patched + added smali into overlay dex.
+        List<String> inputs = new ArrayList<>();
+        for (Map.Entry<File, String> entry : work.modifiedSmali.entrySet()) {
+            writeText(entry.getKey(), entry.getValue());
+            inputs.add(entry.getKey().getAbsolutePath());
+        }
+        for (File added : work.addedSmali) {
+            inputs.add(added.getAbsolutePath());
+        }
+        if (!inputs.isEmpty()) {
+            cacheDir.mkdirs();
+            File overlayDex = new File(cacheDir, "overlay.dex");
+            SmaliOptions options = new SmaliOptions();
+            options.outputDexFile = overlayDex.getAbsolutePath();
+            options.apiLevel = 28;
+            options.verboseErrors = true;
+            boolean ok = Smali.assemble(options, inputs);
+            report.add("Assembled overlay dex from " + inputs.size()
+                    + " class(es): " + ok);
+            if (!ok && overlayDex.exists()) overlayDex.delete();
+        }
+
+        if (!work.overlayEntries.isEmpty()) {
+            cacheDir.mkdirs();
+            File assetsZip = new File(cacheDir, "overlay-assets.zip");
+            try (ZipOutputStream zip = new ZipOutputStream(
+                    new FileOutputStream(assetsZip))) {
+                for (Map.Entry<String, byte[]> entry
+                        : work.overlayEntries.entrySet()) {
+                    zip.putNextEntry(new ZipEntry(entry.getKey()));
+                    zip.write(entry.getValue());
+                    zip.closeEntry();
+                }
+            }
+            report.add("Overlay assets zip: " + work.overlayEntries.size()
+                    + " entr(ies)");
+        }
+    }
+
+    private static void executeSteps(Work work, PatchSteps patch)
+            throws Exception {
+        List<LainPatch.Step> steps = patch.steps;
+        Map<String, Integer> labels = new HashMap<>();
+        for (int i = 0; i < steps.size(); i++) {
+            if (!steps.get(i).name.isEmpty()
+                    && !labels.containsKey(steps.get(i).name)) {
+                labels.put(steps.get(i).name, i);
+            }
+        }
+        int pc = 0;
+        int executed = 0;
+        while (pc >= 0 && pc < steps.size()) {
+            if (++executed > MAX_STEPS) {
+                work.report.add("  step limit reached, stopping script");
+                break;
+            }
+            LainPatch.Step step = steps.get(pc);
+            int next = pc + 1;
+            switch (step.type) {
+                case "DUMMY":
+                    break;
+                case "GOTO": {
+                    Integer target = labels.get(substitute(work, step.gotoName));
+                    if (target == null) {
+                        work.report.add("  GOTO unknown label "
+                                + step.gotoName);
+                    } else {
+                        next = target;
+                    }
+                    break;
+                }
+                case "MATCH_GOTO": {
+                    if (matchExists(work, step)) {
+                        Integer target = labels.get(
+                                substitute(work, step.gotoName));
+                        if (target != null) next = target;
+                        work.report.add("  MATCH_GOTO " + step.name
+                                + ": matched -> " + step.gotoName);
+                    } else {
+                        work.report.add("  MATCH_GOTO " + step.name
+                                + ": no match, continuing");
+                    }
+                    break;
+                }
+                case "MATCH_ASSIGN":
+                    matchAssign(work, step);
+                    break;
+                case "MATCH_REPLACE":
+                    matchReplace(work, patch, step);
+                    break;
+                case "ADD_FILES":
+                    addFiles(work, patch, step);
+                    break;
+                case "REMOVE_FILES":
+                    removeFiles(work, step);
+                    break;
+                case "MERGE":
+                    merge(work, patch, step);
+                    break;
+                default:
+                    work.report.add("  unknown step " + step.describe());
+                    break;
+            }
+            pc = next;
+        }
+    }
+
+    private static String substitute(Work work, String text) {
+        if (text == null) return "";
+        String result = text;
+        for (Map.Entry<String, String> var : work.variables.entrySet()) {
+            result = result.replace("${" + var.getKey() + "}", var.getValue());
+        }
+        return result;
+    }
+
+    private static String targetContent(Work work, LainPatch.Step step)
+            throws Exception {
+        String target = substitute(work, step.target).trim();
+        String first = target.split("\n")[0].trim();
+        if (first.replace('\\', '/').contains("smali")) {
+            ensureDisassembled(work, first);
+            List<File> files = resolveTargetFiles(work.smaliRoot, first);
+            StringBuilder content = new StringBuilder();
+            for (File file : files) {
+                content.append(work.modifiedSmali.containsKey(file)
+                        ? work.modifiedSmali.get(file) : readText(file));
+                content.append('\n');
+            }
+            return content.toString();
+        }
+        byte[] bytes = readGuestEntry(work.info, first);
+        return bytes == null ? "" : new String(bytes, StandardCharsets.UTF_8);
+    }
+
+    private static Matcher findMatch(Work work, LainPatch.Step step,
+                                     String content) {
+        String match = substitute(work, step.match);
+        if (match.isEmpty()) return null;
+        if (step.regex) {
+            Matcher matcher = Pattern.compile(match, Pattern.DOTALL)
+                    .matcher(content);
+            return matcher.find() ? matcher : null;
+        }
+        int index = content.indexOf(match);
+        if (index < 0) return null;
+        // Wrap literal match in a Matcher over quoted pattern.
+        Matcher matcher = Pattern.compile(Pattern.quote(match))
+                .matcher(content);
+        return matcher.find() ? matcher : null;
+    }
+
+    private static boolean matchExists(Work work, LainPatch.Step step)
+            throws Exception {
+        return findMatch(work, step, targetContent(work, step)) != null;
+    }
+
+    private static void matchAssign(Work work, LainPatch.Step step)
+            throws Exception {
+        Matcher matcher = findMatch(work, step, targetContent(work, step));
+        if (matcher == null) {
+            work.report.add("  MATCH_ASSIGN " + step.name + ": no match");
+            return;
+        }
+        for (String line : step.assign.split("\n")) {
+            int eq = line.indexOf('=');
+            if (eq <= 0) continue;
+            String name = line.substring(0, eq).trim();
+            String value = line.substring(eq + 1).trim();
+            value = expandGroups(value, matcher);
+            work.variables.put(name, value);
+            work.report.add("  MATCH_ASSIGN " + name + " = " + value);
+        }
+    }
+
+    private static void matchReplace(Work work, PatchSteps patch,
+                                     LainPatch.Step step) throws Exception {
+        String target = substitute(work, step.target).trim()
+                .split("\n")[0].trim();
+        LainPatch.Step effective = copyStep(step);
+        effective.match = substitute(work, step.match);
+        effective.replace = substitute(work, step.replace);
+        if (target.replace('\\', '/').contains("smali")) {
+            ensureDisassembled(work, target);
+            List<File> files = resolveTargetFiles(work.smaliRoot, target);
+            int replacements = 0;
+            for (File file : files) {
+                String content = work.modifiedSmali.containsKey(file)
+                        ? work.modifiedSmali.get(file) : readText(file);
+                ApplyResult result = applyMatchReplace(content, effective);
+                if (result.count > 0) {
+                    work.modifiedSmali.put(file, result.text);
+                    replacements += result.count;
+                }
+            }
+            work.report.add("  " + step.describe() + ": " + replacements
+                    + " replacement(s) in " + files.size() + " file(s)"
+                    + (replacements == 0 ? "  <-- NO MATCH" : ""));
+            return;
+        }
+        if (target.contains("AndroidManifest") || target.endsWith(".arsc")) {
+            work.report.add("  " + step.describe()
+                    + ": binary XML/arsc editing not supported (phase 4)");
+            return;
+        }
+        // Text entry inside the APK (assets/, res/raw/, ...).
+        byte[] original = readGuestEntry(work.info, target);
+        if (original == null) {
+            work.report.add("  " + step.describe()
+                    + ": entry not found in guest APK");
+            return;
+        }
+        String content = new String(original, StandardCharsets.UTF_8);
+        ApplyResult result = applyMatchReplace(content, effective);
+        if (result.count > 0) {
+            work.overlayEntries.put(target,
+                    result.text.getBytes(StandardCharsets.UTF_8));
+        }
+        work.report.add("  " + step.describe() + ": " + result.count
+                + " replacement(s)"
+                + (result.count == 0 ? "  <-- NO MATCH" : ""));
+    }
+
+    private static LainPatch.Step copyStep(LainPatch.Step step) {
+        LainPatch.Step copy = new LainPatch.Step();
+        copy.type = step.type;
+        copy.name = step.name;
+        copy.target = step.target;
+        copy.match = step.match;
+        copy.replace = step.replace;
+        copy.regex = step.regex;
+        copy.source = step.source;
+        copy.extract = step.extract;
+        copy.assign = step.assign;
+        copy.gotoName = step.gotoName;
+        return copy;
+    }
+
+    private static void addFiles(Work work, PatchSteps patch,
+                                 LainPatch.Step step) throws Exception {
+        String source = substitute(work, step.source).trim()
+                .split("\n")[0].trim();
+        String target = substitute(work, step.target).trim()
+                .split("\n")[0].trim();
+        File sourceFile = findPatchFile(patch.info.dir, source);
+        if (sourceFile == null) {
+            work.report.add("  ADD_FILES source not in pack: " + source);
+            return;
+        }
+        if (step.extract && source.toLowerCase().endsWith(".zip")) {
+            int count = extractPackZip(work, sourceFile, target);
+            work.report.add("  ADD_FILES extract " + source + " -> "
+                    + target + ": " + count + " entr(ies)");
+            return;
+        }
+        addSingleFile(work, source, readBytes(sourceFile), target);
+    }
+
+    private static void addSingleFile(Work work, String sourceName,
+                                      byte[] bytes, String target)
+            throws Exception {
+        String lower = sourceName.toLowerCase();
+        String dest = target;
+        if (dest.isEmpty() || dest.endsWith("/")) {
+            dest = dest + new File(sourceName).getName();
+        }
+        if (lower.endsWith(".dex")) {
+            File dir = new File(work.cacheDir, "dex");
+            dir.mkdirs();
+            writeBytes(new File(dir, new File(sourceName).getName()), bytes);
+            work.report.add("  ADD_FILES dex " + sourceName);
+        } else if (lower.endsWith(".smali")) {
+            File out = new File(work.cacheDir,
+                    "added-smali/" + dest.replace("smali/", ""));
+            out.getParentFile().mkdirs();
+            writeBytes(out, bytes);
+            work.addedSmali.add(out);
+            work.report.add("  ADD_FILES smali " + dest);
+        } else if (lower.endsWith(".so")) {
+            File dir = new File(work.cacheDir, "lib");
+            dir.mkdirs();
+            writeBytes(new File(dir, new File(sourceName).getName()), bytes);
+            work.report.add("  ADD_FILES native lib " + sourceName);
+        } else {
+            work.overlayEntries.put(dest, bytes);
+            work.report.add("  ADD_FILES " + sourceName + " -> " + dest
+                    + " (overlay assets)");
+        }
+    }
+
+    private static int extractPackZip(Work work, File zipFile,
+                                      String targetPrefix) throws Exception {
+        int count = 0;
+        try (ZipInputStream zip = new ZipInputStream(
+                new FileInputStream(zipFile))) {
+            ZipEntry entry;
+            while ((entry = zip.getNextEntry()) != null) {
+                if (entry.isDirectory()) continue;
+                byte[] bytes = readAll(zip);
+                String name = entry.getName().replace('\\', '/');
+                String dest = targetPrefix.isEmpty() ? name
+                        : (targetPrefix.endsWith("/") ? targetPrefix
+                        : targetPrefix + "/") + name;
+                addSingleFile(work, name, bytes, dest);
+                count++;
+            }
+        }
+        return count;
+    }
+
+    private static void removeFiles(Work work, LainPatch.Step step)
+            throws Exception {
+        for (String line : substitute(work, step.target).split("\n")) {
+            String target = line.trim();
+            if (target.isEmpty()) continue;
+            if (target.replace('\\', '/').contains("smali")) {
+                work.report.add("  REMOVE_FILES " + target
+                        + ": smali class removal cannot shadow-remove;"
+                        + " skipped");
+                continue;
+            }
+            if (target.endsWith("/")) {
+                List<String> entries = listGuestEntries(work.info, target);
+                for (String entry : entries) {
+                    work.overlayEntries.put(entry, new byte[0]);
+                }
+                work.report.add("  REMOVE_FILES " + target + ": "
+                        + entries.size() + " entr(ies) empty-shadowed"
+                        + " (best effort)");
+            } else {
+                work.overlayEntries.put(target, new byte[0]);
+                work.report.add("  REMOVE_FILES " + target
+                        + ": empty-shadowed (best effort)");
+            }
+        }
+    }
+
+    private static void merge(Work work, PatchSteps patch,
+                              LainPatch.Step step) throws Exception {
+        String source = substitute(work, step.source).trim()
+                .split("\n")[0].trim();
+        File sourceFile = findPatchFile(patch.info.dir, source);
+        if (sourceFile == null) {
+            work.report.add("  MERGE source not in pack: " + source);
+            return;
+        }
+        if (!source.toLowerCase().endsWith(".zip")) {
+            work.report.add("  MERGE " + source
+                    + ": only zip merge packs supported");
+            return;
+        }
+        int count = 0;
+        try (ZipInputStream zip = new ZipInputStream(
+                new FileInputStream(sourceFile))) {
+            ZipEntry entry;
+            while ((entry = zip.getNextEntry()) != null) {
+                if (entry.isDirectory()) continue;
+                byte[] bytes = readAll(zip);
+                String name = entry.getName().replace('\\', '/');
+                if (name.equals("resources.arsc")) {
+                    work.overlayEntries.put(name, bytes);
+                    work.report.add("  MERGE resources.arsc overlayed"
+                            + " (IDs may conflict; best effort)");
+                } else {
+                    addSingleFile(work, name, bytes, name);
+                }
+                count++;
+            }
+        }
+        work.report.add("  MERGE " + source + ": " + count + " entr(ies)");
+    }
+
+    // ---- Smali disassembly ------------------------------------------------
+
+    private static void ensureDisassembled(Work work, String target)
+            throws Exception {
+        for (File dexFile : work.guestDexFiles) {
+            if (work.disassembled.contains(dexFile.getName())) continue;
             DexFile dex = DexFileFactory.loadDexFile(dexFile,
                     Opcodes.forApi(28));
             boolean needed = false;
-            for (org.jf.dexlib2.iface.ClassDef classDef : dex.getClasses()) {
-                String classPath = classDef.getType()
-                        .substring(1, classDef.getType().length() - 1);
-                for (LainPatch.Rule rule : rules) {
-                    if (targetMatchesClass(rule.overlayTarget, classPath)) {
-                        needed = true;
-                        break;
-                    }
+            for (ClassDef classDef : dex.getClasses()) {
+                String type = classDef.getType();
+                String classPath = type.substring(1, type.length() - 1);
+                if (targetMatchesClass(target, classPath)) {
+                    needed = true;
+                    break;
                 }
-                if (needed) break;
             }
             if (!needed) continue;
             BaksmaliOptions options = new BaksmaliOptions();
@@ -172,115 +639,21 @@ public final class DexOverlayBuilder {
             options.accessorComments = false;
             options.registerInfo = 0;
             options.inlineResolver = null;
-            boolean ok = Baksmali.disassembleDexFile(dex, smaliRoot, 2,
-                    options);
-            report.add("Disassembled " + dexFile.getName() + ": " + ok);
-            disassembledDex.add(dexFile.getName());
-        }
-        if (disassembledDex.isEmpty()) {
-            report.add("No guest dex contains the targeted classes");
-            return;
-        }
-
-        // Apply rules to targeted smali files.
-        Map<File, String> modified = new LinkedHashMap<>();
-        for (LainPatch.Rule rule : rules) {
-            List<File> targets = resolveTargetFiles(smaliRoot,
-                    rule.overlayTarget);
-            int replacements = 0;
-            for (File target : targets) {
-                String content = modified.containsKey(target)
-                        ? modified.get(target)
-                        : readText(target);
-                ApplyResult result = applyMatchReplace(content, rule);
-                if (result.count > 0) {
-                    modified.put(target, result.text);
-                    replacements += result.count;
-                }
-            }
-            report.add("  " + rule.describe() + ": " + replacements
-                    + " replacement(s) in " + targets.size() + " file(s)"
-                    + (replacements == 0 ? "  <-- NO MATCH" : ""));
-        }
-        if (modified.isEmpty()) return;
-
-        List<String> inputs = new ArrayList<>();
-        for (Map.Entry<File, String> entry : modified.entrySet()) {
-            writeText(entry.getKey(), entry.getValue());
-            inputs.add(entry.getKey().getAbsolutePath());
-        }
-        SmaliOptions smaliOptions = new SmaliOptions();
-        smaliOptions.outputDexFile = overlayDex.getAbsolutePath();
-        smaliOptions.apiLevel = 28;
-        smaliOptions.verboseErrors = true;
-        boolean assembled = Smali.assemble(smaliOptions, inputs);
-        report.add("Assembled overlay dex from " + inputs.size()
-                + " patched class(es): " + assembled);
-        if (!assembled && overlayDex.exists()) {
-            // Do not cache a broken overlay.
-            overlayDex.delete();
+            boolean ok = Baksmali.disassembleDexFile(dex, work.smaliRoot,
+                    2, options);
+            work.report.add("  Disassembled " + dexFile.getName()
+                    + ": " + ok);
+            work.disassembled.add(dexFile.getName());
         }
     }
 
-    private static final class ApplyResult {
-        String text;
-        int count;
-    }
-
-    static ApplyResult applyMatchReplace(String content,
-                                         LainPatch.Rule rule) {
-        ApplyResult result = new ApplyResult();
-        result.text = content;
-        String match = rule.overlayMatch == null ? "" : rule.overlayMatch;
-        String replace = rule.overlayReplace == null
-                ? "" : rule.overlayReplace;
-        if (match.isEmpty()) return result;
-        if (!rule.overlayRegex) {
-            int count = 0;
-            int index = 0;
-            while ((index = content.indexOf(match, index)) >= 0) {
-                count++;
-                index += match.length();
-            }
-            if (count > 0) {
-                result.text = content.replace(match, replace);
-                result.count = count;
-            }
-            return result;
-        }
-        Pattern pattern = Pattern.compile(match, Pattern.DOTALL);
-        Matcher matcher = pattern.matcher(content);
-        StringBuffer buffer = new StringBuffer();
-        int count = 0;
-        while (matcher.find()) {
-            count++;
-            matcher.appendReplacement(buffer,
-                    Matcher.quoteReplacement(expandGroups(replace, matcher)));
-        }
-        matcher.appendTail(buffer);
-        if (count > 0) {
-            result.text = buffer.toString();
-            result.count = count;
-        }
-        return result;
-    }
-
-    /** Expand APK Editor ${GROUPn} and $n refs against the match. */
-    private static String expandGroups(String replace, Matcher matcher) {
-        String expanded = replace;
-        for (int group = matcher.groupCount(); group >= 0; group--) {
-            String value = matcher.group(group) == null
-                    ? "" : matcher.group(group);
-            expanded = expanded.replace("${GROUP" + group + "}", value);
-            expanded = expanded.replace("$" + group, value);
-        }
-        return expanded.replace("\\n", "\n").replace("\\t", "\t");
-    }
-
-    /** Does a rule TARGET cover this class path (com/foo/Bar)? */
     static boolean targetMatchesClass(String target, String classPath) {
         String path = normalizeTarget(target);
         if (path.isEmpty()) return false;
+        if (path.contains("*")) {
+            String prefix = path.substring(0, path.indexOf('*'));
+            return classPath.startsWith(prefix);
+        }
         if (path.endsWith(".smali")) {
             return path.equals(classPath + ".smali")
                     || path.endsWith("/" + classPath + ".smali");
@@ -334,23 +707,122 @@ public final class DexOverlayBuilder {
         }
     }
 
+    // ---- MATCH/REPLACE ----------------------------------------------------
+
+    private static final class ApplyResult {
+        String text;
+        int count;
+    }
+
+    static ApplyResult applyMatchReplace(String content,
+                                         LainPatch.Step step) {
+        ApplyResult result = new ApplyResult();
+        result.text = content;
+        String match = step.match == null ? "" : step.match;
+        String replace = step.replace == null ? "" : step.replace;
+        if (match.isEmpty()) return result;
+        if (!step.regex) {
+            int count = 0;
+            int index = 0;
+            while ((index = content.indexOf(match, index)) >= 0) {
+                count++;
+                index += match.length();
+            }
+            if (count > 0) {
+                result.text = content.replace(match, replace);
+                result.count = count;
+            }
+            return result;
+        }
+        Matcher matcher = Pattern.compile(match, Pattern.DOTALL)
+                .matcher(content);
+        StringBuffer buffer = new StringBuffer();
+        int count = 0;
+        while (matcher.find()) {
+            count++;
+            matcher.appendReplacement(buffer, Matcher.quoteReplacement(
+                    expandGroups(replace, matcher)));
+        }
+        matcher.appendTail(buffer);
+        if (count > 0) {
+            result.text = buffer.toString();
+            result.count = count;
+        }
+        return result;
+    }
+
+    private static String expandGroups(String replace, Matcher matcher) {
+        String expanded = replace;
+        for (int group = matcher.groupCount(); group >= 0; group--) {
+            String value = matcher.group(group) == null
+                    ? "" : matcher.group(group);
+            expanded = expanded.replace("${GROUP" + group + "}", value);
+            expanded = expanded.replace("$" + group, value);
+        }
+        return expanded.replace("\\n", "\n").replace("\\t", "\t");
+    }
+
+    // ---- Guest APK / pack file access -------------------------------------
+
+    private static List<String> apkPaths(ApplicationInfo info) {
+        LinkedHashSet<String> paths = new LinkedHashSet<>();
+        if (info.sourceDir != null) paths.add(info.sourceDir);
+        if (info.splitSourceDirs != null) {
+            paths.addAll(Arrays.asList(info.splitSourceDirs));
+        }
+        return new ArrayList<>(paths);
+    }
+
+    private static byte[] readGuestEntry(ApplicationInfo info, String name) {
+        for (String apkPath : apkPaths(info)) {
+            File apk = new File(apkPath);
+            if (!apk.isFile()) continue;
+            try (ZipFile zip = new ZipFile(apk)) {
+                ZipEntry entry = zip.getEntry(name);
+                if (entry != null) {
+                    try (InputStream in = zip.getInputStream(entry)) {
+                        return readAll(in);
+                    }
+                }
+            } catch (IOException ignored) {
+            }
+        }
+        return null;
+    }
+
+    private static List<String> listGuestEntries(ApplicationInfo info,
+                                                 String prefix) {
+        List<String> result = new ArrayList<>();
+        for (String apkPath : apkPaths(info)) {
+            File apk = new File(apkPath);
+            if (!apk.isFile()) continue;
+            try (ZipFile zip = new ZipFile(apk)) {
+                Enumeration<? extends ZipEntry> entries = zip.entries();
+                while (entries.hasMoreElements()) {
+                    ZipEntry entry = entries.nextElement();
+                    if (!entry.isDirectory()
+                            && entry.getName().startsWith(prefix)) {
+                        result.add(entry.getName());
+                    }
+                }
+            } catch (IOException ignored) {
+            }
+        }
+        return result;
+    }
+
     private static List<File> extractGuestDex(ApplicationInfo info,
                                               File workDir,
                                               List<String> report)
             throws IOException {
         List<File> result = new ArrayList<>();
-        LinkedHashSet<String> apkPaths = new LinkedHashSet<>();
-        if (info.sourceDir != null) apkPaths.add(info.sourceDir);
-        if (info.splitSourceDirs != null) {
-            apkPaths.addAll(Arrays.asList(info.splitSourceDirs));
-        }
+        workDir.mkdirs();
         int index = 0;
-        for (String apkPath : apkPaths) {
+        for (String apkPath : apkPaths(info)) {
             File apk = new File(apkPath);
             if (!apk.isFile()) continue;
             try (ZipFile zip = new ZipFile(apk)) {
-                java.util.Enumeration<? extends ZipEntry> entries =
-                        zip.entries();
+                Enumeration<? extends ZipEntry> entries = zip.entries();
                 while (entries.hasMoreElements()) {
                     ZipEntry entry = entries.nextElement();
                     String name = entry.getName();
@@ -358,14 +830,8 @@ public final class DexOverlayBuilder {
                     File out = new File(workDir,
                             "guest-" + (index++) + "-" + name);
                     if (!out.isFile() || out.length() != entry.getSize()) {
-                        try (InputStream in = zip.getInputStream(entry);
-                             FileOutputStream fos =
-                                     new FileOutputStream(out)) {
-                            byte[] buffer = new byte[8192];
-                            int read;
-                            while ((read = in.read(buffer)) != -1) {
-                                fos.write(buffer, 0, read);
-                            }
+                        try (InputStream in = zip.getInputStream(entry)) {
+                            writeBytes(out, readAll(in));
                         }
                     }
                     result.add(out);
@@ -378,33 +844,48 @@ public final class DexOverlayBuilder {
         return result;
     }
 
+    private static File findPatchFile(File patchDir, String source) {
+        File direct = new File(new File(patchDir, "files"), source);
+        if (direct.isFile()) return direct;
+        String base = source.substring(source.lastIndexOf('/') + 1);
+        return findByName(new File(patchDir, "files"), base);
+    }
+
+    private static File findByName(File dir, String name) {
+        File[] children = dir == null ? null : dir.listFiles();
+        if (children == null) return null;
+        for (File child : children) {
+            if (child.isDirectory()) {
+                File found = findByName(child, name);
+                if (found != null) return found;
+            } else if (child.getName().equals(name)) {
+                return child;
+            }
+        }
+        return null;
+    }
+
+    // ---- Misc ---------------------------------------------------------------
+
     private static String cacheKey(ApplicationInfo info,
-                                   List<PatchStore.PatchInfo> patches,
-                                   List<LainPatch.Rule> rules)
+                                   List<PatchSteps> patches)
             throws Exception {
         MessageDigest digest = MessageDigest.getInstance("SHA-256");
-        List<String> apkPaths = new ArrayList<>();
-        if (info.sourceDir != null) apkPaths.add(info.sourceDir);
-        if (info.splitSourceDirs != null) {
-            apkPaths.addAll(Arrays.asList(info.splitSourceDirs));
-        }
-        for (String path : apkPaths) {
+        for (String path : apkPaths(info)) {
             File file = new File(path);
             digest.update((path + ":" + file.length() + ":"
                     + file.lastModified()).getBytes(StandardCharsets.UTF_8));
         }
-        for (PatchStore.PatchInfo patch : patches) {
-            File patchFile = new File(patch.dir, "patch.txt");
-            try (InputStream in = new FileInputStream(patchFile)) {
-                byte[] buffer = new byte[8192];
-                int read;
-                while ((read = in.read(buffer)) != -1) {
-                    digest.update(buffer, 0, read);
-                }
+        for (PatchSteps patch : patches) {
+            File patchFile = new File(patch.info.dir, "patch.txt");
+            digest.update(readBytes(patchFile));
+            // Pack files affect output too.
+            List<File> packFiles = new ArrayList<>();
+            collectFiles(new File(patch.info.dir, "files"), packFiles);
+            for (File file : packFiles) {
+                digest.update((file.getName() + ":" + file.length())
+                        .getBytes(StandardCharsets.UTF_8));
             }
-        }
-        for (LainPatch.Rule rule : rules) {
-            digest.update(rule.describe().getBytes(StandardCharsets.UTF_8));
         }
         StringBuilder hex = new StringBuilder();
         for (byte b : digest.digest()) {
@@ -413,29 +894,84 @@ public final class DexOverlayBuilder {
         return hex.substring(0, 16);
     }
 
-    private static String readText(File file) throws IOException {
-        try (InputStream in = new FileInputStream(file)) {
-            java.io.ByteArrayOutputStream out =
-                    new java.io.ByteArrayOutputStream();
-            byte[] buffer = new byte[8192];
-            int read;
-            while ((read = in.read(buffer)) != -1) {
-                out.write(buffer, 0, read);
+    private static void collectFiles(File dir, List<File> out) {
+        File[] children = dir == null ? null : dir.listFiles();
+        if (children == null) return;
+        Arrays.sort(children);
+        for (File child : children) {
+            if (child.isDirectory()) collectFiles(child, out);
+            else out.add(child);
+        }
+    }
+
+    private static Field findField(Class<?> clazz, String name)
+            throws NoSuchFieldException {
+        Class<?> current = clazz;
+        while (current != null) {
+            try {
+                return current.getDeclaredField(name);
+            } catch (NoSuchFieldException e) {
+                current = current.getSuperclass();
             }
-            return new String(out.toByteArray(), StandardCharsets.UTF_8);
+        }
+        throw new NoSuchFieldException(name);
+    }
+
+    private static Method findMethod(Class<?> clazz, String name,
+                                     Class<?>... params)
+            throws NoSuchMethodException {
+        Class<?> current = clazz;
+        while (current != null) {
+            try {
+                return current.getDeclaredMethod(name, params);
+            } catch (NoSuchMethodException e) {
+                current = current.getSuperclass();
+            }
+        }
+        throw new NoSuchMethodException(name);
+    }
+
+    private static void finish(int userId, String packageName,
+                               List<String> report) {
+        if (report.isEmpty()) return;
+        StringBuilder text = new StringBuilder();
+        for (String line : report) {
+            Log.i(TAG, line);
+            text.append(line).append('\n');
+        }
+        PatchStore.writeOverlayLog(userId, packageName, text.toString());
+    }
+
+    private static byte[] readAll(InputStream in) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] buffer = new byte[8192];
+        int read;
+        while ((read = in.read(buffer)) != -1) {
+            out.write(buffer, 0, read);
+        }
+        return out.toByteArray();
+    }
+
+    private static byte[] readBytes(File file) throws IOException {
+        try (InputStream in = new FileInputStream(file)) {
+            return readAll(in);
+        }
+    }
+
+    private static String readText(File file) throws IOException {
+        return new String(readBytes(file), StandardCharsets.UTF_8);
+    }
+
+    private static void writeBytes(File file, byte[] bytes)
+            throws IOException {
+        File parent = file.getParentFile();
+        if (parent != null) parent.mkdirs();
+        try (FileOutputStream out = new FileOutputStream(file)) {
+            out.write(bytes);
         }
     }
 
     private static void writeText(File file, String text) throws IOException {
-        try (FileOutputStream out = new FileOutputStream(file)) {
-            out.write(text.getBytes(StandardCharsets.UTF_8));
-        }
-    }
-
-    // Referenced so the Application import stays meaningful for callers
-    // that pass an Application's info; kept minimal on purpose.
-    @SuppressWarnings("unused")
-    private static ApplicationInfo infoOf(Application application) {
-        return application.getApplicationInfo();
+        writeBytes(file, text.getBytes(StandardCharsets.UTF_8));
     }
 }
