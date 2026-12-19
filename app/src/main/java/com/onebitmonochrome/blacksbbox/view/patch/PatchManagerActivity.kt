@@ -20,6 +20,7 @@ import com.onebitmonochrome.blacksbbox.view.base.BaseActivity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import top.niunaijun.blackbox.core.patch.DexOverlayBuilder
 import top.niunaijun.blackbox.core.patch.PatchStore
 import top.niunaijun.blackbox.core.xposed.VirtualRootManager
 
@@ -119,7 +120,40 @@ class PatchManagerActivity : BaseActivity() {
             container.addView(patchRow(info))
         }
 
-        val log = PatchStore.readApplyLog(userId, packageName)
+        if (patches.any { it.enabled }) {
+            container.addView(Button(this).apply {
+                text = "Build overlay now (test, no launch)"
+                setOnClickListener {
+                    isEnabled = false
+                    text = "Building overlay…"
+                    lifecycleScope.launch {
+                        withContext(Dispatchers.IO) {
+                            try {
+                                val info = packageManager
+                                    .getApplicationInfo(packageName, 0)
+                                DexOverlayBuilder.buildOnly(
+                                    info, packageName, userId,
+                                    this@PatchManagerActivity
+                                )
+                            } catch (t: Throwable) {
+                                PatchStore.writeOverlayLog(
+                                    userId, packageName,
+                                    "Build overlay now FAILED: " +
+                                        t.javaClass.simpleName + ": " +
+                                        t.message
+                                )
+                            }
+                        }
+                        refresh()
+                    }
+                }
+            })
+        }
+
+        val overlayLog = PatchStore.readOverlayLog(userId, packageName)
+        val applyLog = PatchStore.readApplyLog(userId, packageName)
+        val log = listOf(overlayLog, applyLog)
+            .filter { it.isNotEmpty() }.joinToString("\n\n")
         container.addView(textView(
             getString(R.string.patch_last_apply_log), 16f,
             topPad = 24, bottomPad = 8

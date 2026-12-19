@@ -79,6 +79,20 @@ public final class DexOverlayBuilder {
                                         String packageName, int userId,
                                         ClassLoader guestClassLoader,
                                         Context context) {
+        run(info, packageName, userId, guestClassLoader, context, true);
+    }
+
+    /** Build (or rebuild) the overlay without launching the guest. */
+    public static void buildOnly(ApplicationInfo info,
+                                 String packageName, int userId,
+                                 Context context) {
+        run(info, packageName, userId, null, context, false);
+    }
+
+    private static void run(ApplicationInfo info,
+                            String packageName, int userId,
+                            ClassLoader guestClassLoader,
+                            Context context, boolean apply) {
         List<String> report = new ArrayList<>();
         try {
             List<PatchSteps> patches = new ArrayList<>();
@@ -114,14 +128,31 @@ public final class DexOverlayBuilder {
             String cacheKey = cacheKey(info, patches);
             File cacheDir = new File(appDir, "overlay-" + cacheKey);
             File marker = new File(cacheDir, "done.marker");
+            File building = new File(cacheDir, "building.marker");
             if (marker.isFile()) {
                 report.add("Overlay cache hit: " + cacheDir.getName());
+            } else if (building.isFile() && apply) {
+                // A previous launch died mid-build (OOM/crash). Do not
+                // loop crashing the guest: launch unpatched and say so.
+                // "Build overlay now" in Patch Files clears this.
+                report.add("SKIPPED overlay: previous build crashed;"
+                        + " launching unpatched. Use Build overlay now"
+                        + " in Patch Files to retry with a visible log.");
+                finish(userId, packageName, report);
+                return;
             } else {
-                build(info, appDir, cacheDir, patches, report);
                 cacheDir.mkdirs();
+                writeText(building, "building");
+                build(info, appDir, cacheDir, patches, report);
                 writeText(marker, "ok");
+                building.delete();
             }
-            applyOutputs(cacheDir, guestClassLoader, context, report);
+            if (apply) {
+                applyOutputs(cacheDir, guestClassLoader, context, report);
+            } else {
+                report.add("Overlay built only (not applied);"
+                        + " launch the app to use it.");
+            }
         } catch (Throwable t) {
             Log.e(TAG, "Patch script failed for " + packageName, t);
             report.add("Script FAILED: " + t.getClass().getSimpleName()
