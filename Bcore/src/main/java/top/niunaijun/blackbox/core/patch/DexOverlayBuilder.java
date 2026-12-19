@@ -60,12 +60,21 @@ import top.niunaijun.blackbox.core.xposed.VirtualRootManager;
  *     in the APK).
  *   - ADD_FILES lib/*.so: extracted and prepended to the guest
  *     classloader native library directories.
- * Binary AndroidManifest.xml / resources.arsc editing is not done
- * (phase 4) and is reported in the log.
+ * Binary AndroidManifest.xml editing runs MATCH/REPLACE rules on
+ * the decoded manifest and merges the activity diff (added /
+ * removed / launcher / meta-data) into the virtual package
+ * manager; resources.arsc editing is not done and is reported.
  */
 public final class DexOverlayBuilder {
     private static final String TAG = "LainPatch";
     private static final int MAX_STEPS = 10000;
+    /**
+     * Bump whenever overlay/manifest semantics change. It is part of
+     * the cache key, so overlays built by an older engine (e.g.
+     * before manifest meta-data/removal support) are rebuilt instead
+     * of silently reused.
+     */
+    static final int ENGINE_VERSION = 6;
 
     private DexOverlayBuilder() {
     }
@@ -112,7 +121,8 @@ public final class DexOverlayBuilder {
 
             report.add("LainPatch script for " + packageName + " (user "
                     + userId + "): " + stepCount + " step(s) from "
-                    + patches.size() + " patch(es)");
+                    + patches.size() + " patch(es), engine v"
+                    + ENGINE_VERSION);
             // Write early so a crash/hang during overlay build still
             // leaves a visible log instead of "Nothing yet".
             PatchStore.writeOverlayLog(userId, packageName,
@@ -129,9 +139,27 @@ public final class DexOverlayBuilder {
             File cacheDir = new File(appDir, "overlay-" + cacheKey);
             File marker = new File(cacheDir, "done.marker");
             File building = new File(cacheDir, "building.marker");
-            if (marker.isFile()) {
-                report.add("Overlay cache hit: " + cacheDir.getName());
-            } else if (building.isFile() && apply) {
+            // A cache built without its manifest diff (or with the
+            // diff since deleted) must not be reused: the virtual
+            // package manager would never see the manifest changes.
+            boolean manifestDiffMissing = marker.isFile()
+                    && hasManifestSteps(patches)
+                    && !new File(cacheDir, ManifestPatch.FILE_NAME).isFile()
+                    && !new File(appDir, ManifestPatch.FILE_NAME).isFile();
+            if (marker.isFile() && !manifestDiffMissing) {
+                report.add("Overlay cache hit: " + cacheDir.getName()
+                        + " (engine v" + ENGINE_VERSION + ")");
+                restoreManifestDiff(appDir, cacheDir, report);
+                File summary = new File(cacheDir, "build-summary.txt");
+                if (summary.isFile()) {
+                    for (String line : readText(summary).split("\n")) {
+                        if (!line.trim().isEmpty()) {
+                            report.add("  [cached] " + line.trim());
+                        }
+                    }
+                }
+            } else if (building.isFile() && apply
+                    && !manifestDiffMissing) {
                 // A previous launch died mid-build (OOM/crash). Do not
                 // loop crashing the guest: launch unpatched and say so.
                 // "Build overlay now" in Patch Files clears this.
@@ -141,6 +169,10 @@ public final class DexOverlayBuilder {
                 finish(userId, packageName, report);
                 return;
             } else {
+                report.add("Overlay fresh build: " + cacheDir.getName()
+                        + " (engine v" + ENGINE_VERSION + ")"
+                        + (manifestDiffMissing
+                        ? ", manifest diff was missing" : ""));
                 cacheDir.mkdirs();
                 writeText(building, "building");
                 build(info, appDir, cacheDir, patches, report, packageName);
@@ -159,6 +191,47 @@ public final class DexOverlayBuilder {
                     + ": " + t.getMessage());
         }
         finish(userId, packageName, report);
+    }
+
+    private static boolean hasManifestSteps(List<PatchSteps> patches) {
+        for (PatchSteps patch : patches) {
+            for (LainPatch.Step step : patch.steps) {
+                if (step.target != null
+                        && step.target.contains("AndroidManifest")) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
+     * On a cache hit the manifest diff is not regenerated, so make
+     * sure the copy stored with the cache is the one the virtual
+     * package manager reads from the app dir.
+     */
+    private static void restoreManifestDiff(File appDir, File cacheDir,
+                                            List<String> report)
+            throws Exception {
+        File cached = new File(cacheDir, ManifestPatch.FILE_NAME);
+        File live = new File(appDir, ManifestPatch.FILE_NAME);
+        if (cached.isFile()) {
+            byte[] bytes = readBytes(cached);
+            if (!live.isFile()
+                    || !Arrays.equals(bytes, readBytes(live))) {
+                writeBytes(live, bytes);
+                report.add("Manifest diff restored from overlay cache");
+            }
+        } else if (live.isFile() && hasManifestStepsMarker(cacheDir)) {
+            // Cache was built by a patch set with no manifest changes;
+            // a stale live diff must not keep applying.
+            live.delete();
+            report.add("Stale manifest diff removed (none in cache)");
+        }
+    }
+
+    private static boolean hasManifestStepsMarker(File cacheDir) {
+        return new File(cacheDir, "build-summary.txt").isFile();
     }
 
     private static void applyOutputs(File cacheDir, ClassLoader loader,
@@ -265,6 +338,7 @@ public final class DexOverlayBuilder {
                               File cacheDir, List<PatchSteps> patches,
                               List<String> report, String packageName)
             throws Exception {
+        int reportStart = report.size();
         Work work = new Work();
         work.info = info;
         work.cacheDir = cacheDir;
@@ -286,6 +360,19 @@ public final class DexOverlayBuilder {
         } else {
             new File(appDir, ManifestPatch.FILE_NAME).delete();
         }
+        // Keep the manifest diff with the cache so a later cache hit
+        // can restore it instead of skipping manifest changes.
+        File liveDiff = new File(appDir, ManifestPatch.FILE_NAME);
+        File cachedDiff = new File(cacheDir, ManifestPatch.FILE_NAME);
+        if (liveDiff.isFile()) {
+            writeBytes(cachedDiff, readBytes(liveDiff));
+        } else if (cachedDiff.exists()) {
+            cachedDiff.delete();
+        }
+        if (!work.addedSmali.isEmpty()) {
+            report.add("Merged/added smali class(es): "
+                    + work.addedSmali.size());
+        }
 
         // Assemble patched + added smali into overlay dex.
         List<String> inputs = new ArrayList<>();
@@ -305,7 +392,9 @@ public final class DexOverlayBuilder {
             options.verboseErrors = true;
             boolean ok = Smali.assemble(options, inputs);
             report.add("Assembled overlay dex from " + inputs.size()
-                    + " class(es): " + ok);
+                    + " class(es) (" + work.modifiedSmali.size()
+                    + " modified, " + work.addedSmali.size()
+                    + " merged/added): " + ok);
             if (!ok && overlayDex.exists()) overlayDex.delete();
         }
 
@@ -324,6 +413,12 @@ public final class DexOverlayBuilder {
             report.add("Overlay assets zip: " + work.overlayEntries.size()
                     + " entr(ies)");
         }
+        // Replay these lines on a cache hit so the log still proves
+        // what the cached overlay contains.
+        cacheDir.mkdirs();
+        writeText(new File(cacheDir, "build-summary.txt"),
+                String.join("\n",
+                        report.subList(reportStart, report.size())));
     }
 
     private static void executeSteps(Work work, PatchSteps patch)
@@ -423,7 +518,11 @@ public final class DexOverlayBuilder {
             return content.toString();
         }
         byte[] bytes = readGuestEntry(work.info, first);
-        return bytes == null ? "" : new String(bytes, StandardCharsets.UTF_8);
+        if (bytes == null) return "";
+        if (first.contains("AndroidManifest")) {
+            return ManifestPatch.decodeAxml(bytes);
+        }
+        return new String(bytes, StandardCharsets.UTF_8);
     }
 
     private static Matcher findMatch(Work work, LainPatch.Step step,
@@ -431,8 +530,10 @@ public final class DexOverlayBuilder {
         String match = substitute(work, step.match);
         if (match.isEmpty()) return null;
         if (step.regex) {
-            Matcher matcher = Pattern.compile(match, Pattern.DOTALL)
-                    .matcher(content);
+            boolean manifest = step.target != null
+                    && step.target.contains("AndroidManifest");
+            Matcher matcher = Pattern.compile(match,
+                    manifest ? 0 : Pattern.DOTALL).matcher(content);
             return matcher.find() ? matcher : null;
         }
         int index = content.indexOf(match);
@@ -547,8 +648,13 @@ public final class DexOverlayBuilder {
                 work.manifestOriginal = ManifestPatch.decodeAxml(manifest);
                 work.manifestPatched = work.manifestOriginal;
             }
+            // Manifest regexes are written for line-oriented XML:
+            // '.' must not cross lines, or a greedy (.+) in e.g. an
+            // ad-activity deletion rule swallows every activity
+            // between the first and the last ad activity. Rules that
+            // want multi-line spans use [\s\S] explicitly.
             ApplyResult result = applyMatchReplace(
-                    work.manifestPatched, effective);
+                    work.manifestPatched, effective, false);
             if (result.count > 0) work.manifestPatched = result.text;
             work.report.add("  " + step.describe() + ": " + result.count
                     + " replacement(s) in decoded manifest"
@@ -826,13 +932,19 @@ public final class DexOverlayBuilder {
 
     // ---- MATCH/REPLACE ----------------------------------------------------
 
-    private static final class ApplyResult {
+    static final class ApplyResult {
         String text;
         int count;
     }
 
     static ApplyResult applyMatchReplace(String content,
                                          LainPatch.Step step) {
+        return applyMatchReplace(content, step, true);
+    }
+
+    static ApplyResult applyMatchReplace(String content,
+                                         LainPatch.Step step,
+                                         boolean dotAll) {
         ApplyResult result = new ApplyResult();
         result.text = content;
         String match = step.match == null ? "" : step.match;
@@ -848,11 +960,31 @@ public final class DexOverlayBuilder {
             if (count > 0) {
                 result.text = content.replace(match, replace);
                 result.count = count;
+                return result;
+            }
+            // Fallback: whitespace-flexible literal match. The patch
+            // parser trims every line, so a literal manifest/smali
+            // block loses its indentation and can never match the
+            // indented original exactly. Tokens joined by \s+ match
+            // any indentation; empty XML elements also match in
+            // self-closing or paired form either way round.
+            Matcher matcher = flexibleLiteralPattern(match)
+                    .matcher(content);
+            StringBuffer buffer = new StringBuffer();
+            while (matcher.find()) {
+                count++;
+                matcher.appendReplacement(buffer,
+                        Matcher.quoteReplacement(replace));
+            }
+            matcher.appendTail(buffer);
+            if (count > 0) {
+                result.text = buffer.toString();
+                result.count = count;
             }
             return result;
         }
-        Matcher matcher = Pattern.compile(match, Pattern.DOTALL)
-                .matcher(content);
+        Matcher matcher = Pattern.compile(match,
+                dotAll ? Pattern.DOTALL : 0).matcher(content);
         StringBuffer buffer = new StringBuffer();
         int count = 0;
         while (matcher.find()) {
@@ -866,6 +998,111 @@ public final class DexOverlayBuilder {
             result.count = count;
         }
         return result;
+    }
+
+    private static final Pattern SELF_CLOSING = Pattern.compile(
+            "<([A-Za-z][\\w:.-]*)((?:\\s+[^<>]*?)?)\\s*/>");
+    private static final Pattern PAIRED_EMPTY = Pattern.compile(
+            "<([A-Za-z][\\w:.-]*)((?:\\s+[^<>]*?)?)>\\s*</\\1>");
+
+    static Pattern flexibleLiteralPattern(String match) {
+        // Placeholder-protect empty elements so tokenising does not
+        // split inside them, then expand to an either-form pattern.
+        List<String> elements = new ArrayList<>();
+        String protectedMatch = protectEmptyElements(match, elements);
+        String[] tokens = protectedMatch.trim().split("\\s+");
+        StringBuilder pattern = new StringBuilder();
+        for (int i = 0; i < tokens.length; i++) {
+            if (i > 0) pattern.append("\\s+");
+            String token = tokens[i];
+            int placeholder = placeholderIndex(token);
+            if (placeholder >= 0 && placeholder < elements.size()) {
+                pattern.append(elements.get(placeholder));
+            } else {
+                // A placeholder can be glued to neighbouring text.
+                pattern.append(expandPlaceholders(token, elements));
+            }
+        }
+        return Pattern.compile(pattern.toString());
+    }
+
+    private static String protectEmptyElements(String match,
+                                               List<String> elements) {
+        String result = match;
+        Matcher selfClosing = SELF_CLOSING.matcher(result);
+        StringBuffer buffer = new StringBuffer();
+        while (selfClosing.find()) {
+            String tag = selfClosing.group(1);
+            String attrs = flexibleAttrs(selfClosing.group(2));
+            elements.add("<" + tag + attrs
+                    + "(?:\\s*/>|>\\s*</" + tag + ">)");
+            selfClosing.appendReplacement(buffer,
+                    Matcher.quoteReplacement(
+                            "\u0001" + (elements.size() - 1) + "\u0002"));
+        }
+        selfClosing.appendTail(buffer);
+        result = buffer.toString();
+        Matcher paired = PAIRED_EMPTY.matcher(result);
+        buffer = new StringBuffer();
+        while (paired.find()) {
+            String tag = paired.group(1);
+            String attrs = flexibleAttrs(paired.group(2));
+            elements.add("<" + tag + attrs
+                    + "(?:\\s*/>|>\\s*</" + tag + ">)");
+            paired.appendReplacement(buffer,
+                    Matcher.quoteReplacement(
+                            "\u0001" + (elements.size() - 1) + "\u0002"));
+        }
+        paired.appendTail(buffer);
+        return buffer.toString();
+    }
+
+    private static String flexibleAttrs(String attrs) {
+        if (attrs == null || attrs.trim().isEmpty()) return "";
+        String[] tokens = attrs.trim().split("\\s+");
+        StringBuilder result = new StringBuilder();
+        for (String token : tokens) {
+            result.append("\\s+").append(Pattern.quote(token));
+        }
+        return result.toString();
+    }
+
+    private static int placeholderIndex(String token) {
+        if (token.length() >= 3 && token.charAt(0) == '\u0001'
+                && token.charAt(token.length() - 1) == '\u0002') {
+            try {
+                return Integer.parseInt(
+                        token.substring(1, token.length() - 1));
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        return -1;
+    }
+
+    private static String expandPlaceholders(String token,
+                                             List<String> elements) {
+        StringBuilder result = new StringBuilder();
+        int index = 0;
+        while (index < token.length()) {
+            int start = token.indexOf('\u0001', index);
+            int end = start < 0 ? -1 : token.indexOf('\u0002', start);
+            if (start < 0 || end < 0) {
+                result.append(Pattern.quote(token.substring(index)));
+                break;
+            }
+            result.append(Pattern.quote(token.substring(index, start)));
+            int placeholder = -1;
+            try {
+                placeholder = Integer.parseInt(
+                        token.substring(start + 1, end));
+            } catch (NumberFormatException ignored) {
+            }
+            if (placeholder >= 0 && placeholder < elements.size()) {
+                result.append(elements.get(placeholder));
+            }
+            index = end + 1;
+        }
+        return result.toString();
     }
 
     private static String expandGroups(String replace, Matcher matcher) {
@@ -988,6 +1225,8 @@ public final class DexOverlayBuilder {
                                    List<PatchSteps> patches)
             throws Exception {
         MessageDigest digest = MessageDigest.getInstance("SHA-256");
+        digest.update(("lainpatch-engine-v" + ENGINE_VERSION)
+                .getBytes(StandardCharsets.UTF_8));
         for (String path : apkPaths(info)) {
             File file = new File(path);
             digest.update((path + ":" + file.length() + ":"

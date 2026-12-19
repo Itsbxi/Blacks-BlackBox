@@ -4,6 +4,7 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.ActivityInfo;
 import android.content.pm.ApplicationInfo;
+import android.os.Bundle;
 
 import java.io.File;
 import java.io.FileInputStream;
@@ -12,10 +13,13 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -28,9 +32,12 @@ import top.niunaijun.blackbox.core.system.pm.BPackage;
  * decoded to text XML, the patch's MATCH/REPLACE rules run on that
  * text (exactly like APK Editor does after decompiling), and the
  * resulting activity declarations are diffed against the original.
- * Added/changed activities are stored in manifest-patch.properties
- * and merged into BlackBox's virtual package manager at query time,
- * so e.g. an added SplashActivity becomes the launcher activity.
+ * Added/changed/removed activities (including launcher removal and
+ * {@code <meta-data>} changes) are stored in
+ * manifest-patch.properties and merged into BlackBox's virtual
+ * package manager at query time, so e.g. an added login activity
+ * becomes the launcher and can find the original activity through
+ * the meta-data the patch put on it.
  */
 public final class ManifestPatch {
     public static final String FILE_NAME = "manifest-patch.properties";
@@ -46,6 +53,10 @@ public final class ManifestPatch {
         public String theme = "";
         public final List<String> actions = new ArrayList<>();
         public final List<String> categories = new ArrayList<>();
+        /** {@code <meta-data>} name -> value (or @resource reference). */
+        public final Map<String, String> metaData = new LinkedHashMap<>();
+        /** Meta-data keys declared with android:resource. */
+        public final Set<String> metaResourceKeys = new LinkedHashSet<>();
 
         boolean isLauncher() {
             return actions.contains(Intent.ACTION_MAIN)
@@ -140,8 +151,8 @@ public final class ManifestPatch {
                     int attrStart = buf.getShort(offset + 24) & 0xffff;
                     int attrSize = buf.getShort(offset + 26) & 0xffff;
                     int attrCount = buf.getShort(offset + 28) & 0xffff;
-                    indent(out, depth);
-                    out.append('<').append(name);
+                    StringBuilder element = new StringBuilder();
+                    element.append('<').append(name);
                     for (int i = 0; i < attrCount; i++) {
                         int a = offset + 16 + attrStart + i * attrSize;
                         if (a + 20 > offset + size) break;
@@ -160,14 +171,34 @@ public final class ManifestPatch {
                             aName = "attr" + aNameIdx;
                         }
                         String prefix = nsIdx >= 0 ? "android:" : "";
-                        out.append(' ').append(prefix).append(aName)
+                        element.append(' ').append(prefix).append(aName)
                                 .append("=\"")
                                 .append(escape(typedValue(strings, rawIdx,
                                         dataType, aData)))
                                 .append('"');
                     }
-                    out.append(">\n");
-                    depth++;
+                    // Emit empty elements self-closing, like apktool /
+                    // APK Editor decompiled manifests do. Patch rules
+                    // are written against that form (e.g. a literal
+                    // <action ... /> or a regex deleting a one-line
+                    // self-closing <activity ... />), so paired
+                    // <action></action> output would never match.
+                    int next = offset + size;
+                    boolean selfClosing = false;
+                    if (next + 24 <= data.length
+                            && (buf.getShort(next) & 0xffff) == 0x0103
+                            && buf.getInt(next + 20) == nameIdx) {
+                        int nextSize = buf.getInt(next + 4);
+                        if (nextSize >= 8
+                                && next + nextSize <= data.length) {
+                            selfClosing = true;
+                            size += nextSize;
+                        }
+                    }
+                    indent(out, depth);
+                    out.append(element)
+                            .append(selfClosing ? " />\n" : ">\n");
+                    if (!selfClosing) depth++;
                     break;
                 }
                 case 0x0103: { // end element
@@ -269,6 +300,11 @@ public final class ManifestPatch {
             "<action\\b[^>]*?(?:android:)?name\\s*=\\s*\"([^\"]*)\"");
     private static final Pattern CATEGORY = Pattern.compile(
             "<category\\b[^>]*?(?:android:)?name\\s*=\\s*\"([^\"]*)\"");
+    private static final Pattern META_DATA = Pattern.compile(
+            "<meta-data\\b([^>]*?)(?:/>|>.*?</meta-data>)",
+            Pattern.DOTALL);
+    private static final Pattern META_ATTR = Pattern.compile(
+            "(?:android:)?(name|value|resource)\\s*=\\s*\"([^\"]*)\"");
 
     public static List<ParsedActivity> parseActivities(String xml,
                                                        String packageName) {
@@ -304,6 +340,29 @@ public final class ManifestPatch {
             while (categories.find()) {
                 activity.categories.add(categories.group(1));
             }
+            Matcher meta = META_DATA.matcher(body);
+            while (meta.find()) {
+                String key = null;
+                String value = null;
+                boolean resource = false;
+                Matcher metaAttr = META_ATTR.matcher(meta.group(1));
+                while (metaAttr.find()) {
+                    switch (metaAttr.group(1)) {
+                        case "name": key = metaAttr.group(2); break;
+                        case "value": value = metaAttr.group(2); break;
+                        case "resource":
+                            value = metaAttr.group(2);
+                            resource = true;
+                            break;
+                        default: break;
+                    }
+                }
+                if (key != null && !key.isEmpty()) {
+                    activity.metaData.put(key, value == null ? "" : value);
+                    if (resource) activity.metaResourceKeys.add(key);
+                    else activity.metaResourceKeys.remove(key);
+                }
+            }
             result.add(activity);
         }
         return result;
@@ -318,8 +377,9 @@ public final class ManifestPatch {
     // ---- Persist + apply --------------------------------------------------
 
     /**
-     * Diff original vs patched manifest text; store added/changed
-     * activities. Returns a human-readable summary for the log.
+     * Diff original vs patched manifest text; store added, changed
+     * (meta-data / launcher / intent-filter) and removed activities.
+     * Returns a human-readable multi-line summary for the log.
      */
     public static String storeDiff(File appDir, String packageName,
                                    String originalXml, String patchedXml) {
@@ -327,18 +387,44 @@ public final class ManifestPatch {
         for (ParsedActivity a : parseActivities(originalXml, packageName)) {
             original.put(a.name, a);
         }
+        List<ParsedActivity> patched =
+                parseActivities(patchedXml, packageName);
+        Set<String> patchedNames = new LinkedHashSet<>();
+        for (ParsedActivity a : patched) patchedNames.add(a.name);
+
         List<ParsedActivity> changed = new ArrayList<>();
+        List<ParsedActivity> removed = new ArrayList<>();
+        // Only a newly added / newly promoted launcher is recorded as
+        // THE launcher (and strips LAUNCHER from the others). An
+        // unchanged original launcher must not do that, e.g. when a
+        // patch only deletes ad activities.
         String launcher = "";
-        for (ParsedActivity a : parseActivities(patchedXml, packageName)) {
+        for (ParsedActivity a : patched) {
             ParsedActivity before = original.get(a.name);
             boolean isNew = before == null;
-            boolean launcherChanged = a.isLauncher()
+            boolean launcherGained = a.isLauncher()
                     && (before == null || !before.isLauncher());
-            if (isNew || launcherChanged) changed.add(a);
-            if (a.isLauncher()) launcher = a.name;
+            boolean launcherLost = before != null && before.isLauncher()
+                    && !a.isLauncher();
+            boolean metaChanged = before != null
+                    && (!before.metaData.equals(a.metaData)
+                    || !before.metaResourceKeys.equals(
+                            a.metaResourceKeys));
+            boolean filterChanged = before != null
+                    && (!before.actions.equals(a.actions)
+                    || !before.categories.equals(a.categories));
+            if (isNew || launcherGained || launcherLost || metaChanged
+                    || filterChanged) {
+                changed.add(a);
+            }
+            if (launcherGained) launcher = a.name;
         }
+        for (ParsedActivity a : original.values()) {
+            if (!patchedNames.contains(a.name)) removed.add(a);
+        }
+
         File file = new File(appDir, FILE_NAME);
-        if (changed.isEmpty()) {
+        if (changed.isEmpty() && removed.isEmpty()) {
             file.delete();
             return "manifest: no activity changes";
         }
@@ -347,6 +433,7 @@ public final class ManifestPatch {
         props.setProperty("count", Integer.toString(changed.size()));
         for (int i = 0; i < changed.size(); i++) {
             ParsedActivity a = changed.get(i);
+            ParsedActivity before = original.get(a.name);
             String prefix = "activity." + i + ".";
             props.setProperty(prefix + "name", a.name);
             props.setProperty(prefix + "exported",
@@ -357,6 +444,38 @@ public final class ManifestPatch {
                     String.join(",", a.actions));
             props.setProperty(prefix + "categories",
                     String.join(",", a.categories));
+            props.setProperty(prefix + "launcherRemoved",
+                    Boolean.toString(before != null && before.isLauncher()
+                            && !a.isLauncher()));
+            int metaIndex = 0;
+            for (Map.Entry<String, String> entry
+                    : a.metaData.entrySet()) {
+                // Only persist meta-data the patch added/changed, so
+                // applying merges over the guest's own values.
+                if (before != null
+                        && entry.getValue().equals(
+                                before.metaData.get(entry.getKey()))
+                        && a.metaResourceKeys.contains(entry.getKey())
+                                == before.metaResourceKeys.contains(
+                                        entry.getKey())) {
+                    continue;
+                }
+                String metaPrefix = prefix + "meta." + metaIndex + ".";
+                props.setProperty(metaPrefix + "name", entry.getKey());
+                props.setProperty(metaPrefix + "value", entry.getValue());
+                props.setProperty(metaPrefix + "resource",
+                        Boolean.toString(a.metaResourceKeys.contains(
+                                entry.getKey())));
+                metaIndex++;
+            }
+            props.setProperty(prefix + "meta.count",
+                    Integer.toString(metaIndex));
+        }
+        props.setProperty("removed.count",
+                Integer.toString(removed.size()));
+        for (int i = 0; i < removed.size(); i++) {
+            props.setProperty("removed." + i + ".name",
+                    removed.get(i).name);
         }
         try {
             appDir.mkdirs();
@@ -366,12 +485,34 @@ public final class ManifestPatch {
         } catch (Exception e) {
             return "manifest: failed to store " + e.getMessage();
         }
-        StringBuilder summary = new StringBuilder("manifest: ");
+        List<String> lines = new ArrayList<>();
         for (ParsedActivity a : changed) {
-            summary.append(a.name)
-                    .append(a.isLauncher() ? " (LAUNCHER) " : " ");
+            ParsedActivity before = original.get(a.name);
+            if (a.name.equals(launcher)) {
+                lines.add("manifest: launcher activity registered: "
+                        + a.name);
+            } else if (before == null) {
+                lines.add("manifest: activity added: " + a.name);
+            } else if (before.isLauncher() && !a.isLauncher()) {
+                lines.add("manifest: launcher removed from: " + a.name);
+            }
+            for (Map.Entry<String, String> entry
+                    : a.metaData.entrySet()) {
+                if (before == null || !entry.getValue().equals(
+                        before.metaData.get(entry.getKey()))) {
+                    lines.add("manifest: meta-data " + entry.getKey()
+                            + "=" + entry.getValue() + " on " + a.name);
+                }
+            }
         }
-        return summary.toString().trim();
+        for (ParsedActivity a : removed) {
+            lines.add("manifest: activity removed: " + a.name);
+        }
+        if (lines.isEmpty()) {
+            lines.add("manifest: " + changed.size()
+                    + " activit(ies) changed");
+        }
+        return String.join("\n  ", lines);
     }
 
     public static Properties load(File appDir) {
@@ -392,26 +533,47 @@ public final class ManifestPatch {
      */
     public static boolean applyToPackage(BPackage pkg, Properties props) {
         if (props == null) return false;
-        int count = 0;
-        try {
-            count = Integer.parseInt(props.getProperty("count", "0"));
-        } catch (NumberFormatException ignored) {
-        }
+        int count = parseIntProp(props, "count");
+        int removedCount = parseIntProp(props, "removed.count");
         String launcher = props.getProperty("launcher", "");
         boolean changed = false;
+
+        // Activities the patch deleted from the manifest.
+        Set<String> removedNames = new LinkedHashSet<>();
+        for (int i = 0; i < removedCount; i++) {
+            String name = props.getProperty("removed." + i + ".name", "");
+            if (!name.isEmpty()) removedNames.add(name);
+        }
+        if (!removedNames.isEmpty()) {
+            Iterator<BPackage.Activity> it = pkg.activities.iterator();
+            while (it.hasNext()) {
+                BPackage.Activity a = it.next();
+                if (matchesActivityName(a, removedNames, pkg.packageName)) {
+                    it.remove();
+                    changed = true;
+                }
+            }
+        }
+
         for (int i = 0; i < count; i++) {
             String prefix = "activity." + i + ".";
             String name = props.getProperty(prefix + "name", "");
             if (name.isEmpty()) continue;
             BPackage.Activity existing = null;
             for (BPackage.Activity a : pkg.activities) {
-                if (name.equals(a.className)) { existing = a; break; }
+                if (matchesActivityName(a,
+                        java.util.Collections.singleton(name),
+                        pkg.packageName)) {
+                    existing = a;
+                    break;
+                }
             }
             List<String> actions = split(props.getProperty(
                     prefix + "actions", ""));
             List<String> categories = split(props.getProperty(
                     prefix + "categories", ""));
-            if (existing == null) {
+            BPackage.Activity activity = existing;
+            if (activity == null) {
                 ActivityInfo info = new ActivityInfo();
                 info.name = name;
                 info.packageName = pkg.packageName;
@@ -425,8 +587,7 @@ public final class ManifestPatch {
                 if (!label.isEmpty() && !label.startsWith("@")) {
                     info.nonLocalizedLabel = label;
                 }
-                BPackage.Activity activity =
-                        new BPackage.Activity(name, info);
+                activity = new BPackage.Activity(name, info);
                 activity.owner = pkg;
                 activity.intents = new ArrayList<>();
                 if (!actions.isEmpty() || !categories.isEmpty()) {
@@ -458,6 +619,53 @@ public final class ManifestPatch {
                 existing.intents.add(intentInfo);
                 changed = true;
             }
+
+            // Meta-data the patch added/changed on this activity.
+            // PackageManagerCompat copies Component.metaData into
+            // ActivityInfo.metaData, which is what a guest scanning
+            // getPackageInfo(GET_ACTIVITIES|GET_META_DATA) reads.
+            int metaCount = parseIntProp(props, prefix + "meta.count");
+            if (metaCount > 0) {
+                if (activity.metaData == null) {
+                    activity.metaData = new Bundle();
+                }
+                for (int m = 0; m < metaCount; m++) {
+                    String metaPrefix = prefix + "meta." + m + ".";
+                    String key = props.getProperty(
+                            metaPrefix + "name", "");
+                    if (key.isEmpty()) continue;
+                    String value = props.getProperty(
+                            metaPrefix + "value", "");
+                    boolean resource = Boolean.parseBoolean(
+                            props.getProperty(metaPrefix + "resource",
+                                    "false"));
+                    Object before = activity.metaData.get(key);
+                    putMetaData(activity.metaData, key, value, resource);
+                    if (!value.equals(String.valueOf(before))) {
+                        changed = true;
+                    }
+                }
+                if (activity.info != null) {
+                    activity.info.metaData = activity.metaData;
+                }
+            }
+
+            // The patch took MAIN/LAUNCHER away from this activity.
+            if (Boolean.parseBoolean(props.getProperty(
+                    prefix + "launcherRemoved", "false"))
+                    && activity.intents != null) {
+                for (BPackage.ActivityIntentInfo intent
+                        : activity.intents) {
+                    IntentFilter filter = intent.intentFilter;
+                    if (filter != null
+                            && filter.hasCategory(
+                                    Intent.CATEGORY_LAUNCHER)) {
+                        removeCategory(filter,
+                                Intent.CATEGORY_LAUNCHER);
+                        changed = true;
+                    }
+                }
+            }
         }
         // Strip MAIN/LAUNCHER from other activities so the patched
         // launcher wins, like a repacked APK would.
@@ -480,6 +688,76 @@ public final class ManifestPatch {
             }
         }
         return changed;
+    }
+
+    private static int parseIntProp(Properties props, String key) {
+        try {
+            return Integer.parseInt(props.getProperty(key, "0"));
+        } catch (NumberFormatException ignored) {
+            return 0;
+        }
+    }
+
+    private static boolean matchesActivityName(BPackage.Activity a,
+                                               Set<String> names,
+                                               String packageName) {
+        if (names.contains(a.className)) return true;
+        if (a.info != null) {
+            if (names.contains(a.info.name)) return true;
+            String target = a.info.targetActivity;
+            if (target != null && !target.isEmpty()
+                    && names.contains(qualify(target, packageName))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Put a manifest meta-data value into a Bundle with the type
+     * aapt would have given it: resource reference, boolean, integer,
+     * float, else string.
+     */
+    private static void putMetaData(Bundle bundle, String key,
+                                    String value, boolean resource) {
+        if (resource) {
+            Integer id = parseResourceId(value);
+            if (id != null) {
+                bundle.putInt(key, id);
+                return;
+            }
+        }
+        if ("true".equals(value) || "false".equals(value)) {
+            bundle.putBoolean(key, Boolean.parseBoolean(value));
+            return;
+        }
+        try {
+            bundle.putInt(key, Integer.decode(value));
+            return;
+        } catch (NumberFormatException ignored) {
+        }
+        if (value.matches("-?\\d+\\.\\d+([eE][+-]?\\d+)?")) {
+            try {
+                bundle.putFloat(key, Float.parseFloat(value));
+                return;
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        bundle.putString(key, value);
+    }
+
+    private static Integer parseResourceId(String value) {
+        if (value == null) return null;
+        String hex = value.trim();
+        if (hex.startsWith("@")) hex = hex.substring(1);
+        if (hex.startsWith("0x") || hex.startsWith("0X")) {
+            hex = hex.substring(2);
+        }
+        try {
+            return (int) Long.parseLong(hex, 16);
+        } catch (NumberFormatException e) {
+            return null;
+        }
     }
 
     private static void removeCategory(IntentFilter filter,

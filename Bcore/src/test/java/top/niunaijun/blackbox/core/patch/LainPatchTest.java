@@ -111,4 +111,146 @@ public class LainPatchTest {
         assertEquals(LainPatch.Kind.ADD_DEX, patch.rules.get(0).kind);
         assertEquals(LainPatch.Kind.EXECUTE_DEX, patch.rules.get(1).kind);
     }
+
+    private static LainPatch.Step manifestStep(String match,
+                                               String replace,
+                                               boolean regex) {
+        LainPatch.Step step = new LainPatch.Step();
+        step.type = "MATCH_REPLACE";
+        step.target = "AndroidManifest.xml";
+        step.match = match;
+        step.replace = replace;
+        step.regex = regex;
+        return step;
+    }
+
+    @Test
+    public void literalManifestMatchIgnoresIndentation()
+            throws Exception {
+        String manifest = "        <activity android:name=\".Main\">\n"
+                + "            <intent-filter>\n"
+                + "                <action android:name="
+                + "\"android.intent.action.MAIN\" />\n"
+                + "                <category android:name="
+                + "\"android.intent.category.LAUNCHER\" />\n"
+                + "            </intent-filter>\n"
+                + "        </activity>\n";
+        // Parser-trimmed literal, as a patch file produces it.
+        String match = "<intent-filter>\n"
+                + "<action android:name=\"android.intent.action.MAIN\" />\n"
+                + "<category android:name="
+                + "\"android.intent.category.LAUNCHER\" />\n"
+                + "</intent-filter>";
+        DexOverlayBuilder.ApplyResult result =
+                DexOverlayBuilder.applyMatchReplace(manifest,
+                        manifestStep(match,
+                                "<meta-data android:name=\"role\""
+                                        + " android:value=\"entry\" />",
+                                false), false);
+        assertEquals(1, result.count);
+        assertTrue(result.text.contains("role"));
+        assertFalse(result.text.contains("LAUNCHER"));
+    }
+
+    @Test
+    public void manifestRegexDotDoesNotCrossLines() {
+        String manifest = "<activity android:name=\".Main\">\n"
+                + "</activity>\n"
+                + "<activity android:name=\"com.google.ads.AdActivity\""
+                + ">\n</activity>\n"
+                + "<activity android:name=\".Settings\">\n"
+                + "</activity>\n"
+                + "<activity android:name="
+                + "\"com.mopub.mobileads.MoPubActivity\" />\n";
+        String multi = "<activity(.+)(\\.ads\\.|\\.mopub\\.mobileads\\.)"
+                + ".*[^/]>[\\s\\S]*?/activity>";
+        DexOverlayBuilder.ApplyResult result =
+                DexOverlayBuilder.applyMatchReplace(manifest,
+                        manifestStep(multi, "", true), false);
+        assertEquals(1, result.count);
+        assertTrue(result.text.contains(".Main"));
+        assertTrue(result.text.contains(".Settings"));
+        assertFalse(result.text.contains("AdActivity"));
+
+        String single = "<activity(.+)(\\.ads\\.|\\.mopub\\.mobileads\\.)"
+                + ".*\\/>";
+        result = DexOverlayBuilder.applyMatchReplace(result.text,
+                manifestStep(single, "", true), false);
+        assertEquals(1, result.count);
+        assertFalse(result.text.contains("MoPubActivity"));
+        assertTrue(result.text.contains(".Main"));
+    }
+
+    @Test
+    public void storeDiffRecordsMetaLauncherRemovalAndRemoved()
+            throws Exception {
+        String original = "<manifest>\n    <application>\n"
+                + "        <activity android:name=\".Main\">\n"
+                + "            <intent-filter>\n"
+                + "                <action android:name="
+                + "\"android.intent.action.MAIN\" />\n"
+                + "                <category android:name="
+                + "\"android.intent.category.LAUNCHER\" />\n"
+                + "            </intent-filter>\n"
+                + "        </activity>\n"
+                + "        <activity android:name="
+                + "\"com.google.ads.AdActivity\" />\n"
+                + "    </application>\n</manifest>\n";
+        String patched = "<manifest>\n    <application>\n"
+                + "        <activity android:name=\".Main\">\n"
+                + "            <meta-data\n"
+                + "                android:name=\"role\"\n"
+                + "                android:value=\"entry\" >\n"
+                + "            </meta-data>\n"
+                + "        </activity>\n"
+                + "        <activity android:name="
+                + "\"com.patch.login.MainActivity\" >\n"
+                + "            <intent-filter>\n"
+                + "                <action android:name="
+                + "\"android.intent.action.MAIN\" />\n"
+                + "                <category android:name="
+                + "\"android.intent.category.LAUNCHER\" />\n"
+                + "            </intent-filter>\n"
+                + "        </activity>\n"
+                + "    </application>\n</manifest>\n";
+        java.io.File dir = java.nio.file.Files
+                .createTempDirectory("lainpatch-test").toFile();
+        String summary = ManifestPatch.storeDiff(dir, "com.example",
+                original, patched);
+        assertTrue(summary, summary.contains(
+                "launcher activity registered: "
+                        + "com.patch.login.MainActivity"));
+        assertTrue(summary, summary.contains("meta-data role=entry on "
+                + "com.example.Main"));
+        assertTrue(summary, summary.contains(
+                "activity removed: com.google.ads.AdActivity"));
+        java.util.Properties props = ManifestPatch.load(dir);
+        assertEquals("com.patch.login.MainActivity",
+                props.getProperty("launcher"));
+        assertEquals("1", props.getProperty("removed.count"));
+        assertEquals("com.google.ads.AdActivity",
+                props.getProperty("removed.0.name"));
+        boolean sawMeta = false;
+        boolean sawLauncherRemoved = false;
+        int count = Integer.parseInt(props.getProperty("count", "0"));
+        for (int i = 0; i < count; i++) {
+            String prefix = "activity." + i + ".";
+            if ("true".equals(props.getProperty(
+                    prefix + "launcherRemoved"))) {
+                sawLauncherRemoved = true;
+            }
+            int metaCount = Integer.parseInt(
+                    props.getProperty(prefix + "meta.count", "0"));
+            for (int m = 0; m < metaCount; m++) {
+                if ("role".equals(props.getProperty(
+                        prefix + "meta." + m + ".name"))
+                        && "entry".equals(props.getProperty(
+                                prefix + "meta." + m + ".value"))) {
+                    sawMeta = true;
+                }
+            }
+        }
+        assertTrue(sawMeta);
+        assertTrue(sawLauncherRemoved);
+    }
 }

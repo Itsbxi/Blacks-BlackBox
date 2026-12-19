@@ -35,7 +35,7 @@ dropped.
 | `[ADD_FILES]` with a `.dex` source | ✅ Dex prepended to the guest classloader |
 | `[EXECUTE_DEX]` | ✅ Script dex loaded (guest classloader as parent), `MAIN_CLASS.ENTRANCE(String, String, String, String)` called with package, source dir, data dir, `PARAM` |
 | `[MATCH_REPLACE]` arbitrary smali rewrites | ✅ Dex overlay (phase 2): targeted classes disassembled, edited, assembled into a small overlay dex prepended before `makeApplication`; guest APK untouched |
-| `[MATCH_REPLACE]` resource/asset/manifest rewrites | ⚠️ Reported unsupported (needs rebuild) |
+| `[MATCH_REPLACE]` manifest rewrites | ✅ Rules run on the decoded binary manifest (empty elements self-closing, `.` does not cross lines in regex rules, literal blocks match indentation-insensitively); added/removed activities, launcher changes and activity `<meta-data>` are merged into the virtual package manager. Resource/asset text rewrites go to the overlay assets zip |
 | `[ADD_FILES]` any file / zip extract, `[MERGE]` zip | ✅ Phase 3: dex/smali/native-lib injection, other entries via overlay assets zip (`addAssetPath`) |
 | `[REMOVE_FILES]` | ⚠️ Phase 3 best effort: empty shadow entry in overlay assets zip; smali class removal skipped/logged |
 | `[MATCH_ASSIGN]`, `[MATCH_GOTO]`, `[GOTO]`, `[DUMMY]` | ✅ Phase 3: ordered script execution with variables and branching |
@@ -129,7 +129,10 @@ extracted with zip-slip protection.
    classes on first launch (cached afterwards), so first launch of a
    large app with overlay rules can be slow.
 2. `field`/`freeze` only cover static fields in v1.
-3. Binary AndroidManifest.xml / resources.arsc edits are phase 4;
-   asset/res overlay precedence depends on AssetManager ordering.
+3. Binary resources.arsc edits are not done yet (merged `res/`
+   layouts with new resource IDs will not resolve); asset/res
+   overlay precedence depends on AssetManager ordering. Overlay
+   caches are keyed by engine version, so engine changes rebuild
+   instead of reusing a stale overlay.
 4. Not yet device-tested; CI build + on-device test with a real patch
    pack are required before merging to `main`.

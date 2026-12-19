@@ -68,7 +68,7 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
 
     final Map<String, BPackageSettings> mPackages = mSettings.mPackages;
     final Object mInstallLock = new Object();
-    private final Map<String, Long> mManifestPatchApplied =
+    private final Map<String, String> mManifestPatchApplied =
             new java.util.HashMap<>();
 
     /** Merge LainPatch manifest activities into a virtual package. */
@@ -77,20 +77,23 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
         try {
             File file = new File(PatchStore.appDir(userId, packageName),
                     ManifestPatch.FILE_NAME);
-            long stamp = file.isFile() ? file.lastModified() : 0L;
+            String stamp = file.isFile()
+                    ? file.lastModified() + ":" + file.length() : "";
             String key = userId + ":" + packageName;
             synchronized (mPackages) {
-                Long applied = mManifestPatchApplied.get(key);
-                if (applied != null && applied == stamp) return;
+                if (stamp.equals(mManifestPatchApplied.get(key))) return;
                 BPackageSettings ps = mPackages.get(packageName);
                 if (ps == null || ps.pkg == null) return;
-                if (stamp != 0L) {
+                if (!stamp.isEmpty()) {
                     java.util.Properties props = ManifestPatch.load(
                             PatchStore.appDir(userId, packageName));
-                    if (ManifestPatch.applyToPackage(ps.pkg, props)) {
-                        mComponentResolver.removeAllComponents(ps.pkg);
-                        mComponentResolver.addAllComponents(ps.pkg);
-                    }
+                    // Unregister first: applyToPackage deletes
+                    // removed activities from pkg.activities, so
+                    // removing afterwards would leave them in the
+                    // resolver. Re-register the mutated package.
+                    mComponentResolver.removeAllComponents(ps.pkg);
+                    ManifestPatch.applyToPackage(ps.pkg, props);
+                    mComponentResolver.addAllComponents(ps.pkg);
                 }
                 mManifestPatchApplied.put(key, stamp);
             }
@@ -137,10 +140,11 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
             }
             return null;
         }
+        ensureManifestPatch(packageName, userId);
         flags = updateFlags(flags, userId);
-        
+
         synchronized (mPackages) {
-            
+
             BPackageSettings ps = mPackages.get(packageName);
             if (ps != null) {
                 BPackage p = ps.pkg;
@@ -348,6 +352,10 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
             return null;
         }
 
+        // A guest scanning its own activities/meta-data (e.g. a
+        // LainPatch login screen looking for role=entry) must see
+        // the manifest patch even if nothing queried intents first.
+        ensureManifestPatch(packageName, userId);
         flags = updateFlags(flags, userId);
         BPackageSettings ps = null;
         
