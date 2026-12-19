@@ -98,6 +98,11 @@ public final class RuntimePatchEngine {
                     report.add("  parse error: " + error);
                 }
                 for (LainPatch.Rule rule : patch.rules) {
+                    if (rule.kind == LainPatch.Kind.OVERLAY) {
+                        // Applied earlier, before makeApplication, by
+                        // DexOverlayBuilder; see overlay log below.
+                        continue;
+                    }
                     try {
                         applyRule(rule, application, info.dir, loader,
                                 xposed, freezes);
@@ -126,6 +131,13 @@ public final class RuntimePatchEngine {
 
     private static void finish(int userId, String packageName,
                                List<String> report) {
+        String overlayLog = PatchStore.readOverlayLog(userId, packageName);
+        if (!overlayLog.isEmpty()) {
+            report.add("--- dex overlay (phase 2) ---");
+            for (String line : overlayLog.split("\\n")) {
+                if (!line.trim().isEmpty()) report.add(line);
+            }
+        }
         StringBuilder text = new StringBuilder();
         for (String line : report) {
             Log.i(TAG, line);
@@ -246,6 +258,13 @@ public final class RuntimePatchEngine {
      */
     private static void injectDex(Application application, ClassLoader loader,
                                   java.io.File dex) throws Exception {
+        injectDexFile(application, loader, dex);
+    }
+
+    /** Prepend a dex file to a guest classloader (overlay + ADD_FILES). */
+    public static void injectDexFile(android.content.Context context,
+                                     ClassLoader loader,
+                                     java.io.File dex) throws Exception {
         Object pathList = getField(loader, "pathList");
         if (pathList == null) {
             throw new IllegalStateException("Guest classloader has no pathList");
@@ -255,7 +274,7 @@ public final class RuntimePatchEngine {
         List<java.io.IOException> suppressed = new ArrayList<>();
         java.io.File optimizedDir = null;
         try {
-            optimizedDir = application.getCodeCacheDir();
+            optimizedDir = context.getCodeCacheDir();
         } catch (Throwable ignored) {
         }
         Object[] newElements = makeDexElements(pathList, files,

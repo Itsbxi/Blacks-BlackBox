@@ -61,6 +61,21 @@ public class LainPatchTest {
     }
 
     @Test
+    public void arbitrarySmaliReplaceBecomesOverlayRule() {
+        String text = "[MATCH_REPLACE]\n"
+                + "TARGET:\n    smali/com/example/Ads.smali\n"
+                + "MATCH:\n    invoke-virtual {p0}, "
+                + "Lcom/example/Ads;->load()V\n"
+                + "REGEX:\n    false\n"
+                + "REPLACE:\n    nop\n"
+                + "[/MATCH_REPLACE]\n";
+        LainPatch patch = LainPatch.parse(text);
+        assertEquals(1, patch.rules.size());
+        assertEquals(LainPatch.Kind.OVERLAY, patch.rules.get(0).kind);
+        assertTrue(patch.unsupported.isEmpty());
+    }
+
+    @Test
     public void addDexAndExecuteDexBecomeRules() {
         String text = "[ADD_FILES]\nSOURCE:\n    mod.dex\n"
                 + "TARGET:\n    classes2.dex\n[/ADD_FILES]\n"

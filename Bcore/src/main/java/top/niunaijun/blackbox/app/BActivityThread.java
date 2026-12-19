@@ -68,6 +68,7 @@ import top.niunaijun.blackbox.core.IOCore;
 import top.niunaijun.blackbox.core.NativeCore;
 import top.niunaijun.blackbox.core.xposed.SuAuthorizationHooks;
 import top.niunaijun.blackbox.core.xposed.VirtualRootManager;
+import top.niunaijun.blackbox.core.patch.DexOverlayBuilder;
 import top.niunaijun.blackbox.core.env.VirtualRuntime;
 import top.niunaijun.blackbox.core.system.user.BUserHandle;
 import top.niunaijun.blackbox.entity.AppConfig;
@@ -475,6 +476,18 @@ public class BActivityThread extends IBActivityThread.Stub {
             injectDisguisedDexLibraries(guestCl, applicationInfo, packageContext);
         } catch (Throwable t) {
             Slog.w(TAG, "Disguised-dex injection failed for " + packageName, t);
+        }
+
+        // LainPatch phase 2 (dex overlay): prepend patched-class dex
+        // before makeApplication so no guest class loads unpatched.
+        // No-op unless the app has enabled overlay patches + Virtual
+        // Root; baseline guests keep exact startup behaviour.
+        try {
+            ClassLoader guestCl = BRLoadedApk.get(loadedApk).getClassLoader();
+            DexOverlayBuilder.installIfEnabled(applicationInfo, packageName,
+                    virtualUserId, guestCl, packageContext);
+        } catch (Throwable t) {
+            Slog.w(TAG, "LainPatch overlay failed for " + packageName, t);
         }
 
         int targetSdkVersion = applicationInfo.targetSdkVersion;

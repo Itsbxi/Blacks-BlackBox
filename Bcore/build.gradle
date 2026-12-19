@@ -96,6 +96,14 @@ dependencies {
 
     implementation 'com.moandjiezana.toml:toml4j:0.7.2'
 
+    // LainPatch phase 2 (dex overlay): disassemble targeted guest
+    // classes, apply APK Editor MATCH_REPLACE smali edits, assemble a
+    // small overlay dex prepended to the guest classloader. The guest
+    // APK file itself is never modified or re-signed.
+    implementation 'com.android.tools.smali:smali-dexlib2:3.0.9'
+    implementation 'com.android.tools.smali:smali-baksmali:3.0.9'
+    implementation 'com.android.tools.smali:smali:3.0.9'
+
     implementation 'com.github.tiann:FreeReflection:3.2.2'
 
 

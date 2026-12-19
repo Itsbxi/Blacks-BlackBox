@@ -34,7 +34,8 @@ dropped.
 | `[MATCH_REPLACE]` stubbing a whole method to a constant (`const`/`const-string` + return, or `return-void`) in a `smali/.../*.smali` target | ✅ Method hook returning that constant |
 | `[ADD_FILES]` with a `.dex` source | ✅ Dex prepended to the guest classloader |
 | `[EXECUTE_DEX]` | ✅ Script dex loaded (guest classloader as parent), `MAIN_CLASS.ENTRANCE(String, String, String, String)` called with package, source dir, data dir, `PARAM` |
-| `[MATCH_REPLACE]` arbitrary smali/resource rewrites | ⚠️ Reported unsupported (needs rebuild) |
+| `[MATCH_REPLACE]` arbitrary smali rewrites | ✅ Dex overlay (phase 2): targeted classes disassembled, edited, assembled into a small overlay dex prepended before `makeApplication`; guest APK untouched |
+| `[MATCH_REPLACE]` resource/asset/manifest rewrites | ⚠️ Reported unsupported (needs rebuild) |
 | `[ADD_FILES]` non-dex files, `[REMOVE_FILES]`, `[MERGE]` | ⚠️ Reported unsupported (needs rebuild); pack files are kept on disk for a future dex-overlay phase |
 | `[MATCH_ASSIGN]`, `[MATCH_GOTO]`, `[GOTO]`, `[DUMMY]` | ⚠️ Branching/variables not evaluated; following rules still run |
 | `[PACKAGE]` | ✅ Package, `*`, or comma-separated list; mismatched patches are rejected on import |
@@ -98,9 +99,9 @@ extracted with zip-slip protection.
 
 ## Known limits / next phases
 
-1. Arbitrary smali `MATCH_REPLACE` (mid-method edits, invoke removal)
-   needs a dex-overlay phase: extract guest dex, patch, prepend patched
-   dex — still no APK rebuild. That is the planned phase 2.
+1. Dex overlay disassembles whole guest dex files containing targeted
+   classes on first launch (cached afterwards), so first launch of a
+   large app with overlay rules can be slow.
 2. `field`/`freeze` only cover static fields in v1.
 3. Resource/asset/manifest edits cannot apply at runtime.
 4. Not yet device-tested; CI build + on-device test with a real patch

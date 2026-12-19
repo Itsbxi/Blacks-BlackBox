@@ -51,7 +51,11 @@ import java.util.regex.Pattern;
  */
 public final class LainPatch {
 
-    public enum Kind { RETURN, NOP, ARG, FIELD, FREEZE, ADD_DEX, EXECUTE_DEX }
+    public enum Kind {
+        RETURN, NOP, ARG, FIELD, FREEZE, ADD_DEX, EXECUTE_DEX,
+        /** Smali MATCH_REPLACE applied via dex overlay (phase 2). */
+        OVERLAY
+    }
 
     public static final class Rule {
         public final Kind kind;
@@ -75,7 +79,17 @@ public final class LainPatch {
             this.sourceLine = sourceLine;
         }
 
+        // OVERLAY payload (null for other kinds).
+        public String overlayTarget;
+        public String overlayMatch;
+        public String overlayReplace;
+        public boolean overlayRegex;
+
         public String describe() {
+            if (kind == Kind.OVERLAY) {
+                return "overlay " + overlayTarget
+                        + (overlayRegex ? " (regex)" : "");
+            }
             if (kind == Kind.ADD_DEX) return "add_dex " + memberName;
             if (kind == Kind.EXECUTE_DEX) {
                 return "execute_dex " + memberName + " " + className
@@ -333,20 +347,23 @@ public final class LainPatch {
         String className = classNameFromSmaliTarget(target);
         MethodSig sig = findMethodSig(replace);
         if (sig == null) sig = findMethodSig(match);
+        boolean smaliTarget = target.replace('\\', '/').contains("smali");
         if (className == null || sig == null) {
-            unsupported.add(label + " MATCH_REPLACE target=" + target
-                    + " (only whole-method constant stubs in a smali "
-                    + "target translate to a runtime hook)");
+            if (smaliTarget && !match.isEmpty()) {
+                addOverlayRule(label, block, target, match, replace);
+            } else {
+                unsupported.add(label + " MATCH_REPLACE target=" + target
+                        + " (non-smali target; resource/asset edits need "
+                        + "an APK rebuild)");
+            }
             return;
         }
         String body = methodBody(replace);
         if (body == null) body = replace;
         ConstantReturn constant = parseConstantReturn(body, sig.descriptor);
         if (constant == null) {
-            unsupported.add(label + " MATCH_REPLACE " + className + "#"
-                    + sig.name + sig.descriptor
-                    + " (replacement body is not a constant return; "
-                    + "arbitrary smali rewrites need an APK rebuild)");
+            // Arbitrary smali rewrite: dex overlay phase 2.
+            addOverlayRule(label, block, target, match, replace);
             return;
         }
         if (constant.isVoid) {
@@ -356,6 +373,17 @@ public final class LainPatch {
             rules.add(new Rule(Kind.RETURN, className, sig.name,
                     sig.descriptor, -1, constant.valueText, label));
         }
+    }
+
+    private void addOverlayRule(String label, Map<String, String> block,
+                                String target, String match, String replace) {
+        Rule rule = new Rule(Kind.OVERLAY, "", label, "", -1, null, label);
+        rule.overlayTarget = target;
+        rule.overlayMatch = match;
+        rule.overlayReplace = replace;
+        rule.overlayRegex = "true".equalsIgnoreCase(
+                firstLine(value(block, "REGEX")));
+        rules.add(rule);
     }
 
     private static String unescape(String text) {

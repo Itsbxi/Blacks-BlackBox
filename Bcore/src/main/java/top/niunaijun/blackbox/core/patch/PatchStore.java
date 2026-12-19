@@ -290,6 +290,28 @@ public final class PatchStore {
         }
     }
 
+    public static void writeOverlayLog(int userId, String packageName,
+                                       String log) {
+        try {
+            File dir = appDir(userId, packageName);
+            dir.mkdirs();
+            writeBytes(new File(dir, "overlay.log"),
+                    log.getBytes(StandardCharsets.UTF_8));
+        } catch (Throwable t) {
+            Log.w(TAG, "Cannot write overlay log", t);
+        }
+    }
+
+    public static String readOverlayLog(int userId, String packageName) {
+        File logFile = new File(appDir(userId, packageName), "overlay.log");
+        if (!logFile.isFile()) return "";
+        try (InputStream in = new FileInputStream(logFile)) {
+            return new String(readAll(in, 256 * 1024), StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            return "";
+        }
+    }
+
     public static String readApplyLog(int userId, String packageName) {
         File logFile = new File(appDir(userId, packageName), "apply.log");
         if (!logFile.isFile()) return "";
