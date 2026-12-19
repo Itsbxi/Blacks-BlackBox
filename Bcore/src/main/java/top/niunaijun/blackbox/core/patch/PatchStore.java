@@ -263,10 +263,15 @@ public final class PatchStore {
         try (FileOutputStream out = new FileOutputStream(metaFile)) {
             props.store(out, "LainPatch");
         }
+        // Manifest activities are rebuilt on next overlay build.
+        new File(appDir(userId, packageName),
+                ManifestPatch.FILE_NAME).delete();
     }
 
     public static boolean delete(int userId, String packageName, String patchId) {
         File dir = new File(appDir(userId, packageName), sanitize(patchId));
+        new File(appDir(userId, packageName),
+                ManifestPatch.FILE_NAME).delete();
         return deleteRecursively(dir);
     }
 

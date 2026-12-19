@@ -543,10 +543,11 @@ public final class LainPatch {
         if (className == null || sig == null) {
             if (smaliTarget && !match.isEmpty()) {
                 addOverlayRule(label, block, target, match, replace);
-            } else if (target.contains("AndroidManifest")
-                    || target.endsWith(".arsc")) {
+            } else if (target.contains("AndroidManifest")) {
+                addOverlayRule(label, block, target, match, replace);
+            } else if (target.endsWith(".arsc")) {
                 unsupported.add(label + " MATCH_REPLACE target=" + target
-                        + " (binary XML/arsc editing is phase 4)");
+                        + " (resources.arsc editing not supported yet)");
             }
             // Other text targets (assets/, res/raw/) run as steps.
             return;

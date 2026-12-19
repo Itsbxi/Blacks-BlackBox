@@ -143,7 +143,7 @@ public final class DexOverlayBuilder {
             } else {
                 cacheDir.mkdirs();
                 writeText(building, "building");
-                build(info, appDir, cacheDir, patches, report);
+                build(info, appDir, cacheDir, patches, report, packageName);
                 writeText(marker, "ok");
                 building.delete();
             }
@@ -255,15 +255,22 @@ public final class DexOverlayBuilder {
         Set<String> disassembled = new LinkedHashSet<>();
         List<File> guestDexFiles;
         List<String> report;
+        String manifestOriginal;
+        String manifestPatched;
+        File appDir;
+        String packageName;
     }
 
     private static void build(ApplicationInfo info, File appDir,
                               File cacheDir, List<PatchSteps> patches,
-                              List<String> report) throws Exception {
+                              List<String> report, String packageName)
+            throws Exception {
         Work work = new Work();
         work.info = info;
         work.cacheDir = cacheDir;
         work.report = report;
+        work.appDir = appDir;
+        work.packageName = packageName;
         File workDir = new File(cacheDir, "work");
         work.smaliRoot = new File(workDir, "smali");
         work.smaliRoot.mkdirs();
@@ -272,6 +279,12 @@ public final class DexOverlayBuilder {
         for (PatchSteps patch : patches) {
             report.add("Patch '" + patch.info.name + "':");
             executeSteps(work, patch);
+        }
+        if (work.manifestPatched != null) {
+            report.add("  " + ManifestPatch.storeDiff(appDir, packageName,
+                    work.manifestOriginal, work.manifestPatched));
+        } else {
+            new File(appDir, ManifestPatch.FILE_NAME).delete();
         }
 
         // Assemble patched + added smali into overlay dex.
@@ -522,9 +535,29 @@ public final class DexOverlayBuilder {
                     + (replacements == 0 ? "  <-- NO MATCH" : ""));
             return;
         }
-        if (target.contains("AndroidManifest") || target.endsWith(".arsc")) {
+        if (target.contains("AndroidManifest")) {
+            if (work.manifestPatched == null) {
+                byte[] manifest = readGuestEntry(work.info,
+                        "AndroidManifest.xml");
+                if (manifest == null) {
+                    work.report.add("  " + step.describe()
+                            + ": AndroidManifest.xml not in guest APK");
+                    return;
+                }
+                work.manifestOriginal = ManifestPatch.decodeAxml(manifest);
+                work.manifestPatched = work.manifestOriginal;
+            }
+            ApplyResult result = applyMatchReplace(
+                    work.manifestPatched, effective);
+            if (result.count > 0) work.manifestPatched = result.text;
+            work.report.add("  " + step.describe() + ": " + result.count
+                    + " replacement(s) in decoded manifest"
+                    + (result.count == 0 ? "  <-- NO MATCH" : ""));
+            return;
+        }
+        if (target.endsWith(".arsc")) {
             work.report.add("  " + step.describe()
-                    + ": binary XML/arsc editing not supported (phase 4)");
+                    + ": resources.arsc editing not supported yet");
             return;
         }
         // Text entry inside the APK (assets/, res/raw/, ...).

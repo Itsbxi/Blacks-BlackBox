@@ -37,6 +37,8 @@ import black.android.content.pm.BRApplicationInfoL;
 import top.niunaijun.blackbox.BlackBoxCore;
 import top.niunaijun.blackbox.core.GmsCore;
 import top.niunaijun.blackbox.core.env.BEnvironment;
+import top.niunaijun.blackbox.core.patch.ManifestPatch;
+import top.niunaijun.blackbox.core.patch.PatchStore;
 import top.niunaijun.blackbox.core.system.BProcessManagerService;
 import top.niunaijun.blackbox.core.system.ISystemService;
 import top.niunaijun.blackbox.core.system.ProcessRecord;
@@ -66,6 +68,37 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
 
     final Map<String, BPackageSettings> mPackages = mSettings.mPackages;
     final Object mInstallLock = new Object();
+    private final Map<String, Long> mManifestPatchApplied =
+            new java.util.HashMap<>();
+
+    /** Merge LainPatch manifest activities into a virtual package. */
+    private void ensureManifestPatch(String packageName, int userId) {
+        if (packageName == null) return;
+        try {
+            File file = new File(PatchStore.appDir(userId, packageName),
+                    ManifestPatch.FILE_NAME);
+            long stamp = file.isFile() ? file.lastModified() : 0L;
+            String key = userId + ":" + packageName;
+            synchronized (mPackages) {
+                Long applied = mManifestPatchApplied.get(key);
+                if (applied != null && applied == stamp) return;
+                BPackageSettings ps = mPackages.get(packageName);
+                if (ps == null || ps.pkg == null) return;
+                if (stamp != 0L) {
+                    java.util.Properties props = ManifestPatch.load(
+                            PatchStore.appDir(userId, packageName));
+                    if (ManifestPatch.applyToPackage(ps.pkg, props)) {
+                        mComponentResolver.removeAllComponents(ps.pkg);
+                        mComponentResolver.addAllComponents(ps.pkg);
+                    }
+                }
+                mManifestPatchApplied.put(key, stamp);
+            }
+        } catch (Throwable t) {
+            Slog.w(TAG, "LainPatch manifest merge failed for "
+                    + packageName, t);
+        }
+    }
 
     public static BPackageManagerService get() {
         return sService;
@@ -247,6 +280,11 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
 
     private List<ResolveInfo> queryIntentActivities(Intent intent,
                                                     String resolvedType, int flags, int userId) {
+        ensureManifestPatch(intent.getPackage() != null
+                ? intent.getPackage()
+                : intent.getComponent() != null
+                        ? intent.getComponent().getPackageName() : null,
+                userId);
         ComponentName comp = intent.getComponent();
         if (comp == null) {
             if (intent.getSelector() != null) {
@@ -356,6 +394,7 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
     @Override
     public ActivityInfo getActivityInfo(ComponentName component, int flags, int userId) {
         if (!sUserManager.exists(userId)) return null;
+        ensureManifestPatch(component.getPackageName(), userId);
         synchronized (mPackages) {
             BPackage.Activity a = mComponentResolver.getActivity(component);
 
@@ -449,6 +488,10 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
     public List<ResolveInfo> queryIntentActivities(Intent intent, int flags, String resolvedType, int userId) throws RemoteException {
         if (!sUserManager.exists(userId)) return Collections.emptyList();
         final String pkgName = intent.getPackage();
+        ensureManifestPatch(pkgName != null ? pkgName
+                : intent.getComponent() != null
+                        ? intent.getComponent().getPackageName() : null,
+                userId);
         ComponentName comp = intent.getComponent();
         if (comp == null) {
             if (intent.getSelector() != null) {

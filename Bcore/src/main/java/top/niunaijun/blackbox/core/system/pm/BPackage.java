@@ -245,6 +245,13 @@ public class BPackage implements Parcelable {
             }
         }
 
+        /** Synthetic activity added by a LainPatch manifest edit. */
+        public Activity(String className, ActivityInfo info) {
+            super(className);
+            this.info = info;
+            this.intents = new ArrayList<>();
+        }
+
         public Activity(Parcel parcel) {
             super(parcel);
             this.info = parcel.readParcelable(ActivityInfo.class.getClassLoader());
@@ -402,6 +409,10 @@ public class BPackage implements Parcelable {
         public ActivityIntentInfo(IntentInfo intentInfo) {
             super(intentInfo);
         }
+
+        public ActivityIntentInfo(IntentFilter intentFilter) {
+            super(intentFilter);
+        }
     }
 
     public static class ServiceIntentInfo extends IntentInfo {
@@ -487,6 +498,12 @@ public class BPackage implements Parcelable {
             this.banner = intentInfo.banner;
         }
 
+        public IntentInfo(IntentFilter intentFilter) {
+            this.intentFilter = intentFilter;
+            this.hasDefault = intentFilter.hasCategory(
+                    android.content.Intent.CATEGORY_DEFAULT);
+        }
+
         public IntentInfo(IntentInfo intentInfo) {
             this.intentFilter = intentInfo.intentFilter;
             this.hasDefault = intentInfo.hasDefault;
@@ -546,6 +563,10 @@ public class BPackage implements Parcelable {
         public Component(Parcel parcel) {
             this.className = parcel.readString();
             this.metaData = parcel.readBundle(Bundle.class.getClassLoader());
+        }
+
+        public Component(String className) {
+            this.className = className;
         }
 
         public Component(PackageParser.Component<?> component) {
