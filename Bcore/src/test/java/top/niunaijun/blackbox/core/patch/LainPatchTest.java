@@ -80,6 +80,26 @@ public class LainPatchTest {
     }
 
     @Test
+    public void phase4SwapHookRules() {
+        String text = "callswap com.example.Ads#show()V"
+                + " -> com.example.Noop#nothing()V\n"
+                + "keyswap \"is_premium\" -> \"premium_unlocked\"\n"
+                + "fieldswap com.example.Flags#FREE:Z"
+                + " <-> com.example.Flags#PRO:Z\n"
+                + "starthook com.example.License#check()Z = return true\n"
+                + "addfile extra.dat -> assets/extra.dat\n";
+        LainPatch patch = LainPatch.parse(text);
+        assertEquals(4, patch.rules.size());
+        assertEquals(LainPatch.Kind.CALL_SWAP, patch.rules.get(0).kind);
+        assertEquals(LainPatch.Kind.KEY_SWAP, patch.rules.get(1).kind);
+        assertEquals("is_premium", patch.rules.get(1).keyFrom);
+        assertEquals(LainPatch.Kind.FIELD_SWAP, patch.rules.get(2).kind);
+        assertEquals(LainPatch.Kind.START_HOOK, patch.rules.get(3).kind);
+        assertEquals(1, patch.steps.size());
+        assertEquals("ADD_FILES", patch.steps.get(0).type);
+    }
+
+    @Test
     public void addDexAndExecuteDexBecomeRules() {
         String text = "[ADD_FILES]\nSOURCE:\n    mod.dex\n"
                 + "TARGET:\n    classes2.dex\n[/ADD_FILES]\n"

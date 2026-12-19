@@ -68,6 +68,31 @@ freeze com.example.Game#coins:I = 9999
 - `freeze` — set a static field and re-apply it every 500 ms
   (GameGuardian freeze).
 
+## Phase 4 swap/hook rules
+
+```txt
+addfile extra.dat -> assets/extra.dat
+callswap com.example.Ads#show()V -> com.example.Noop#nothing()V
+keyswap "is_premium" -> "premium_unlocked"
+fieldswap com.example.Flags#FREE:Z <-> com.example.Flags#PRO:Z
+starthook com.example.App#onCreate()V
+starthook com.example.License#check()Z = return true
+```
+
+Block forms also work: `[ADD_FILE]`, `[CALL_SWAP]`, `[KEY_SWAP]`,
+`[FIELD_SWAP]`, `[START_HOOK]` with `FROM:`/`TO:` (or `TARGET:`/
+`ACTION:` for start hook, `SOURCE:`/`TARGET:` for add file).
+
+- **Add file** — same engine as `ADD_FILES` (dex/smali/lib/assets).
+- **Call swap** — calls to the source method execute the target
+  method instead (same arguments; instance targets need a compatible
+  receiver).
+- **Key swap** — SharedPreferences and HashMap key lookups for the
+  old key are redirected to the new key.
+- **Field swap** — two static fields exchange values at launch.
+- **Start hook** — hook a method's entry: log first fire, optionally
+  `= nop` or `= return <value>`; without an action the original runs.
+
 Types use JVM descriptors (`Z B C S I J F D V`, `Ljava/lang/String;`, `[I`).
 Values: `true`/`false`, `null`, integers (decimal or `0x…`), decimals,
 `"strings"`.

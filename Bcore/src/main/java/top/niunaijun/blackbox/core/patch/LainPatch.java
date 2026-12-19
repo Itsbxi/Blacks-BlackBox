@@ -54,7 +54,9 @@ public final class LainPatch {
     public enum Kind {
         RETURN, NOP, ARG, FIELD, FREEZE, ADD_DEX, EXECUTE_DEX,
         /** Smali MATCH_REPLACE applied via dex overlay (phase 2). */
-        OVERLAY
+        OVERLAY,
+        // Phase 4 swap/hook rules.
+        CALL_SWAP, KEY_SWAP, FIELD_SWAP, START_HOOK
     }
 
     public static final class Rule {
@@ -79,6 +81,14 @@ public final class LainPatch {
             this.sourceLine = sourceLine;
         }
 
+        // Phase 4 payload: swap target / key pair / start-hook action.
+        public String swapClassName;
+        public String swapMemberName;
+        public String swapDescriptor;
+        public String keyFrom;
+        public String keyTo;
+        public String startAction;
+
         // OVERLAY payload (null for other kinds).
         public String overlayTarget;
         public String overlayMatch;
@@ -86,6 +96,24 @@ public final class LainPatch {
         public boolean overlayRegex;
 
         public String describe() {
+            if (kind == Kind.CALL_SWAP) {
+                return "callswap " + className + "#" + memberName + descriptor
+                        + " -> " + swapClassName + "#" + swapMemberName
+                        + swapDescriptor;
+            }
+            if (kind == Kind.FIELD_SWAP) {
+                return "fieldswap " + className + "#" + memberName + ":"
+                        + descriptor + " <-> " + swapClassName + "#"
+                        + swapMemberName + ":" + swapDescriptor;
+            }
+            if (kind == Kind.KEY_SWAP) {
+                return "keyswap \"" + keyFrom + "\" -> \"" + keyTo + "\"";
+            }
+            if (kind == Kind.START_HOOK) {
+                return "starthook " + className + "#" + memberName
+                        + descriptor + (startAction == null
+                        || startAction.isEmpty() ? "" : " = " + startAction);
+            }
             if (kind == Kind.OVERLAY) {
                 return "overlay " + overlayTarget
                         + (overlayRegex ? " (regex)" : "");
@@ -231,7 +259,8 @@ public final class LainPatch {
 
     private static final Pattern BLOCK_KEY = Pattern.compile(
             "(?i)^(NAME|TARGET|MATCH|REGEX|REPLACE|SOURCE|EXTRACT|ASSIGN|"
-                    + "GOTO|SCRIPT|SMALI_NEEDED|MAIN_CLASS|ENTRANCE|PARAM)"
+                    + "GOTO|SCRIPT|SMALI_NEEDED|MAIN_CLASS|ENTRANCE|PARAM|"
+                    + "FROM|TO|ACTION)"
                     + "\\s*:\\s*(.*)$");
 
     private static boolean isRuleBlock(String section) {
@@ -241,9 +270,21 @@ public final class LainPatch {
             case "MATCH_GOTO":
             case "GOTO":
             case "ADD_FILES":
+            case "CALL_SWAP":
+            case "FIELD_SWAP":
+            case "KEY_SWAP":
+            case "START_HOOK":
+            case "ADD_FILE":
+                parsePhase4Block(section, label, block);
+                break;
             case "REMOVE_FILES":
             case "MERGE":
             case "EXECUTE_DEX":
+            case "CALL_SWAP":
+            case "KEY_SWAP":
+            case "FIELD_SWAP":
+            case "START_HOOK":
+            case "ADD_FILE":
             case "DUMMY":
                 return true;
             default:
@@ -296,7 +337,13 @@ public final class LainPatch {
         step.extract = "true".equalsIgnoreCase(firstLine(value(block, "EXTRACT")));
         step.assign = value(block, "ASSIGN");
         step.gotoName = firstLine(value(block, "GOTO"));
-        if (!section.equals("EXECUTE_DEX")) steps.add(step);
+        if (!section.equals("EXECUTE_DEX")
+                && !section.equals("CALL_SWAP")
+                && !section.equals("KEY_SWAP")
+                && !section.equals("FIELD_SWAP")
+                && !section.equals("START_HOOK")) {
+            steps.add(step);
+        }
         String ruleName = value(block, "NAME");
         String label = "[" + section + "]"
                 + (ruleName.isEmpty() ? "" : " " + ruleName);
@@ -329,6 +376,13 @@ public final class LainPatch {
                 }
                 break;
             }
+            case "CALL_SWAP":
+            case "FIELD_SWAP":
+            case "KEY_SWAP":
+            case "START_HOOK":
+            case "ADD_FILE":
+                parsePhase4Block(section, label, block);
+                break;
             case "REMOVE_FILES":
             case "MERGE":
             case "MATCH_ASSIGN":
@@ -352,6 +406,115 @@ public final class LainPatch {
     private static String firstLine(String value) {
         int newline = value.indexOf('\n');
         return (newline < 0 ? value : value.substring(0, newline)).trim();
+    }
+
+    /** Phase 4 blocks: [CALL_SWAP] FROM:/TO:, [KEY_SWAP] FROM:/TO:,
+     *  [FIELD_SWAP] FROM:/TO:, [START_HOOK] TARGET:/ACTION:,
+     *  [ADD_FILE] SOURCE:/TARGET: (alias of ADD_FILES). */
+    private void parsePhase4Block(String section, String label,
+                                  Map<String, String> block) {
+        try {
+            String from = firstLine(value(block, "FROM"));
+            String to = firstLine(value(block, "TO"));
+            switch (section) {
+                case "CALL_SWAP": {
+                    Rule rule = memberRule(Kind.CALL_SWAP, from, label);
+                    String[] swap = parseMemberRef(to);
+                    rule.swapClassName = swap[0];
+                    rule.swapMemberName = swap[1];
+                    rule.swapDescriptor = swap[2];
+                    rules.add(rule);
+                    break;
+                }
+                case "FIELD_SWAP": {
+                    Rule rule = memberRule(Kind.FIELD_SWAP, from, label);
+                    String[] swap = parseMemberRef(to);
+                    rule.swapClassName = swap[0];
+                    rule.swapMemberName = swap[1];
+                    rule.swapDescriptor = swap[2];
+                    rules.add(rule);
+                    break;
+                }
+                case "KEY_SWAP": {
+                    Rule rule = new Rule(Kind.KEY_SWAP, "", label, "",
+                            -1, null, label);
+                    rule.keyFrom = unquoteText(from);
+                    rule.keyTo = unquoteText(to);
+                    rules.add(rule);
+                    break;
+                }
+                case "START_HOOK": {
+                    String target = firstLine(value(block, "TARGET"));
+                    if (target.isEmpty()) target = from;
+                    Rule rule = memberRule(Kind.START_HOOK, target, label);
+                    rule.startAction = value(block, "ACTION");
+                    rules.add(rule);
+                    break;
+                }
+                case "ADD_FILE": {
+                    // Reuse ADD_FILES step execution.
+                    Step step = new Step();
+                    step.type = "ADD_FILES";
+                    step.name = value(block, "NAME");
+                    step.source = value(block, "SOURCE");
+                    step.target = value(block, "TARGET");
+                    step.extract = "true".equalsIgnoreCase(
+                            firstLine(value(block, "EXTRACT")));
+                    steps.add(step);
+                    String source = firstLine(step.source);
+                    if (source.toLowerCase(Locale.ROOT).endsWith(".dex")) {
+                        rules.add(new Rule(Kind.ADD_DEX, "", source,
+                                firstLine(step.target), -1, null, label));
+                    }
+                    break;
+                }
+                default:
+                    break;
+            }
+        } catch (Exception e) {
+            errors.add(label + " (" + e.getMessage() + ")");
+        }
+    }
+
+    private Rule memberRule(Kind kind, String ref, String label) {
+        String[] parts = parseMemberRef(ref);
+        return new Rule(kind, parts[0], parts[1], parts[2], -1, null, label);
+    }
+
+    /** Parse class#method(sig)ret or class#field:type into 3 parts. */
+    static String[] parseMemberRef(String ref) {
+        String text = ref == null ? "" : ref.trim();
+        int hash = text.indexOf('#');
+        if (hash <= 0) {
+            throw new IllegalArgumentException(
+                    "expected <class>#<member>: " + ref);
+        }
+        String className = text.substring(0, hash).trim();
+        String member = text.substring(hash + 1).trim();
+        int paren = member.indexOf('(');
+        if (paren > 0) {
+            return new String[]{className,
+                    member.substring(0, paren).trim(),
+                    member.substring(paren).trim()};
+        }
+        int colon = member.lastIndexOf(':');
+        if (colon > 0) {
+            return new String[]{className,
+                    member.substring(0, colon).trim(),
+                    member.substring(colon + 1).trim()};
+        }
+        throw new IllegalArgumentException(
+                "expected method(sig) or field:type: " + ref);
+    }
+
+    static String unquoteText(String text) {
+        String value = text == null ? "" : text.trim();
+        if (value.length() >= 2
+                && ((value.startsWith("\"") && value.endsWith("\""))
+                || (value.startsWith("'") && value.endsWith("'")))) {
+            return value.substring(1, value.length() - 1);
+        }
+        return value;
     }
 
     /**
@@ -541,6 +704,60 @@ public final class LainPatch {
             String kindText = line.substring(0, space).trim()
                     .toLowerCase(Locale.ROOT);
             String rest = line.substring(space + 1).trim();
+            // Phase 4 one-line swap/hook rules.
+            if (kindText.equals("callswap") || kindText.equals("fieldswap")) {
+                String[] sides = rest.split(kindText.equals("callswap")
+                        ? "->" : "<->");
+                if (sides.length != 2) {
+                    throw new IllegalArgumentException(
+                            "expected <from> " + (kindText.equals("callswap")
+                                    ? "->" : "<->") + " <to>");
+                }
+                Rule rule = memberRule(kindText.equals("callswap")
+                        ? Kind.CALL_SWAP : Kind.FIELD_SWAP,
+                        sides[0].trim(), line);
+                String[] swap = parseMemberRef(sides[1].trim());
+                rule.swapClassName = swap[0];
+                rule.swapMemberName = swap[1];
+                rule.swapDescriptor = swap[2];
+                rules.add(rule);
+                return;
+            }
+            if (kindText.equals("keyswap")) {
+                String[] sides = rest.split("->");
+                if (sides.length != 2) {
+                    throw new IllegalArgumentException(
+                            "expected \"from\" -> \"to\"");
+                }
+                Rule rule = new Rule(Kind.KEY_SWAP, "", line, "",
+                        -1, null, line);
+                rule.keyFrom = unquoteText(sides[0]);
+                rule.keyTo = unquoteText(sides[1]);
+                rules.add(rule);
+                return;
+            }
+            if (kindText.equals("starthook")) {
+                String target = rest;
+                String action = "";
+                int eq = indexOfEqualsOutsideQuotes(rest);
+                if (eq >= 0) {
+                    target = rest.substring(0, eq).trim();
+                    action = rest.substring(eq + 1).trim();
+                }
+                Rule rule = memberRule(Kind.START_HOOK, target, line);
+                rule.startAction = action;
+                rules.add(rule);
+                return;
+            }
+            if (kindText.equals("addfile")) {
+                String[] sides = rest.split("->");
+                Step step = new Step();
+                step.type = "ADD_FILES";
+                step.source = sides[0].trim();
+                step.target = sides.length > 1 ? sides[1].trim() : "";
+                steps.add(step);
+                return;
+            }
             Kind kind;
             switch (kindText) {
                 case "return":

@@ -161,8 +161,90 @@ public final class RuntimePatchEngine {
             executeDex(application, loader, dex, rule);
             return;
         }
+        if (rule.kind == LainPatch.Kind.KEY_SWAP) {
+            applyKeySwap(rule, loader, xposed);
+            return;
+        }
         Class<?> clazz = resolveClass(rule.className, loader);
         switch (rule.kind) {
+            case CALL_SWAP: {
+                Method source = resolveMethod(clazz, rule, loader);
+                requireHook(xposed, rule);
+                Class<?> swapClass = resolveClass(rule.swapClassName, loader);
+                LainPatch.Rule swapRef = new LainPatch.Rule(
+                        LainPatch.Kind.CALL_SWAP, rule.swapClassName,
+                        rule.swapMemberName, rule.swapDescriptor,
+                        -1, null, rule.sourceLine);
+                final Method target = resolveMethod(swapClass, swapRef, loader);
+                xposed.hook(source)
+                        .setId("lainpatch_callswap_" + rule.memberName)
+                        .intercept(chain -> {
+                            Object thisObject = chain.getThisObject();
+                            Object receiver = Modifier.isStatic(
+                                    target.getModifiers()) ? null
+                                    : (thisObject != null
+                                    && target.getDeclaringClass()
+                                            .isInstance(thisObject)
+                                    ? thisObject : null);
+                            if (receiver == null && !Modifier.isStatic(
+                                    target.getModifiers())) {
+                                throw new IllegalStateException(
+                                        "callswap target needs an instance"
+                                        + " of " + target.getDeclaringClass()
+                                                .getName());
+                            }
+                            return target.invoke(receiver,
+                                    chain.getArgs().toArray());
+                        });
+                break;
+            }
+            case FIELD_SWAP: {
+                Field first = resolveField(clazz, rule);
+                Class<?> swapClass = resolveClass(rule.swapClassName, loader);
+                LainPatch.Rule swapRef = new LainPatch.Rule(
+                        LainPatch.Kind.FIELD_SWAP, rule.swapClassName,
+                        rule.swapMemberName, rule.swapDescriptor,
+                        -1, null, rule.sourceLine);
+                Field second = resolveField(swapClass, swapRef);
+                if (!Modifier.isStatic(first.getModifiers())
+                        || !Modifier.isStatic(second.getModifiers())) {
+                    throw new IllegalArgumentException(
+                            "fieldswap supports static fields in phase 4");
+                }
+                first.setAccessible(true);
+                second.setAccessible(true);
+                Object firstValue = first.get(null);
+                Object secondValue = second.get(null);
+                first.set(null, secondValue);
+                second.set(null, firstValue);
+                break;
+            }
+            case START_HOOK: {
+                Method method = resolveMethod(clazz, rule, loader);
+                requireHook(xposed, rule);
+                final String action = rule.startAction == null
+                        ? "" : rule.startAction.trim();
+                final java.util.concurrent.atomic.AtomicBoolean logged =
+                        new java.util.concurrent.atomic.AtomicBoolean(false);
+                xposed.hook(method)
+                        .setId("lainpatch_starthook_" + rule.memberName)
+                        .intercept(chain -> {
+                            if (logged.compareAndSet(false, true)) {
+                                Log.i(TAG, "Start hook fired: "
+                                        + rule.describe());
+                            }
+                            if (action.equals("nop")) {
+                                return defaultValue(method.getReturnType());
+                            }
+                            if (action.startsWith("return ")) {
+                                return convertValue(
+                                        action.substring(7).trim(),
+                                        method.getReturnType());
+                            }
+                            return chain.proceed();
+                        });
+                break;
+            }
             case RETURN:
             case NOP: {
                 Method method = resolveMethod(clazz, rule, loader);
@@ -376,6 +458,74 @@ public final class RuntimePatchEngine {
             }
         }
         throw new NoSuchMethodException(name);
+    }
+
+    /**
+     * Key swap: replace a SharedPreferences / Map key at runtime.
+     * Hooks the platform SharedPreferences implementation getters and
+     * HashMap key lookups; only installed when a keyswap rule exists.
+     */
+    private static void applyKeySwap(LainPatch.Rule rule, ClassLoader loader,
+                                     ModuleXposedInterface xposed)
+            throws Exception {
+        requireHook(xposed, rule);
+        final String from = rule.keyFrom;
+        final String to = rule.keyTo;
+        int hooks = 0;
+        try {
+            Class<?> prefsImpl = Class.forName(
+                    "android.app.SharedPreferencesImpl", false, loader);
+            String[] getters = {"getString", "getInt", "getLong",
+                    "getFloat", "getBoolean", "getStringSet", "contains"};
+            for (String getter : getters) {
+                for (Method method : prefsImpl.getDeclaredMethods()) {
+                    if (!method.getName().equals(getter)
+                            || method.getParameterCount() == 0
+                            || method.getParameterTypes()[0] != String.class) {
+                        continue;
+                    }
+                    method.setAccessible(true);
+                    xposed.hook(method)
+                            .setId("lainpatch_keyswap_prefs_" + getter)
+                            .intercept(chain -> {
+                                Object[] args = chain.getArgs().toArray();
+                                if (args.length > 0 && from.equals(args[0])) {
+                                    args[0] = to;
+                                }
+                                return chain.proceed(args);
+                            });
+                    hooks++;
+                }
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "keyswap SharedPreferences hook failed", t);
+        }
+        String[] mapMethods = {"get", "put", "containsKey", "remove"};
+        for (String name : mapMethods) {
+            for (Method method : java.util.HashMap.class
+                    .getDeclaredMethods()) {
+                if (!method.getName().equals(name)
+                        || method.getParameterCount() == 0) {
+                    continue;
+                }
+                method.setAccessible(true);
+                xposed.hook(method)
+                        .setId("lainpatch_keyswap_map_" + name)
+                        .intercept(chain -> {
+                            Object[] args = chain.getArgs().toArray();
+                            if (args.length > 0 && from.equals(args[0])) {
+                                args[0] = to;
+                            }
+                            return chain.proceed(args);
+                        });
+                hooks++;
+            }
+        }
+        if (hooks == 0) {
+            throw new IllegalStateException("keyswap installed no hooks");
+        }
+        Log.i(TAG, "Key swap installed: \"" + from + "\" -> \"" + to
+                + "\" (" + hooks + " hooks)");
     }
 
     private static void requireHook(ModuleXposedInterface xposed,
