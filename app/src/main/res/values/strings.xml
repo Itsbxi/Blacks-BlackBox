@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Black\'s BlackBox</string>
+    <string name="app_name">LainBox Virtual</string>
     <string name="choose">Choose</string>
     <string name="choose_app">Choose App</string>
     <string name="installed_app">Installed App</string>
@@ -15,9 +15,9 @@
     <string name="device_spoofing">Device Spoofing</string>
     <string name="modules_lsposed">Modules (LSPosed)</string>
     <string name="toki_title">Toki</string>
-    <string name="toki_summary">TikTok features built into BlackBox — no module to clone, import or scope. Turn on the master switch, pick features, then restart TikTok inside BlackBox.</string>
+    <string name="toki_summary">TikTok features built into LainBox Virtual — no module to clone, import or scope. Turn on the master switch, pick features, then restart TikTok inside LainBox Virtual.</string>
     <string name="toki_master">Enable Toki features</string>
-    <string name="toki_restart_tiktok">Restart TikTok in BlackBox</string>
+    <string name="toki_restart_tiktok">Restart TikTok in LainBox Virtual</string>
     <string name="toki_clone_tiktok">Clone TikTok</string>
     <string name="toki_export">Export settings</string>
     <string name="toki_import">Import settings</string>
@@ -45,7 +45,7 @@
     <string name="module_scope">Configure module scope</string>
     <string name="app_lsposed_modules">LSPosed Modules</string>
     <string name="module_scope_for_app">LSPosed Modules for %1$s</string>
-    <string name="module_scope_for_app_hint">Select modules for %1$s in BlackBox user %2$d. Changes take effect the next time the app starts.</string>
+    <string name="module_scope_for_app_hint">Select modules for %1$s in LainBox Virtual user %2$d. Changes take effect the next time the app starts.</string>
     <string name="module_scope_no_modules">Import an LSPosed module before configuring app scope.</string>
     <string name="module_scope_saved">Module scope saved for this app and user.</string>
     <string name="module_scope_failed">Could not update module scope.</string>
@@ -63,26 +63,26 @@
     <string name="module_restart_requested">Restart requested for %1$d app(s)</string>
     <string name="module_remove">Remove module</string>
     <string name="module_empty">No modules yet\nTap + to import a module APK (new LSPosed or legacy Xposed format).</string>
-    <string name="blackbox_gallery_title">Black\'s BlackBox Gallery</string>
-    <string name="blackbox_gallery_menu">Black\'s BlackBox Gallery</string>
-    <string name="blackbox_gallery_choose_user">Choose Black\'s BlackBox user</string>
+    <string name="blackbox_gallery_title">LainBox Virtual Gallery</string>
+    <string name="blackbox_gallery_menu">LainBox Virtual Gallery</string>
+    <string name="blackbox_gallery_choose_user">Choose LainBox Virtual user</string>
     <string name="blackbox_gallery_refresh">Refresh</string>
     <string name="blackbox_gallery_open_guest">Open Guest App</string>
     <string name="blackbox_gallery_delete">Delete</string>
     <string name="blackbox_gallery_empty">No imported media yet.</string>
-    <string name="blackbox_gallery_importing">Importing into Black\'s BlackBox Gallery…</string>
-    <string name="blackbox_gallery_import_empty">No media was shared to Black\'s BlackBox</string>
+    <string name="blackbox_gallery_importing">Importing into LainBox Virtual Gallery…</string>
+    <string name="blackbox_gallery_import_empty">No media was shared to LainBox Virtual</string>
     <string name="blackbox_gallery_import_failed">Import failed</string>
-    <string name="blackbox_gallery_imported_count">Imported %1$d item(s) into Black\'s BlackBox Gallery</string>
+    <string name="blackbox_gallery_imported_count">Imported %1$d item(s) into LainBox Virtual Gallery</string>
     <string name="blackbox_gallery_open_guest_failed">Could not open the guest gallery app</string>
     <string name="blackbox_gallery_item_missing">This media item is no longer available</string>
     <string name="blackbox_gallery_delete_failed">Could not delete this media item</string>
     <string name="blackbox_gallery_share_to_app">Share to app</string>
-    <string name="blackbox_gallery_share_no_targets">No app inside Black\'s BlackBox can receive this media</string>
+    <string name="blackbox_gallery_share_no_targets">No app inside LainBox Virtual can receive this media</string>
     <string name="blackbox_gallery_share_failed">Could not share this media</string>
-    <string name="blackbox_gallery_share_label">Send to Black\'s BlackBox Gallery</string>
+    <string name="blackbox_gallery_share_label">Send to LainBox Virtual Gallery</string>
     <string name="blackbox_gallery_video_badge">VIDEO</string>
-    <string name="device_spoofing_summary">Change the visible device identity for the current Black\'s BlackBox profile. These values stay inside the container and apply to apps launched in this profile.</string>
+    <string name="device_spoofing_summary">Change the visible device identity for the current LainBox Virtual profile. These values stay inside the container and apply to apps launched in this profile.</string>
     <string name="device_spoofing_manufacturer">Device Manufacturer</string>
     <string name="device_spoofing_model">Device Model</string>
     <string name="device_spoofing_android_id">Android ID</string>
@@ -90,7 +90,7 @@
     <string name="device_spoofing_reset_to_default">Reset to Default</string>
     <string name="device_spoofing_samsung_preset">Samsung</string>
     <string name="device_spoofing_saved">Device spoofing was updated for this profile</string>
-    <string name="device_spoofing_reset">Black\'s BlackBox default device values were restored</string>
+    <string name="device_spoofing_reset">LainBox Virtual default device values were restored</string>
     <string name="device_spoofing_samsung_loaded">Samsung Galaxy S26+ values loaded. Tap Accept Change to save them.</string>
     <string name="device_spoofing_invalid_android_id">Android ID must be 16 hexadecimal characters</string>
     <string name="device_spoofing_fill_required">Device Manufacturer and Device Model are required</string>
@@ -140,7 +140,7 @@
     <string name="app_stop_hint">Do you want to stop %s forcibly?</string>
     <string name="is_stop">%s is Stopped</string>
     <string name="app_freeze_options">Freeze Options</string>
-    <string name="app_freeze_options_hint">Should %s stay out of automatic freezing when you leave the BlackBox?</string>
+    <string name="app_freeze_options_hint">Should %s stay out of automatic freezing when you leave LainBox Virtual?</string>
     <string name="app_freeze_now">Freeze Now</string>
     <string name="app_exclude_from_auto_freeze">Exclude this app from auto-freeze</string>
     <string name="app_excluded_from_auto_freeze_enabled">This app will stay out of auto-freeze</string>
@@ -151,7 +151,7 @@
     <string name="shealth_login_fallback_enable">Enable Samsung login fallback</string>
     <string name="shealth_login_fallback_disable">Disable Samsung login fallback</string>
     <string name="shealth_login_fallback_dialog_title">Samsung Health login fallback</string>
-    <string name="shealth_login_fallback_dialog_message">Enable a fallback sign-in path that opens the phone Samsung Account app (outside BlackBox). Default behavior stays in BlackBox and should use a browser-based flow.</string>
+    <string name="shealth_login_fallback_dialog_message">Enable a fallback sign-in path that opens the phone Samsung Account app (outside LainBox Virtual). Default behavior stays in LainBox Virtual and should use a browser-based flow.</string>
     <string name="shealth_login_fallback_enabled">Samsung login fallback enabled for this app</string>
     <string name="shealth_login_fallback_disabled">Samsung login fallback disabled for this app</string>
     <string name="app_clear_hint">Clear Data for %s?</string>
@@ -159,13 +159,13 @@
     <string name="app_shortcut">Create Shortcut</string>
     <string name="shortcut_name">Shortcut Name</string>
     <string name="try_add_shortcut">Try Added To Desktop</string>
-    <string name="add_shortcut_fail_msg">If the addition fails, please go to system settings and open the permission of "create desktop shortcut" for Black\'s BlackBox</string>
+    <string name="add_shortcut_fail_msg">If the addition fails, please go to system settings and open the permission of "create desktop shortcut" for LainBox Virtual</string>
     <string name="install_success">Installed Successfully</string>
     <string name="install_fail">Installed Failed: %s</string>
     <string name="install_fail_no_msg">Installed Failed</string>
-    <string name="apk_install_share_label">Install into Black\'s BlackBox</string>
-    <string name="apk_install_importing">Installing APK into Black\'s BlackBox…</string>
-    <string name="apk_install_import_empty">No APK was shared to Black\'s BlackBox</string>
+    <string name="apk_install_share_label">Install into LainBox Virtual</string>
+    <string name="apk_install_importing">Installing APK into LainBox Virtual…</string>
+    <string name="apk_install_import_empty">No APK was shared to LainBox Virtual</string>
     <string name="apk_install_import_failed">APK install failed</string>
     <string name="apk_install_imported_count">Installed %1$d APK(s)</string>
     <string name="uninstall_success">Uninstalled Successfully</string>
@@ -200,14 +200,14 @@
 
     <string name="auto_freeze_toggle_button">Toggle auto-freeze</string>
     <string name="auto_freeze_toggle_title">Activate auto-freeze?</string>
-    <string name="auto_freeze_toggle_message">This button allows Black\'s BlackBox to freeze any app and any activity when you leave Black\'s BlackBox. Activate it?</string>
+    <string name="auto_freeze_toggle_message">This button allows LainBox Virtual to freeze any app and any activity when you leave LainBox Virtual. Activate it?</string>
     <string name="auto_freeze_toggle_on">Auto-freeze is active</string>
     <string name="auto_freeze_toggle_off">Auto-freeze is inactive</string>
-    <string name="auto_freeze_master_enabled">Apps will be frozen automatically when you leave Black\'s BlackBox</string>
+    <string name="auto_freeze_master_enabled">Apps will be frozen automatically when you leave LainBox Virtual</string>
     <string name="auto_freeze_master_disabled">Automatic freezing is turned off</string>
 
     <string name="host_signing_fallback_title">Fallback for Some Apps</string>
-    <string name="host_signing_fallback_summary">Allows the host to communicate with Black\'s BlackBox</string>
+    <string name="host_signing_fallback_summary">Allows the host to communicate with LainBox Virtual</string>
     <string name="host_signing_fallback_dialog_title">Fallback for Some Apps</string>
     <string name="host_signing_fallback_dialog_message">Enabling this may attach real host signing/certificate data for certain package checks to improve compatibility on newer Android versions. This can reduce sandbox privacy by exposing host signature information to apps requesting it. Enable only if an app fails to start or shows Google/Meta certificate errors.</string>
     <string name="enable">Enable</string>
@@ -226,7 +226,7 @@
     <string name="send_logs_summary">Create a debug log and share it with any app</string>
 
     <string name="about_title">About</string>
-    <string name="about_owner_title">Black00Z - Black\'s BlackBox</string>
+    <string name="about_owner_title">Black00Z - LainBox Virtual</string>
     <string name="about_owner_summary">Author and maintainer</string>
     <string name="about_link_summary">Tap to open source</string>
 
@@ -298,7 +298,7 @@
     <string name="net_spoofing_proxy_test_ok">Proxy works. Public IP seen by servers: %1$s</string>
     <string name="net_spoofing_proxy_test_failed">Proxy test failed: %1$s</string>
     <string name="tor_section">Built-in Tor Routing (hide IP / country)</string>
-    <string name="tor_note">Routes guest app traffic through the Tor network built into BlackBox — no VPN or proxy account needed. Servers see a Tor exit IP instead of yours. Takes precedence over proxy routing above and is always fail-closed: if Tor is off or still connecting, guest connections fail instead of leaking your real IP. Tor is slow, the exit country is random unless you set one below, and some apps (including TikTok) may block Tor exits. Applies to HTTP/HTTPS and Java sockets; native code, UDP and QUIC/HTTP3 may bypass it. Restart guest apps after toggling.</string>
+    <string name="tor_note">Routes guest app traffic through the Tor network built into LainBox Virtual — no VPN or proxy account needed. Servers see a Tor exit IP instead of yours. Takes precedence over proxy routing above and is always fail-closed: if Tor is off or still connecting, guest connections fail instead of leaking your real IP. Tor is slow, the exit country is random unless you set one below, and some apps (including TikTok) may block Tor exits. Applies to HTTP/HTTPS and Java sockets; native code, UDP and QUIC/HTTP3 may bypass it. Restart guest apps after toggling.</string>
     <string name="tor_enabled">Enable Tor routing for guest apps</string>
     <string name="tor_status_label">Tor status</string>
     <string name="tor_status_off">Off</string>
