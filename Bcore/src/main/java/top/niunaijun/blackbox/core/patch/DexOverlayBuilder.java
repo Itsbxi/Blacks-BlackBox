@@ -453,15 +453,6 @@ public final class DexOverlayBuilder {
                 + (replacements == 0 ? "  <-- NO MATCH" : ""));
     }
 
-    private static void collectSmali(File dir, List<File> out) {
-        File[] files = dir == null ? null : dir.listFiles();
-        if (files == null) return;
-        for (File file : files) {
-            if (file.isDirectory()) collectSmali(file, out);
-            else if (file.getName().endsWith(".smali")) out.add(file);
-        }
-    }
-
     private static boolean isActivityClass(String smali) {
         for (String line : smali.split("\n")) {
             String trimmed = line.trim();
