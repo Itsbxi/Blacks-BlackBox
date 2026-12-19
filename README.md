@@ -1,6 +1,6 @@
-# Blacks BlackBox - [▣] ᚠᛟᚱᚲ
+# LainBox Virtual - [▣] ᚠᛟᚱᚲ
 
-Android app virtualization fork focused on modern Android compatibility and practical validation workflows.
+Android app virtualization fork (formerly Blacks BlackBox) focused on modern Android compatibility and practical validation workflows.
 
 **In short**: Android 14+ support, Android 16 network/compat hardening, TikTok/Toki support, device/SIM/network spoofing, optional Tor/proxy routing, QoL improvements, and slight privacy hardening!
 
@@ -9,7 +9,7 @@ Android app virtualization fork focused on modern Android compatibility and prac
 
 I made this fork to make the apps I actually care about usable in a virtualized setup.
 
-- Priority targets: BlackBox working in Work Profile + Instagram and TikTok support
+- Priority targets: LainBox Virtual working in Work Profile + Instagram and TikTok support
 
 - Not everything works yet (and it might never fully do). This fork is deliberately focused on apps I use.
 
@@ -38,7 +38,7 @@ I made this fork to make the apps I actually care about usable in a virtualized 
 
 - TikTok cloned from installed apps no longer gets stuck loading; LSPosed/virtual-root hooks are gated to opted-in apps to avoid TikTok regressions
 
-- Built-in Toki features for TikTok (no separate module to clone/import/scope): feed filters, auto-scroll, background audio, clean layout, author region, comment translation, and region hiding with SIM/language/timezone/GPS presets. Enable them in Toki settings, then restart TikTok inside BlackBox.
+- Built-in Toki features for TikTok (no separate module to clone/import/scope): feed filters, auto-scroll, background audio, clean layout, author region, comment translation, and region hiding with SIM/language/timezone/GPS presets. Enable them in Toki settings, then restart TikTok inside LainBox Virtual.
 
 - Legacy Xposed module support alongside modern LSPosed modules, with auto-registration of cloned/imported modules (default disabled) and per-app module loading fixes
 
@@ -49,11 +49,15 @@ I made this fork to make the apps I actually care about usable in a virtualized 
 - Material You / Material 3 UI refresh with Auto/Light/Dark theme (system default), dynamic color, motion, and M3 loading screens
 
 ## Changelog
+### 19.12.26 - Renamed to LainBox Virtual
+
+The app is now called **LainBox Virtual**, with a new launcher/splash icon. The package name is unchanged, so this installs as an update over Blacks BlackBox and keeps existing data. Upstream BlackBox/NewBlackbox credits and internal code names are unchanged.
+
 ### 16.12.26 - TikTok fix, built-in Toki, Tor/proxy routing, and Material You
 
 Merged `fix/tiktok-stuck-loading` into `main`. TikTok cloned from installed apps should no longer get stuck loading, and LSPosed/virtual-root hooks are now gated to opted-in apps.
 
-Added built-in Toki features for TikTok, so there is no separate module to clone, import, or scope: turn on the master switch in Toki settings, pick features, then restart TikTok inside BlackBox. Includes feed filters, auto-scroll, background audio, clean layout, author region, comment translation, and region hiding.
+Added built-in Toki features for TikTok, so there is no separate module to clone, import, or scope: turn on the master switch in Toki settings, pick features, then restart TikTok inside LainBox Virtual. Includes feed filters, auto-scroll, background audio, clean layout, author region, comment translation, and region hiding.
 
 Also added legacy Xposed module support, auto-registration of cloned/imported modules, a per-app Virtual Shizuku simulator, fake local IP/proxy/timezone/locale controls, optional built-in Tor routing, and a Material You / Material 3 UI refresh.
 
