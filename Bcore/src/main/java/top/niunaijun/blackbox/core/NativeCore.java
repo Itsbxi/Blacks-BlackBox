@@ -30,13 +30,37 @@ public class NativeCore {
     }
 
     public static boolean isVirtualRootEnabled() {
-        return VirtualRootManager.isCurrentProcessEnabled();
+        return VirtualRootManager.isCurrentProcessEnabledSafe();
     }
 
     public static void init(int apiLevel) {
-        nativeInit(apiLevel);
-        nativeInitialized = true;
+        try {
+            nativeInit(apiLevel);
+            nativeInitialized = true;
+        } catch (Throwable failure) {
+            // Never let native/virtual-root init break guest startup;
+            // degrade to baseline (virtual root off) instead.
+            Log.w(TAG, "NativeCore init failed; continuing without it", failure);
+            nativeInitialized = false;
+            return;
+        }
         updateVirtualRootState(isVirtualRootEnabled());
+    }
+
+    /**
+     * Tell native code whether this guest opted into virtual su. The
+     * libc execve hook is only installed for opted-in guests, restoring
+     * baseline native behaviour for everyone else. Must be called
+     * before enableIO() for the gate to take effect.
+     */
+    public static void updateSuHookOptedIn(boolean optedIn) {
+        if (nativeInitialized) {
+            try {
+                nativeSetSuHookOptedIn(optedIn);
+            } catch (Throwable failure) {
+                Log.w(TAG, "Unable to set su hook opt-in flag", failure);
+            }
+        }
     }
 
     @Keep
@@ -44,6 +68,42 @@ public class NativeCore {
 
     @Keep
     private static native void nativeSetVirtualRootEnabled(boolean enabled, boolean oneShot);
+
+    @Keep
+    private static native void nativeSetSuHookOptedIn(boolean optedIn);
+
+    /**
+     * Initialize LSPlant in this process. Returns {@code null} on
+     * success, otherwise the native failure reason (symbol miss,
+     * inline-hook failure, ...). Only call for guests that opted into
+     * hooks/modules; baseline guests never pay for it.
+     */
+    @Keep
+    public static native String initLsPlant();
+
+    private static volatile String lsPlantInitError;
+    private static volatile boolean lsPlantInitAttempted;
+    private static volatile boolean lsPlantInitSucceeded;
+
+    /**
+     * Idempotent LSPlant init; returns null or an "ok ..." detail on
+     * success (native reports which symbol-resolution strategies were
+     * used), else the failure reason.
+     */
+    public static String ensureLsPlantInitialized() {
+        if (lsPlantInitAttempted && lsPlantInitSucceeded) return lsPlantInitError;
+        try {
+            lsPlantInitError = initLsPlant();
+        } catch (Throwable failure) {
+            lsPlantInitError = failure.getClass().getSimpleName()
+                    + ": " + failure.getMessage();
+            Log.w(TAG, "LSPlant init failed", failure);
+        }
+        lsPlantInitAttempted = true;
+        lsPlantInitSucceeded = lsPlantInitError == null
+                || lsPlantInitError.startsWith("ok");
+        return lsPlantInitError;
+    }
 
     @Keep
     public static native Method hookMethod(Method target, Object hooker, Method callback);
@@ -59,7 +119,13 @@ public class NativeCore {
     }
 
     public static void updateVirtualRootState(boolean enabled, boolean oneShot) {
-        if (nativeInitialized) nativeSetVirtualRootEnabled(enabled, oneShot);
+        if (nativeInitialized) {
+            try {
+                nativeSetVirtualRootEnabled(enabled, oneShot);
+            } catch (Throwable failure) {
+                Log.w(TAG, "Unable to update virtual root native state", failure);
+            }
+        }
     }
 
     public static native void enableIO();

@@ -22,6 +22,8 @@ import com.onebitmonochrome.blacksbbox.app.App
 import com.onebitmonochrome.blacksbbox.app.AppFreezeManager
 import com.onebitmonochrome.blacksbbox.app.AppManager
 import com.onebitmonochrome.blacksbbox.databinding.ActivityMainBinding
+import com.onebitmonochrome.blacksbbox.util.Motion
+import com.onebitmonochrome.blacksbbox.util.Motion.popIn
 import com.onebitmonochrome.blacksbbox.util.Resolution
 import com.onebitmonochrome.blacksbbox.util.inflate
 import com.onebitmonochrome.blacksbbox.util.toast
@@ -33,6 +35,7 @@ import com.onebitmonochrome.blacksbbox.view.list.ListActivity
 import com.onebitmonochrome.blacksbbox.view.spoof.DeviceSpoofingActivity
 import com.onebitmonochrome.blacksbbox.view.setting.SettingActivity
 import com.onebitmonochrome.blacksbbox.view.modules.LSPosedModulesActivity
+import com.onebitmonochrome.blacksbbox.view.toki.TokiActivity
 import com.onebitmonochrome.blacksbbox.view.superuser.SuperuserManagerActivity
 
 class MainActivity : LoadingActivity() {
@@ -71,6 +74,15 @@ class MainActivity : LoadingActivity() {
             initViewPager()
             initFab()
             initFreezeFab()
+            viewBinding.fab.popIn(delayMs = 120L)
+            viewBinding.freezeFab.popIn(delayMs = 220L)
+            viewBinding.contentCard.post {
+                viewBinding.contentCard.alpha = 0f
+                viewBinding.contentCard.translationY = 36f
+                viewBinding.contentCard.animate().alpha(1f).translationY(0f)
+                    .setDuration(Motion.DURATION_LONG)
+                    .setInterpolator(Motion.emphasizedDecelerate).start()
+            }
             initToolbarSubTitle()
             invalidateOptionsMenu()
 
@@ -346,8 +358,10 @@ class MainActivity : LoadingActivity() {
                 val scale = 0.94f + ((1f - absPos.coerceAtMost(1f)) * 0.06f)
                 page.scaleX = scale
                 page.scaleY = scale
-                page.alpha = 0.75f + ((1f - absPos.coerceAtMost(1f)) * 0.25f)
+                page.alpha = 0.7f + ((1f - absPos.coerceAtMost(1f)) * 0.3f)
                 page.translationX = -position * 22f
+                page.rotationY = -position.coerceIn(-1f, 1f) * 7f
+                page.cameraDistance = 9000f * resources.displayMetrics.density
             }
             viewBinding.dotsIndicator.setViewPager2(viewBinding.viewPager)
             viewBinding.viewPager.registerOnPageChangeCallback(
@@ -450,27 +464,57 @@ class MainActivity : LoadingActivity() {
     fun showFloatButton(show: Boolean) {
         try {
             val tranY: Float = Resolution.convertDpToPixel(120F, App.getContext())
-            val time = 200L
+            if (!Motion.animationsEnabled(this)) {
+                viewBinding.fab.translationY = if (show) 0f else tranY
+                viewBinding.fab.alpha = if (show) 1f else 0f
+                viewBinding.freezeFab.translationY = if (show) 0f else tranY
+                viewBinding.freezeFab.alpha = if (show) 1f else 0f
+                return
+            }
+            viewBinding.fab.animate().cancel()
+            viewBinding.freezeFab.animate().cancel()
             if (show) {
-                viewBinding.fab.animate().translationY(0f).alpha(1f).setDuration(time).start()
-                viewBinding.freezeFab
-                        .animate()
-                        .translationY(0f)
-                        .alpha(1f)
-                        .setDuration(time)
-                        .start()
+                viewBinding.fab.animate().translationY(0f).alpha(1f)
+                    .setDuration(Motion.DURATION_MEDIUM)
+                    .setInterpolator(Motion.emphasizedDecelerate).start()
+                viewBinding.freezeFab.animate().translationY(0f).alpha(1f)
+                    .setStartDelay(40L)
+                    .setDuration(Motion.DURATION_MEDIUM)
+                    .setInterpolator(Motion.emphasizedDecelerate).start()
             } else {
-                viewBinding.fab.animate().translationY(tranY).alpha(0f).setDuration(time).start()
-                viewBinding.freezeFab
-                        .animate()
-                        .translationY(tranY)
-                        .alpha(0f)
-                        .setDuration(time)
-                        .start()
+                viewBinding.fab.animate().translationY(tranY).alpha(0f)
+                    .setDuration(Motion.DURATION_SHORT)
+                    .setInterpolator(Motion.emphasizedAccelerate).start()
+                viewBinding.freezeFab.animate().translationY(tranY).alpha(0f)
+                    .setDuration(Motion.DURATION_SHORT)
+                    .setInterpolator(Motion.emphasizedAccelerate).start()
             }
         } catch (e: Exception) {
             Log.e(TAG, "Error in showFloatButton: ${e.message}")
         }
+    }
+
+    /** Extended FAB shrinks to icon-only while scrolling down, expands back up. */
+    fun setFabExtended(extended: Boolean) {
+        try {
+            if (extended) {
+                if (!viewBinding.fab.isExtended) viewBinding.fab.extend()
+            } else {
+                if (viewBinding.fab.isExtended) viewBinding.fab.shrink()
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Error in setFabExtended: ${e.message}")
+        }
+    }
+
+    override fun onDestroy() {
+        try {
+            viewBinding.fab.animate().cancel()
+            viewBinding.freezeFab.animate().cancel()
+            viewBinding.contentCard.animate().cancel()
+        } catch (_: Exception) {
+        }
+        super.onDestroy()
     }
 
     fun scanUser() {
@@ -497,7 +541,21 @@ class MainActivity : LoadingActivity() {
                 remark = "User $userId"
             }
 
-            viewBinding.toolbarLayout.toolbar.subtitle = remark
+            val toolbar = viewBinding.toolbarLayout.toolbar
+            if (toolbar.subtitle?.toString() == remark) return
+            if (Motion.animationsEnabled(this) && toolbar.subtitle != null) {
+                toolbar.animate().cancel()
+                toolbar.animate().alpha(0.35f).setDuration(120L)
+                    .setInterpolator(Motion.emphasizedAccelerate)
+                    .withEndAction {
+                        toolbar.subtitle = remark
+                        toolbar.animate().alpha(1f)
+                            .setDuration(Motion.DURATION_SHORT)
+                            .setInterpolator(Motion.emphasizedDecelerate).start()
+                    }.start()
+            } else {
+                toolbar.subtitle = remark
+            }
         } catch (e: Exception) {
             Log.e(TAG, "Error updating user remark: ${e.message}")
             viewBinding.toolbarLayout.toolbar.subtitle = "User $userId"
@@ -553,6 +611,9 @@ class MainActivity : LoadingActivity() {
                 }
                 R.id.blackbox_gallery -> {
                     BlackBoxGalleryActivity.start(this, currentUser)
+                }
+                R.id.toki_features -> {
+                    TokiActivity.start(this, currentUser)
                 }
                 R.id.modules_lsposed -> {
                     LSPosedModulesActivity.start(this, currentUser)

@@ -6,7 +6,9 @@ import android.content.Context
 import android.util.Log
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.preference.PreferenceManager
+import com.google.android.material.color.DynamicColors
 import top.niunaijun.blackbox.BlackBoxCore
+import top.niunaijun.blackbox.core.tor.TorManager
 
 
 class App : Application() {
@@ -68,15 +70,41 @@ class App : Application() {
         try {
             super.onCreate()
 
+            // Material You: use wallpaper-based dynamic color on Android 12+.
             try {
+                DynamicColors.applyToActivitiesIfAvailable(this)
+            } catch (e: Exception) {
+                Log.e("App", "Error applying dynamic colors: ${e.message}")
+            }
+
+            try {
+                // Material You auto theme: follow system dark/light by
+                // default; user can force Light or Dark in Settings.
+                // Migrates the old dark_mode boolean on first run.
                 val sp = PreferenceManager.getDefaultSharedPreferences(this)
-                val darkMode = sp.getBoolean("dark_mode", false)
+                val themeMode = sp.getString("theme_mode", null)
+                        ?: if (sp.contains("dark_mode")) {
+                            if (sp.getBoolean("dark_mode", false)) "dark" else "light"
+                        } else {
+                            "auto"
+                        }
                 AppCompatDelegate.setDefaultNightMode(
-                        if (darkMode) AppCompatDelegate.MODE_NIGHT_YES
-                        else AppCompatDelegate.MODE_NIGHT_NO
+                        when (themeMode) {
+                            "dark" -> AppCompatDelegate.MODE_NIGHT_YES
+                            "light" -> AppCompatDelegate.MODE_NIGHT_NO
+                            else -> AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM
+                        }
                 )
             } catch (e: Exception) {
-                Log.e("App", "Error applying dark mode: ${e.message}")
+                Log.e("App", "Error applying theme mode: ${e.message}")
+            }
+
+            // Built-in Tor: start if the toggle is on (no-op in guest
+            // processes; TorManager elects a single host owner).
+            try {
+                TorManager.startIfEnabled()
+            } catch (e: Exception) {
+                Log.e("App", "Error starting Tor: ${e.message}")
             }
 
             AppManager.doOnCreate(mContext)

@@ -155,6 +155,18 @@ public final class BModuleStateService extends IModuleStateService.Stub implemen
         validateScope(packageName, targetPackage, userId);
         synchronized (stateLock) {
             SharedPreferences prefs = preferences();
+            // Implicit self-scope for LEGACY modules only: they detect
+            // activation by hooking a flag/method in their own package
+            // from handleLoadPackage, so an enabled legacy module must
+            // load in its own app process or its UI forever reports
+            // "Inactive". Modern libxposed modules (e.g. Toki, API 102)
+            // are NOT loaded into their own app by real LSPosed; they
+            // detect activation via the IXposedService binder delivered
+            // by VirtualXposedService. Enabled state is still checked
+            // by callers, so a disabled module never loads.
+            if (packageName.equals(targetPackage)) {
+                return "legacy".equals(prefs.getString(packageName + "|format", "modern"));
+            }
             String overrideKey = packageName + "|scopeOverride|" + userId + "|" + targetPackage;
             if (prefs.contains(overrideKey)) return prefs.getBoolean(overrideKey, false);
             return prefs.getStringSet(packageName + "|scopes", Collections.emptySet())
@@ -191,7 +203,8 @@ public final class BModuleStateService extends IModuleStateService.Stub implemen
                     .putString(packageName + "|failureReason", update.reason);
             if (update.disable) editor.putBoolean(packageName + "|enabled", false);
             requireSaved(editor.commit(), "module failure state");
-            appendLogLocked(packageName + ": failed " + entry + " (" + exceptionType + ")");
+            appendLogLocked(packageName + ": failed " + entry + " (" + exceptionType
+                    + (detail == null || detail.isEmpty() ? "" : ": " + detail) + ")");
             if (update.count == MAX_FAILURES) {
                 appendLogLocked(packageName + ": disabled after repeated load failures");
             }
@@ -205,6 +218,7 @@ public final class BModuleStateService extends IModuleStateService.Stub implemen
         if (targetPackage == null) throw new IllegalArgumentException("Target package is required");
         synchronized (stateLock) {
             requireSaved(preferences().edit()
+                    .putInt(packageName + "|failureCount", 0)
                     .putString(packageName + "|lastStatus", "Loaded for " + targetPackage)
                     .remove(packageName + "|failureReason")
                     .commit(), "module success state");

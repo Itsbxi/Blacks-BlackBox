@@ -67,9 +67,14 @@ public class OsStub extends ClassInvocationStub {
             }
         }
         if (suExec && !SuAuthorizationHooks.isAuthorizedExecInProgress()) {
+            // Fast-fail for guests that never opted into virtual su:
+            // deny immediately instead of prompting/blocking startup.
+            if (!VirtualRootManager.isCurrentProcessSuOptedInFresh()) {
+                throw new IOException("Virtual su request denied");
+            }
             SuGrantPolicy policy = VirtualRootManager.requestSuAuthorization(suCommand);
             if (policy == SuGrantPolicy.DENY) throw new IOException("Virtual su request denied");
-            boolean previousState = VirtualRootManager.isCurrentProcessEnabled();
+            boolean previousState = VirtualRootManager.isCurrentProcessEnabledSafe();
             NativeCore.updateVirtualRootState(true,
                     policy == SuGrantPolicy.ONCE || !previousState);
             try {

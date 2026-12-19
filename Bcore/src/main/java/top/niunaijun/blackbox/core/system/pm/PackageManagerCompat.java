@@ -17,6 +17,7 @@ import android.content.res.AssetManager;
 import android.content.res.Resources;
 import android.os.Build;
 
+import java.io.File;
 import java.lang.reflect.Method;
 import java.util.HashSet;
 import java.util.Set;
@@ -32,11 +33,13 @@ import top.niunaijun.blackbox.core.env.BEnvironment;
 import top.niunaijun.blackbox.entity.pm.InstallOption;
 import top.niunaijun.blackbox.utils.BzArrayUtils;
 import top.niunaijun.blackbox.utils.BzFileUtils;
+import top.niunaijun.blackbox.utils.Slog;
 import top.niunaijun.blackbox.utils.compat.BuildCompat;
 
 
 @SuppressLint({"SdCardPath", "NewApi"})
 public class PackageManagerCompat {
+    private static final String TAG = "PackageManagerCompat";
 
     public static PackageInfo generatePackageInfo(BPackageSettings ps, int flags, BPackageUserState state, int userId) {
         if (ps == null) {
@@ -47,7 +50,10 @@ public class PackageManagerCompat {
             PackageInfo packageInfo = null;
             try {
                 packageInfo = generatePackageInfo(p, flags, 0, 0, state, userId);
-            } catch (Throwable ignored) {
+            } catch (Throwable t) {
+                // Returning null here makes handleBindApplication fail;
+                // log the real cause instead of an unexplained null.
+                Slog.e(TAG, "generatePackageInfo failed for " + p.packageName, t);
             }
             return packageInfo;
         }
@@ -66,6 +72,13 @@ public class PackageManagerCompat {
         pi.sharedUserId = p.mSharedUserId;
         pi.sharedUserLabel = p.mSharedUserLabel;
         pi.applicationInfo = generateApplicationInfo(p, flags, state, userId);
+        // Split-aware guests (TikTok, Instagram) cross-check
+        // PackageInfo.splitNames against applicationInfo.splitSourceDirs;
+        // leaving splitNames null while splits exist is an inconsistency
+        // real PackageManager never produces.
+        if (pi.applicationInfo != null && pi.applicationInfo.splitNames != null) {
+            pi.splitNames = pi.applicationInfo.splitNames.clone();
+        }
 
         pi.firstInstallTime = firstInstallTime;
         pi.lastUpdateTime = lastUpdateTime;
@@ -312,18 +325,41 @@ public class PackageManagerCompat {
             ai.metaData = p.mAppMetaData;
         }
         ai.dataDir = BEnvironment.getDataDir(ai.packageName, userId).getAbsolutePath();
-        if (!p.installOption.isFlag(InstallOption.FLAG_SYSTEM)) {
+        boolean clonedFromHost = p.installOption.isFlag(InstallOption.FLAG_SYSTEM);
+        if (!clonedFromHost) {
             ai.nativeLibraryDir = BEnvironment.getAppLibDir(ai.packageName).getAbsolutePath();
         }
         ai.processName = BPackageManagerService.fixProcessName(p.packageName, ai.packageName);
         ai.publicSourceDir = sourceDir;
         ai.sourceDir = sourceDir;
         ai.uid = p.mExtras.appId;
-        hydrateSplitApkPathsFromHost(ai);
+        if (clonedFromHost) {
+            // A clone's persisted ApplicationInfo is a snapshot from clone
+            // time. Host updates move the install directory
+            // (/data/app/~~<hash>/<pkg>-<hash>/...), so sourceDir, split
+            // paths and nativeLibraryDir go stale and the guest dies (or
+            // hangs) loading missing splits/native libs. Always refresh
+            // code paths from the current host install at launch.
+            refreshClonePathsFromHost(ai);
+        } else {
+            hydrateSplitApkPathsFromHost(ai);
+        }
+        logMissingCodePaths(ai);
 
 
         if (BuildCompat.isL()) {
-            BRApplicationInfoL.get(ai)._set_primaryCpuAbi(Build.CPU_ABI);
+            // primaryCpuAbi must describe the *guest*, not this process.
+            // Overwriting it with Build.CPU_ABI (host process ABI) makes a
+            // 64-bit guest cloned into a 32-bit BlackBox look 32-bit, and
+            // vice versa; native library resolution then picks wrong libs.
+            try {
+                if (BRApplicationInfoL.get(ai).primaryCpuAbi() == null
+                        && Build.SUPPORTED_ABIS.length > 0) {
+                    BRApplicationInfoL.get(ai)._set_primaryCpuAbi(Build.SUPPORTED_ABIS[0]);
+                }
+            } catch (Throwable t) {
+                Slog.w(TAG, "primaryCpuAbi check failed for " + ai.packageName, t);
+            }
             BRApplicationInfoL.get(ai)._set_scanPublicSourceDir(BRApplicationInfoL.get(baseApplication).scanPublicSourceDir());
             BRApplicationInfoL.get(ai)._set_scanSourceDir(BRApplicationInfoL.get(baseApplication).scanSourceDir());
         }
@@ -347,6 +383,55 @@ public class PackageManagerCompat {
         return ai;
     }
 
+    /**
+     * Refresh a cloned (FLAG_SYSTEM) guest's code paths from the current
+     * host install. Runs on every generateApplicationInfo() call, i.e. at
+     * launch, not only at clone time -- the persisted snapshot goes stale
+     * whenever the host app updates or moves profile.
+     */
+    private static void refreshClonePathsFromHost(ApplicationInfo ai) {
+        try {
+            ApplicationInfo hostAi = resolveHostInstalledApplicationInfo(ai.packageName);
+            if (hostAi == null) {
+                Slog.w(TAG, ai.packageName + ": cloned guest but host install not found; "
+                        + "keeping persisted paths sourceDir=" + ai.sourceDir);
+                return;
+            }
+            if (hostAi.sourceDir != null && !hostAi.sourceDir.equals(ai.sourceDir)) {
+                Slog.w(TAG, ai.packageName + ": host install moved (update/profile change): "
+                        + ai.sourceDir + " -> " + hostAi.sourceDir
+                        + "; refreshing clone paths. Re-clone recommended so "
+                        + "parsed components match the new version.");
+                ai.sourceDir = hostAi.sourceDir;
+                ai.publicSourceDir = hostAi.publicSourceDir != null
+                        ? hostAi.publicSourceDir : hostAi.sourceDir;
+            }
+            ai.splitSourceDirs = hostAi.splitSourceDirs;
+            ai.splitPublicSourceDirs = hostAi.splitPublicSourceDirs != null
+                    ? hostAi.splitPublicSourceDirs : hostAi.splitSourceDirs;
+            ai.splitNames = hostAi.splitNames;
+            if (hostAi.nativeLibraryDir != null) {
+                ai.nativeLibraryDir = hostAi.nativeLibraryDir;
+            }
+            if (BuildCompat.isL()) {
+                try {
+                    String hostPrimaryAbi = BRApplicationInfoL.get(hostAi).primaryCpuAbi();
+                    if (hostPrimaryAbi != null) {
+                        BRApplicationInfoL.get(ai)._set_primaryCpuAbi(hostPrimaryAbi);
+                    }
+                    String hostSecondaryAbi = BRApplicationInfoL.get(hostAi).secondaryCpuAbi();
+                    if (hostSecondaryAbi != null) {
+                        BRApplicationInfoL.get(ai)._set_secondaryCpuAbi(hostSecondaryAbi);
+                    }
+                } catch (Throwable t) {
+                    Slog.w(TAG, "Refreshing CPU ABI from host failed for " + ai.packageName, t);
+                }
+            }
+        } catch (Throwable t) {
+            Slog.e(TAG, "refreshClonePathsFromHost failed for " + ai.packageName, t);
+        }
+    }
+
     private static void hydrateSplitApkPathsFromHost(ApplicationInfo ai) {
         if (ai == null) {
             return;
@@ -361,12 +446,33 @@ public class PackageManagerCompat {
                 return;
             }
 
+            Slog.w(TAG, ai.packageName + ": guest has no splits; hydrating "
+                    + hostAi.splitSourceDirs.length + " split paths from host install "
+                    + "(versions may differ if this guest was imported from storage)");
             ai.splitSourceDirs = hostAi.splitSourceDirs;
             ai.splitPublicSourceDirs = hostAi.splitPublicSourceDirs != null
                     ? hostAi.splitPublicSourceDirs
                     : hostAi.splitSourceDirs;
             ai.splitNames = hostAi.splitNames;
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            Slog.w(TAG, "hydrateSplitApkPathsFromHost failed for " + ai.packageName, t);
+        }
+    }
+
+    /** Log (only) any guest code path that does not exist on disk. */
+    private static void logMissingCodePaths(ApplicationInfo ai) {
+        if (ai.sourceDir == null || !new File(ai.sourceDir).exists()) {
+            Slog.e(TAG, ai.packageName + ": sourceDir missing: " + ai.sourceDir);
+        }
+        if (ai.splitSourceDirs != null) {
+            for (String split : ai.splitSourceDirs) {
+                if (split == null || !new File(split).exists()) {
+                    Slog.e(TAG, ai.packageName + ": split missing: " + split);
+                }
+            }
+        }
+        if (ai.nativeLibraryDir == null || !new File(ai.nativeLibraryDir).exists()) {
+            Slog.e(TAG, ai.packageName + ": nativeLibraryDir missing: " + ai.nativeLibraryDir);
         }
     }
 

@@ -15,7 +15,11 @@ import top.niunaijun.blackbox.utils.Slog;
 import android.util.Log;
 import android.widget.ImageView;
 import android.widget.TextView;
-import android.view.animation.OvershootInterpolator;
+import android.animation.ObjectAnimator;
+import android.animation.PropertyValuesHolder;
+import android.provider.Settings;
+import android.view.View;
+import android.view.animation.PathInterpolator;
 
 
 public class LauncherActivity extends Activity {
@@ -25,6 +29,36 @@ public class LauncherActivity extends Activity {
     public static final String KEY_PKG = "launch_pkg";
     public static final String KEY_USER_ID = "launch_user_id";
     private boolean isRunning = false;
+    private ObjectAnimator breathingAnimator;
+
+    private boolean animationsEnabled() {
+        try {
+            return Settings.Global.getFloat(getContentResolver(),
+                    Settings.Global.ANIMATOR_DURATION_SCALE, 1f) > 0f;
+        } catch (Exception e) {
+            return true;
+        }
+    }
+
+    private void startBreathing(View container) {
+        if (container == null || !animationsEnabled()) return;
+        stopBreathing();
+        breathingAnimator = ObjectAnimator.ofPropertyValuesHolder(container,
+                PropertyValuesHolder.ofFloat(View.SCALE_X, 1f, 1.045f),
+                PropertyValuesHolder.ofFloat(View.SCALE_Y, 1f, 1.045f));
+        breathingAnimator.setDuration(1400);
+        breathingAnimator.setRepeatMode(ObjectAnimator.REVERSE);
+        breathingAnimator.setRepeatCount(ObjectAnimator.INFINITE);
+        breathingAnimator.setInterpolator(new PathInterpolator(0.37f, 0f, 0.63f, 1f));
+        breathingAnimator.start();
+    }
+
+    private void stopBreathing() {
+        if (breathingAnimator != null) {
+            breathingAnimator.cancel();
+            breathingAnimator = null;
+        }
+    }
 
     public static void launch(Intent intent, int userId) {
         try {
@@ -92,33 +126,53 @@ public class LauncherActivity extends Activity {
             setContentView(R.layout.activity_launcher);
             ImageView iconView = findViewById(R.id.iv_icon);
             TextView nameView = findViewById(R.id.tv_app_name);
+            View iconContainer = findViewById(R.id.icon_container);
+            View loadingIndicator = findViewById(R.id.loading_indicator);
+            boolean animate = animationsEnabled();
+            PathInterpolator emphasizedDecelerate =
+                    new PathInterpolator(0.05f, 0.7f, 0.1f, 1f);
             if (nameView != null) {
                 nameView.setText(appName);
-                nameView.setAlpha(0f);
-                nameView.animate()
+                if (animate) {
+                    nameView.setAlpha(0f);
+                    nameView.setTranslationY(28f);
+                    nameView.animate()
+                        .alpha(1f)
+                        .translationY(0f)
+                        .setDuration(450)
+                        .setStartDelay(160)
+                        .setInterpolator(emphasizedDecelerate)
+                        .start();
+                }
+            }
+            if (loadingIndicator != null && animate) {
+                loadingIndicator.setAlpha(0f);
+                loadingIndicator.setTranslationY(20f);
+                loadingIndicator.animate()
                     .alpha(1f)
-                    .setDuration(500)
-                    .setStartDelay(200)
+                    .translationY(0f)
+                    .setDuration(450)
+                    .setStartDelay(280)
+                    .setInterpolator(emphasizedDecelerate)
                     .start();
             }
             if (iconView != null && drawable != null) {
                 iconView.setImageDrawable(drawable);
-                iconView.setScaleX(0.7f);
-                iconView.setScaleY(0.7f);
-                iconView.setAlpha(0f);
-                iconView.animate()
-                    .scaleX(1.1f)
-                    .scaleY(1.1f)
+            }
+            if (iconContainer != null && animate) {
+                iconContainer.setScaleX(0.72f);
+                iconContainer.setScaleY(0.72f);
+                iconContainer.setAlpha(0f);
+                iconContainer.animate()
+                    .scaleX(1f)
+                    .scaleY(1f)
                     .alpha(1f)
-                    .setDuration(350)
-                    .setInterpolator(new OvershootInterpolator())
-                    .withEndAction(() -> iconView.animate()
-                        .scaleX(1f)
-                        .scaleY(1f)
-                        .setDuration(150)
-                        .setInterpolator(new android.view.animation.DecelerateInterpolator())
-                        .start())
+                    .setDuration(520)
+                    .setInterpolator(emphasizedDecelerate)
+                    .withEndAction(() -> startBreathing(iconContainer))
                     .start();
+            } else {
+                startBreathing(iconContainer);
             }
             
             
@@ -205,13 +259,25 @@ public class LauncherActivity extends Activity {
     protected void onPause() {
         super.onPause();
         isRunning = true;
+        stopBreathing();
     }
 
     @Override
     protected void onResume() {
         super.onResume();
         if (isRunning) {
+            stopBreathing();
             finish();
+            // Crossfade into the guest app as far as the stub allows.
+            overridePendingTransition(android.R.anim.fade_in, android.R.anim.fade_out);
         }
+    }
+
+    @Override
+    protected void onDestroy() {
+        stopBreathing();
+        View container = findViewById(R.id.icon_container);
+        if (container != null) container.animate().cancel();
+        super.onDestroy();
     }
 }

@@ -17,6 +17,22 @@ LOCAL_SRC_FILES := xdl/xdl.c \
 LOCAL_C_INCLUDES := $(LOCAL_PATH)
 include $(BUILD_STATIC_LIBRARY)
 
+# XZ Embedded (0BSD, see xz/COPYING): bundled XZ decoder used to
+# decompress libart .gnu_debugdata for LSPlant symbol resolution.
+# The platform liblzma cannot be dlopened from app processes
+# (linker namespace), so the decoder is compiled in instead.
+include $(CLEAR_VARS)
+LOCAL_MODULE := xz_embedded
+LOCAL_CFLAGS := -std=gnu11 -fno-exceptions -fno-rtti -w
+LOCAL_EXPORT_C_INCLUDES := $(LOCAL_PATH)/xz
+LOCAL_SRC_FILES := xz/xz_crc32.c \
+    xz/xz_crc64.c \
+    xz/xz_sha256.c \
+    xz/xz_dec_stream.c \
+    xz/xz_dec_lzma2.c \
+    xz/xz_dec_bcj.c
+LOCAL_C_INCLUDES := $(LOCAL_PATH)/xz
+include $(BUILD_STATIC_LIBRARY)
 
 include $(CLEAR_VARS)
 # Collect all source files in the current directory
@@ -52,7 +68,7 @@ LOCAL_LDFLAGS += -Wl,--gc-sections,--strip-all,-z,max-page-size=16384
 LOCAL_ARM_MODE := arm
 
 LOCAL_CPP_FEATURES := exceptions
-LOCAL_STATIC_LIBRARIES := libdobby xdl
+LOCAL_STATIC_LIBRARIES := libdobby xdl xz_embedded
 LOCAL_SHARED_LIBRARIES := lsplant
 LOCAL_LDLIBS := -llog -landroid -lz
 include $(BUILD_SHARED_LIBRARY)

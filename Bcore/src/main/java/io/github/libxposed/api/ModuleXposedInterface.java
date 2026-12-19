@@ -3,7 +3,12 @@ package io.github.libxposed.api;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.content.pm.ApplicationInfo;
+import android.os.ParcelFileDescriptor;
 import android.text.TextUtils;
+
+import java.io.File;
+import java.io.FileNotFoundException;
+import java.io.IOException;
 import android.util.Log;
 
 import java.lang.reflect.Executable;
@@ -115,6 +120,48 @@ public final class ModuleXposedInterface implements XposedInterface {
             throw new IllegalStateException("Module package context is unavailable");
         }
         return moduleContext.getSharedPreferences(group, Context.MODE_PRIVATE);
+    }
+
+    // Remote files share the module guest's files dir with
+    // VirtualXposedService in the module app process.
+    private File remoteFilesDir() throws FileNotFoundException {
+        if (moduleContext == null) {
+            throw new FileNotFoundException("Module package context is unavailable");
+        }
+        File dir = new File(moduleContext.getFilesDir(), "blackbox_remote_files");
+        if (!dir.exists()) dir.mkdirs();
+        return dir;
+    }
+
+    private File remoteFile(String name) throws FileNotFoundException {
+        if (TextUtils.isEmpty(name) || name.contains("/") || name.contains("..")) {
+            throw new FileNotFoundException("Invalid remote file name: " + name);
+        }
+        return new File(remoteFilesDir(), name);
+    }
+
+    @Override
+    public String[] listRemoteFiles() {
+        try {
+            String[] names = remoteFilesDir().list();
+            return names == null ? new String[0] : names;
+        } catch (Throwable t) {
+            return new String[0];
+        }
+    }
+
+    @Override
+    public ParcelFileDescriptor openRemoteFile(String name) throws FileNotFoundException {
+        File file = remoteFile(name);
+        try {
+            if (!file.exists()) file.createNewFile();
+            return ParcelFileDescriptor.open(file,
+                    ParcelFileDescriptor.MODE_READ_WRITE | ParcelFileDescriptor.MODE_CREATE);
+        } catch (IOException e) {
+            FileNotFoundException fnf = new FileNotFoundException(e.getMessage());
+            fnf.initCause(e);
+            throw fnf;
+        }
     }
 
     public String getModulePackageName() { return modulePackageName; }

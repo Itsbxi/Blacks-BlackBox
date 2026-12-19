@@ -1,6 +1,7 @@
 package top.niunaijun.blackbox.fake.service;
 
 import android.content.Context;
+import android.net.DhcpInfo;
 import android.net.wifi.WifiInfo;
 import android.util.Log;
 
@@ -12,6 +13,7 @@ import black.android.net.wifi.BRWifiSsid;
 import black.android.os.BRServiceManager;
 import top.niunaijun.blackbox.fake.hook.BinderInvocationStub;
 import top.niunaijun.blackbox.fake.hook.MethodHook;
+import top.niunaijun.blackbox.fake.device.NetworkSpoofManager;
 import top.niunaijun.blackbox.fake.hook.ProxyMethod;
 
 
@@ -46,6 +48,13 @@ public class IWifiManagerProxy extends BinderInvocationStub {
             BRWifiInfo.get(wifiInfo)._set_mBSSID("ac:62:5a:82:65:c4");
             BRWifiInfo.get(wifiInfo)._set_mMacAddress("ac:62:5a:82:65:c4");
             BRWifiInfo.get(wifiInfo)._set_mWifiSsid(BRWifiSsid.get().createFromAsciiEncoded("BlackBox_Wifi"));
+            NetworkSpoofManager.Profile net = NetworkSpoofManager.currentOrLoad();
+            if (net != null && net.ipSpoofEnabled && wifiInfo != null) {
+                try {
+                    BRWifiInfo.get(wifiInfo)._set_mIpAddress(NetworkSpoofManager.parseIpv4(net.fakeIp));
+                } catch (Throwable ignored) {
+                }
+            }
             return wifiInfo;
         }
 
@@ -67,6 +76,27 @@ public class IWifiManagerProxy extends BinderInvocationStub {
                 rs = rs | intSlice;
             }
             return rs;
+        }
+    }
+
+    @ProxyMethod("getDhcpInfo")
+    public static class GetDhcpInfo extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            DhcpInfo info = (DhcpInfo) method.invoke(who, args);
+            NetworkSpoofManager.Profile net = NetworkSpoofManager.currentOrLoad();
+            if (net != null && net.ipSpoofEnabled) {
+                if (info == null) {
+                    info = new DhcpInfo();
+                }
+                info.ipAddress = NetworkSpoofManager.ipv4ToInt(net.fakeIp);
+                info.gateway = NetworkSpoofManager.ipv4ToInt(net.gateway);
+                info.dns1 = NetworkSpoofManager.ipv4ToInt(net.dns);
+                info.dns2 = 0;
+                info.serverAddress = NetworkSpoofManager.ipv4ToInt(net.gateway);
+                info.netmask = NetworkSpoofManager.ipv4ToInt("255.255.255.0");
+            }
+            return info;
         }
     }
 }

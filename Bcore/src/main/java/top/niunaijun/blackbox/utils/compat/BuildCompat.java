@@ -16,13 +16,18 @@ public class BuildCompat {
     }
 
     
+    // NOTE: these were off by one (isU() true on API 33, isTiramisu()
+    // true on API 32). On Android 13 that ran Android-14 code paths, e.g.
+    // forcing RECEIVER_NOT_EXPORTED in registerReceiverWithFeature where
+    // the export-flag requirement does not exist yet. U = API 34,
+    // Tiramisu = API 33.
     public static boolean isU() {
-        return Build.VERSION.SDK_INT >= 33 || (Build.VERSION.SDK_INT >= 32 && Build.VERSION.PREVIEW_SDK_INT == 1);
+        return Build.VERSION.SDK_INT >= 34 || (Build.VERSION.SDK_INT >= 33 && Build.VERSION.PREVIEW_SDK_INT == 1);
     }
 
-    
+
     public static boolean isTiramisu() {
-        return Build.VERSION.SDK_INT >= 32 || (Build.VERSION.SDK_INT >= 31 && Build.VERSION.PREVIEW_SDK_INT == 1);
+        return Build.VERSION.SDK_INT >= 33 || (Build.VERSION.SDK_INT >= 32 && Build.VERSION.PREVIEW_SDK_INT == 1);
     }
 
     

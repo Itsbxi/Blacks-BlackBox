@@ -4,6 +4,9 @@
         <item name="android:windowDisablePreview">true</item>
     </style>
 
-    <style name="LauncherTheme" parent="Theme.AppCompat.Light.NoActionBar">
+    <style name="LauncherTheme" parent="Theme.Material3.DayNight.NoActionBar">
+        <item name="android:windowBackground">?attr/colorSurface</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
     </style>
 </resources>

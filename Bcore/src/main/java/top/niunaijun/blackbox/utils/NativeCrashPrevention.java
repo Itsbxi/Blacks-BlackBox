@@ -91,12 +91,21 @@ public class NativeCrashPrevention {
             
             
             Slog.d(TAG, "Signal handlers prepared (requires native implementation)");
-            
-            
+
+            // Capture the previous handler and always delegate to it. The
+            // old code replaced the default handler without chaining, then
+            // "recovered" from native-looking crashes by running System.gc()
+            // (clearNativeCaches always returned true) and returning --
+            // swallowing the crash and leaving the guest stuck loading.
+            // getOriginalExceptionHandler() also read the *current* default
+            // handler by reflection, which by then was a later-installed
+            // handler, causing delegation loops.
+            final Thread.UncaughtExceptionHandler previousHandler =
+                    Thread.getDefaultUncaughtExceptionHandler();
             Thread.setDefaultUncaughtExceptionHandler(new Thread.UncaughtExceptionHandler() {
                 @Override
                 public void uncaughtException(Thread thread, Throwable throwable) {
-                    handleNativeCrash(thread, throwable);
+                    handleNativeCrash(thread, throwable, previousHandler);
                 }
             });
             
@@ -106,36 +115,28 @@ public class NativeCrashPrevention {
     }
     
     
-    private static void handleNativeCrash(Thread thread, Throwable throwable) {
+    private static void handleNativeCrash(Thread thread, Throwable throwable,
+                                          Thread.UncaughtExceptionHandler previousHandler) {
         try {
-            String threadName = thread.getName();
-            String errorMessage = throwable.getMessage();
-            
-            Slog.w(TAG, "Native crash detected in thread: " + threadName + " - " + errorMessage);
-            
-            
             if (isNativeCrash(throwable)) {
-                Slog.w(TAG, "Native crash confirmed, attempting recovery");
-                
-                
-                boolean recovered = attemptNativeCrashRecovery(thread, throwable);
-                
-                if (recovered) {
-                    Slog.d(TAG, "Successfully recovered from native crash");
-                    return; 
-                } else {
-                    Slog.w(TAG, "Failed to recover from native crash");
-                }
+                // Log only. There is no real recovery from an uncaught
+                // native-looking failure in-process; pretending otherwise
+                // (the old System.gc() "recovery") hid the crash and left
+                // the guest stuck on its loading screen.
+                Slog.e(TAG, "Native-looking uncaught exception in thread \""
+                        + thread.getName() + "\"", throwable);
             }
-            
-            
-            Thread.UncaughtExceptionHandler originalHandler = getOriginalExceptionHandler();
-            if (originalHandler != null) {
-                originalHandler.uncaughtException(thread, throwable);
-            }
-            
         } catch (Exception e) {
-            Slog.e(TAG, "Error handling native crash: " + e.getMessage());
+            Slog.e(TAG, "Error handling native crash", e);
+        }
+        // Always delegate: crash visibility/termination is owned by the
+        // rest of the handler chain (SimpleCrashFix / Android runtime).
+        if (previousHandler != null) {
+            previousHandler.uncaughtException(thread, throwable);
+        } else {
+            Slog.e(TAG, "Uncaught exception, no previous handler", throwable);
+            android.os.Process.killProcess(android.os.Process.myPid());
+            System.exit(10);
         }
     }
     

@@ -15,7 +15,15 @@ import androidx.fragment.app.Fragment
 import androidx.lifecycle.ViewModelProvider
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.ItemTouchHelper
+import androidx.recyclerview.widget.DefaultItemAnimator
 import androidx.recyclerview.widget.RecyclerView
+import android.util.TypedValue
+import android.view.animation.AnimationUtils
+import android.widget.LinearLayout
+import android.widget.TextView
+import com.google.android.material.bottomsheet.BottomSheetDialog
+import com.onebitmonochrome.blacksbbox.util.Motion
+import com.onebitmonochrome.blacksbbox.util.Motion.fadeSlideIn
 import cbfg.rvadapter.RVAdapter
 import com.afollestad.materialdialogs.MaterialDialog
 import top.niunaijun.blackbox.BlackBoxCore
@@ -49,6 +57,8 @@ class AppsFragment : Fragment() {
     private val viewBinding: FragmentAppsBinding by inflate()
 
     private var popupMenu: PopupMenu? = null
+    private var appActionsSheet: BottomSheetDialog? = null
+    private var gridEntrancePlayed = false
 
     companion object {
         private const val TAG = "AppsFragment"
@@ -94,6 +104,18 @@ class AppsFragment : Fragment() {
             
             viewBinding.recyclerView.setItemViewCacheSize(20)
             viewBinding.recyclerView.setHasFixedSize(true)
+            viewBinding.recyclerView.itemAnimator = DefaultItemAnimator().apply {
+                addDuration = Motion.DURATION_MEDIUM
+                removeDuration = Motion.DURATION_SHORT
+                moveDuration = Motion.DURATION_MEDIUM
+                changeDuration = Motion.DURATION_SHORT
+            }
+            if (Motion.animationsEnabled(requireContext())) {
+                viewBinding.recyclerView.layoutAnimation =
+                    AnimationUtils.loadLayoutAnimation(
+                        requireContext(), R.anim.motion_layout_stagger
+                    )
+            }
             
             
             viewBinding.recyclerView.addOnScrollListener(object : RecyclerView.OnScrollListener() {
@@ -123,6 +145,11 @@ class AppsFragment : Fragment() {
                     try {
                         super.onScrolled(recyclerView, dx, dy)
                         
+                        if (dy > 12) {
+                            (activity as? MainActivity)?.setFabExtended(false)
+                        } else if (dy < -12) {
+                            (activity as? MainActivity)?.setFabExtended(true)
+                        }
                         if (Math.abs(dy) > 100) {
                             
                             
@@ -222,6 +249,8 @@ class AppsFragment : Fragment() {
 
                             // Close any active menu when user finishes a move/scroll gesture.
                             if (isScrolling || isMove(point, e) || scrollDuration >= 500) {
+                                appActionsSheet?.dismiss()
+                                appActionsSheet = null
                                 popupMenu?.dismiss()
                                 popupMenu = null
                             }
@@ -238,6 +267,7 @@ class AppsFragment : Fragment() {
                             
                             if (isMove(point, e)) {
                                 isScrolling = true
+                                appActionsSheet?.dismiss()
                                 popupMenu?.dismiss()
                             }
                             
@@ -335,82 +365,151 @@ class AppsFragment : Fragment() {
         try {
             mAdapter.setItemLongClickListener { view, data, _ ->
                 try {
-                    popupMenu = PopupMenu(requireContext(),view).also {
-                        it.inflate(R.menu.app_menu)
-                        if (!AppFreezeManager.isGlobalAutoFreezeEnabled()) {
-                            it.menu.removeItem(R.id.app_freeze_options)
-                        }
-                        if (BlackBoxCore.get().users.none { user -> user.id == userID }) {
-                            it.menu.removeItem(R.id.app_lsposed_modules)
-                        }
-
-                        val isSamsungHealth = data.packageName == "com.sec.android.app.shealth"
-                        if (!isSamsungHealth) {
-                            it.menu.removeItem(R.id.app_shealth_login_fallback)
-                        } else {
-                            val enabled = SamsungHealthCompat.isHostSamsungAccountFallbackEnabled(userID, data.packageName)
-                            it.menu.findItem(R.id.app_shealth_login_fallback)?.setTitle(
-                                    if (enabled) R.string.shealth_login_fallback_disable else R.string.shealth_login_fallback_enable
-                            )
-                        }
-                        val virtualRootEnabled = VirtualRootManager.isEnabled(userID, data.packageName)
-                        it.menu.findItem(R.id.app_virtual_root)?.setTitle(
-                            if (virtualRootEnabled) R.string.app_virtual_root_disable else R.string.app_virtual_root_enable
-                        )
-                        it.setOnMenuItemClickListener { item ->
-                            try {
-                                when (item.itemId) {
-                                    R.id.app_remove -> {
-                                        if (data.isXpModule) {
-                                            toast(R.string.uninstall_module_toast)
-                                        } else {
-                                            unInstallApk(data)
-                                        }
-                                    }
-
-                                    R.id.app_clear -> {
-                                        clearApk(data)
-                                    }
-
-                                    R.id.app_stop -> {
-                                        stopApk(data)
-                                    }
-
-                                    R.id.app_shortcut -> {
-                                        ShortcutUtil.createShortcut(requireContext(), userID, data)
-                                    }
-
-                                    R.id.app_freeze_options -> {
-                                        showFreezeOptions(data)
-                                    }
-
-                                    R.id.app_lsposed_modules -> {
-                                        showModuleScopes(data)
-                                    }
-
-                                    R.id.app_shealth_login_fallback -> {
-                                        toggleSamsungHealthLoginFallback(data)
-                                    }
-                                    R.id.app_virtual_root -> {
-                                        val enabled = !VirtualRootManager.isEnabled(userID, data.packageName)
-                                        VirtualRootManager.setEnabled(userID, data.packageName, enabled)
-                                        toast(if (enabled) R.string.app_virtual_root_enable else R.string.app_virtual_root_disable)
-                                    }
-                                }
-                                return@setOnMenuItemClickListener true
-                            } catch (e: Exception) {
-                                Log.e(TAG, "Error in menu item click: ${e.message}")
-                                return@setOnMenuItemClickListener false
-                            }
-                        }
-                        it.show()
+                    // Little pop on the long-pressed card, then the sheet.
+                    if (Motion.animationsEnabled(requireContext())) {
+                        view.animate().cancel()
+                        view.animate().scaleX(1.06f).scaleY(1.06f)
+                            .setDuration(140L)
+                            .setInterpolator(Motion.emphasizedDecelerate)
+                            .withEndAction {
+                                view.animate().scaleX(1f).scaleY(1f)
+                                    .setDuration(Motion.DURATION_SHORT)
+                                    .setInterpolator(Motion.emphasized).start()
+                            }.start()
                     }
+                    showAppActionsSheet(data)
                 } catch (e: Exception) {
                     Log.e(TAG, "Error in long click: ${e.message}")
                 }
             }
         } catch (e: Exception) {
             Log.e(TAG, "Error in setOnLongClick: ${e.message}")
+        }
+    }
+
+    /**
+     * App actions as an M3 bottom sheet (replaces the old PopupMenu).
+     * The menu resource is still the single source of items/titles and
+     * the same conditional removals apply; only presentation changed.
+     */
+    private fun showAppActionsSheet(data: AppInfo) {
+        val menu = PopupMenu(requireContext(), requireView()).also {
+            it.inflate(R.menu.app_menu)
+        }.menu
+        if (!AppFreezeManager.isGlobalAutoFreezeEnabled()) {
+            menu.removeItem(R.id.app_freeze_options)
+        }
+        if (BlackBoxCore.get().users.none { user -> user.id == userID }) {
+            menu.removeItem(R.id.app_lsposed_modules)
+        }
+        val isSamsungHealth = data.packageName == "com.sec.android.app.shealth"
+        if (!isSamsungHealth) {
+            menu.removeItem(R.id.app_shealth_login_fallback)
+        } else {
+            val enabled = SamsungHealthCompat.isHostSamsungAccountFallbackEnabled(userID, data.packageName)
+            menu.findItem(R.id.app_shealth_login_fallback)?.setTitle(
+                    if (enabled) R.string.shealth_login_fallback_disable else R.string.shealth_login_fallback_enable
+            )
+        }
+        val shizukuEnabled = VirtualRootManager.isShizukuEnabledSafe(userID, data.packageName)
+        menu.findItem(R.id.app_virtual_shizuku)?.setTitle(
+            if (shizukuEnabled) R.string.app_virtual_shizuku_disable else R.string.app_virtual_shizuku_enable
+        )
+        val virtualRootEnabled = VirtualRootManager.isEnabled(userID, data.packageName)
+        menu.findItem(R.id.app_virtual_root)?.setTitle(
+            if (virtualRootEnabled) R.string.app_virtual_root_disable else R.string.app_virtual_root_enable
+        )
+
+        val density = resources.displayMetrics.density
+        fun dp(value: Int) = (value * density).toInt()
+        fun themeColor(attr: Int): Int {
+            val tv = TypedValue()
+            requireContext().theme.resolveAttribute(attr, tv, true)
+            return tv.data
+        }
+
+        val container = LinearLayout(requireContext()).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(24), dp(20), dp(24), dp(28))
+        }
+        container.addView(TextView(requireContext()).apply {
+            text = data.name ?: data.packageName
+            textSize = 20f
+            setTextColor(themeColor(com.google.android.material.R.attr.colorOnSurface))
+        })
+        container.addView(TextView(requireContext()).apply {
+            text = data.packageName
+            textSize = 13f
+            setPadding(0, dp(2), 0, dp(12))
+            setTextColor(themeColor(com.google.android.material.R.attr.colorOnSurfaceVariant))
+        })
+
+        val sheet = BottomSheetDialog(
+            requireContext(), R.style.ThemeOverlay_BlackBox_BottomSheet
+        )
+        for (i in 0 until menu.size()) {
+            val item = menu.getItem(i)
+            if (!item.isVisible) continue
+            val row = TextView(requireContext()).apply {
+                text = item.title
+                textSize = 16f
+                minHeight = dp(52)
+                gravity = android.view.Gravity.CENTER_VERTICAL
+                setPadding(dp(16), dp(8), dp(16), dp(8))
+                setTextColor(themeColor(com.google.android.material.R.attr.colorOnSurface))
+                val ripple = TypedValue()
+                requireContext().theme.resolveAttribute(
+                    android.R.attr.selectableItemBackground, ripple, true
+                )
+                setBackgroundResource(ripple.resourceId)
+                isClickable = true
+                isFocusable = true
+                setOnClickListener {
+                    sheet.dismiss()
+                    handleAppAction(item.itemId, data)
+                }
+            }
+            container.addView(row)
+            // Stagger rows in as the sheet rises.
+            row.fadeSlideIn(delayMs = 40L + i * 35L, durationMs = Motion.DURATION_MEDIUM)
+        }
+        sheet.setContentView(container)
+        sheet.setOnDismissListener {
+            if (appActionsSheet === sheet) appActionsSheet = null
+        }
+        appActionsSheet = sheet
+        sheet.show()
+    }
+
+    private fun handleAppAction(itemId: Int, data: AppInfo) {
+        try {
+            when (itemId) {
+                R.id.app_remove -> {
+                    if (data.isXpModule) {
+                        toast(R.string.uninstall_module_toast)
+                    } else {
+                        unInstallApk(data)
+                    }
+                }
+                R.id.app_clear -> clearApk(data)
+                R.id.app_stop -> stopApk(data)
+                R.id.app_shortcut -> ShortcutUtil.createShortcut(requireContext(), userID, data)
+                R.id.app_freeze_options -> showFreezeOptions(data)
+                R.id.app_lsposed_modules -> showModuleScopes(data)
+                R.id.app_shealth_login_fallback -> toggleSamsungHealthLoginFallback(data)
+                R.id.app_virtual_shizuku -> {
+                    val enabled = !VirtualRootManager.isShizukuEnabledSafe(userID, data.packageName)
+                    VirtualRootManager.setShizukuEnabled(userID, data.packageName, enabled)
+                    toast(if (enabled) R.string.app_virtual_shizuku_enabled_hint else R.string.app_virtual_shizuku_disabled_hint)
+                }
+                R.id.app_virtual_root -> {
+                    val enabled = !VirtualRootManager.isEnabled(userID, data.packageName)
+                    VirtualRootManager.setEnabled(userID, data.packageName, enabled)
+                    toast(if (enabled) R.string.app_virtual_root_enable else R.string.app_virtual_root_disable)
+                }
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Error in app action: ${e.message}")
         }
     }
 
@@ -444,11 +543,19 @@ class AppsFragment : Fragment() {
             viewModel.appsLiveData.observe(viewLifecycleOwner) {
                 try {
                     if (it != null) {
+                        val firstContent = !gridEntrancePlayed && it.isNotEmpty()
                         mAdapter.setItems(it)
                         if (it.isEmpty()) {
                             viewBinding.stateView.showEmpty()
+                            viewBinding.stateView.fadeSlideIn()
                         } else {
                             viewBinding.stateView.showContent()
+                            if (firstContent) {
+                                gridEntrancePlayed = true
+                                if (Motion.animationsEnabled(requireContext())) {
+                                    viewBinding.recyclerView.scheduleLayoutAnimation()
+                                }
+                            }
                         }
                     }
                 } catch (e: Exception) {
@@ -494,6 +601,19 @@ class AppsFragment : Fragment() {
         } catch (e: Exception) {
             Log.e(TAG, "Error in initData: ${e.message}")
         }
+    }
+
+    override fun onDestroyView() {
+        try {
+            appActionsSheet?.dismiss()
+            appActionsSheet = null
+            popupMenu?.dismiss()
+            popupMenu = null
+            viewBinding.recyclerView.itemAnimator = null
+            viewBinding.recyclerView.layoutAnimation = null
+        } catch (_: Exception) {
+        }
+        super.onDestroyView()
     }
 
     override fun onStop() {

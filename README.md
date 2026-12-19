@@ -2,14 +2,14 @@
 
 Android app virtualization fork focused on modern Android compatibility and practical validation workflows.
 
-**In short**: Android 14+ support, Android 16 network/compat hardening, device and SIM spoofing, QoL improvements, and slight privacy hardening!
+**In short**: Android 14+ support, Android 16 network/compat hardening, TikTok/Toki support, device/SIM/network spoofing, optional Tor/proxy routing, QoL improvements, and slight privacy hardening!
 
 
 ## Why this fork? + Scope
 
 I made this fork to make the apps I actually care about usable in a virtualized setup.
 
-- Priority target: BlackBox working in Work Profile + Instagram support
+- Priority targets: BlackBox working in Work Profile + Instagram and TikTok support
 
 - Not everything works yet (and it might never fully do). This fork is deliberately focused on apps I use.
 
@@ -36,7 +36,29 @@ I made this fork to make the apps I actually care about usable in a virtualized 
 
 - Privacy-first behavior tightened in PackageManager surfaces, with an explicit opt-in compatibility fallback toggle (`host_signing_fallback`)
 
+- TikTok cloned from installed apps no longer gets stuck loading; LSPosed/virtual-root hooks are gated to opted-in apps to avoid TikTok regressions
+
+- Built-in Toki features for TikTok (no separate module to clone/import/scope): feed filters, auto-scroll, background audio, clean layout, author region, comment translation, and region hiding with SIM/language/timezone/GPS presets. Enable them in Toki settings, then restart TikTok inside BlackBox.
+
+- Legacy Xposed module support alongside modern LSPosed modules, with auto-registration of cloned/imported modules (default disabled) and per-app module loading fixes
+
+- Per-app Virtual Shizuku simulator (opt-in; restart the app after toggling)
+
+- Network identity controls: fake local IP/gateway/DNS, proxy routing, timezone/locale spoofing, and optional built-in Tor routing. Proxy/Tor routing is fail-closed where configured, but applies to HTTP/HTTPS and Java sockets — native code, UDP, and QUIC/HTTP3 may bypass it. Tor is slow and some apps (including TikTok) may block Tor exits.
+
+- Material You / Material 3 UI refresh with Auto/Light/Dark theme (system default), dynamic color, motion, and M3 loading screens
+
 ## Changelog
+### 16.12.26 - TikTok fix, built-in Toki, Tor/proxy routing, and Material You
+
+Merged `fix/tiktok-stuck-loading` into `main`. TikTok cloned from installed apps should no longer get stuck loading, and LSPosed/virtual-root hooks are now gated to opted-in apps.
+
+Added built-in Toki features for TikTok, so there is no separate module to clone, import, or scope: turn on the master switch in Toki settings, pick features, then restart TikTok inside BlackBox. Includes feed filters, auto-scroll, background audio, clean layout, author region, comment translation, and region hiding.
+
+Also added legacy Xposed module support, auto-registration of cloned/imported modules, a per-app Virtual Shizuku simulator, fake local IP/proxy/timezone/locale controls, optional built-in Tor routing, and a Material You / Material 3 UI refresh.
+
+Network caveat: proxy/Tor routing covers HTTP/HTTPS and Java sockets; native code, UDP, and QUIC/HTTP3 may bypass it. Fake local IP alone does not hide your public IP or country from servers.
+
 ### 08.12.26 - SIM/carrier spoofing and APK builds
 
 Extended Device Spoofing with optional SIM and carrier values: country presets, SIM/network country ISO, MCC+MNC, carrier name, SIM state, IMSI, ICCID, and phone number. Virtualized telephony and active subscription info calls return the configured values when SIM spoofing is enabled.
@@ -97,6 +119,7 @@ Brave Browser now runs inside Black’s B-Box on Android 16 (launches successful
 - Targets physical ARM64 devices as the primary test path
 - Smoke install+launch flow validated for main + work profiles
 - VPN mode intentionally disabled on Android 14+ until full forwarding is implemented, it was simply not working
+- TikTok/Toki, Tor/proxy routing, Virtual Shizuku, and legacy Xposed support are newer and still need broader device validation
 
 
 ## Project goals (maybe)

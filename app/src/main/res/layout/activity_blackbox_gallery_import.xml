@@ -2,7 +2,7 @@
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="@color/background">
+    android:background="?attr/colorSurface">
 
     <TextView
         android:id="@+id/import_status_text"
@@ -12,6 +12,6 @@
         android:gravity="center"
         android:padding="24dp"
         android:text="@string/blackbox_gallery_importing"
-        android:textColor="@color/primary_text"
+        android:textColor="?attr/colorOnSurface"
         android:textSize="16sp" />
 </FrameLayout>

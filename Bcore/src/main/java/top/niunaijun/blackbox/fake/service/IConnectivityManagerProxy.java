@@ -11,10 +11,12 @@ import java.lang.reflect.Constructor;
 import java.lang.reflect.Array;
 import java.net.InetAddress;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 
 import black.android.net.BRIConnectivityManagerStub;
 import black.android.os.BRServiceManager;
+import top.niunaijun.blackbox.fake.device.NetworkSpoofManager;
 import top.niunaijun.blackbox.fake.hook.BinderInvocationStub;
 import top.niunaijun.blackbox.fake.hook.ScanClass;
 import top.niunaijun.blackbox.fake.hook.MethodHook;
@@ -193,6 +195,96 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
 
 
 
+
+    // ---- Network spoofing (fake local IP / network type) ----
+    private static NetworkSpoofManager.Profile netProfile() {
+        try {
+            return NetworkSpoofManager.currentOrLoad();
+        } catch (Throwable e) {
+            return null;
+        }
+    }
+
+    /** Spoofed NetworkInfo, or null when network type is not overridden. */
+    private static Object spoofedNetworkInfo() {
+        NetworkSpoofManager.Profile net = netProfile();
+        if (net == null || !net.ipSpoofEnabled
+                || net.networkType == NetworkSpoofManager.NETWORK_TYPE_REAL) {
+            return null;
+        }
+        if (net.networkType == NetworkSpoofManager.NETWORK_TYPE_NONE) {
+            return null;
+        }
+        if (net.networkType == NetworkSpoofManager.NETWORK_TYPE_MOBILE) {
+            return createNetworkInfo(ConnectivityManager.TYPE_MOBILE, 0, "MOBILE", "");
+        }
+        return createNetworkInfo(ConnectivityManager.TYPE_WIFI, 0, "WIFI", "");
+    }
+
+    private static boolean networkTypeOverridden() {
+        NetworkSpoofManager.Profile net = netProfile();
+        return net != null && net.ipSpoofEnabled
+                && net.networkType != NetworkSpoofManager.NETWORK_TYPE_REAL;
+    }
+
+    /** Rewrite a LinkProperties result with the fake IP/gateway/DNS. */
+    private static void spoofLinkProperties(Object lp) {
+        NetworkSpoofManager.Profile net = netProfile();
+        if (lp == null || net == null || !net.ipSpoofEnabled) {
+            return;
+        }
+        try {
+            InetAddress fake = NetworkSpoofManager.parseIpv4(net.fakeIp);
+            InetAddress gateway = NetworkSpoofManager.parseIpv4(net.gateway);
+            InetAddress dns = NetworkSpoofManager.parseIpv4(net.dns);
+            if (fake != null) {
+                Constructor<?> laCtor = Class.forName("android.net.LinkAddress")
+                        .getDeclaredConstructor(InetAddress.class, int.class);
+                laCtor.setAccessible(true);
+                Object linkAddress = laCtor.newInstance(fake, 24);
+                Method m = lp.getClass().getMethod("setLinkAddresses", java.util.Collection.class);
+                m.setAccessible(true);
+                m.invoke(lp, Collections.singletonList(linkAddress));
+            }
+            if (dns != null) {
+                Method m = lp.getClass().getMethod("setDnsServers", java.util.Collection.class);
+                m.setAccessible(true);
+                m.invoke(lp, Collections.singletonList(dns));
+            }
+            if (gateway != null) {
+                // Replace routes with a single default route via fake gateway.
+                try {
+                    java.lang.reflect.Field routesField = lp.getClass().getDeclaredField("mRoutes");
+                    routesField.setAccessible(true);
+                    List<Object> routes = new ArrayList<>();
+                    Constructor<?> riCtor = Class.forName("android.net.RouteInfo")
+                            .getDeclaredConstructor(android.net.IpPrefix.class, InetAddress.class, String.class);
+                    riCtor.setAccessible(true);
+                    routes.add(riCtor.newInstance(
+                            new android.net.IpPrefix(InetAddress.getByAddress(new byte[4]), 0),
+                            gateway, "wlan0"));
+                    routesField.set(lp, routes);
+                } catch (Throwable ignored) {
+                }
+                try {
+                    Method m = lp.getClass().getMethod("setDhcpServerAddress", java.net.Inet4Address.class);
+                    m.setAccessible(true);
+                    m.invoke(lp, gateway);
+                } catch (Throwable ignored) {
+                }
+            }
+            try {
+                Method m = lp.getClass().getMethod("setInterfaceName", String.class);
+                m.setAccessible(true);
+                m.invoke(lp, net.networkType == NetworkSpoofManager.NETWORK_TYPE_MOBILE
+                        ? "rmnet_data0" : "wlan0");
+            } catch (Throwable ignored) {
+            }
+        } catch (Throwable e) {
+            Slog.w(TAG, "spoofLinkProperties failed: " + e);
+        }
+    }
+
     @ProxyMethod("getNetworkInfo")
     public static class GetNetworkInfo extends MethodHook {
         @Override
@@ -229,6 +321,10 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
     public static class GetAllNetworkInfo extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            if (networkTypeOverridden()) {
+                Object info = spoofedNetworkInfo();
+                return info == null ? new NetworkInfo[0] : new NetworkInfo[]{(NetworkInfo) info};
+            }
             try {
                 
                 Object result = method.invoke(who, args);
@@ -344,8 +440,24 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
                             addCapabilityMethod.invoke(result, 12); 
                             addCapabilityMethod.invoke(result, 16); 
                         } catch (Exception e) {
-                             
                             e.printStackTrace();
+                        }
+                        NetworkSpoofManager.Profile net = netProfile();
+                        if (net != null && net.ipSpoofEnabled && networkTypeOverridden()) {
+                            try {
+                                Method remove = result.getClass().getMethod("removeTransportType", int.class);
+                                remove.setAccessible(true);
+                                Method add = result.getClass().getMethod("addTransportType", int.class);
+                                add.setAccessible(true);
+                                remove.invoke(result, android.net.NetworkCapabilities.TRANSPORT_WIFI);
+                                remove.invoke(result, android.net.NetworkCapabilities.TRANSPORT_CELLULAR);
+                                if (net.networkType == NetworkSpoofManager.NETWORK_TYPE_WIFI) {
+                                    add.invoke(result, android.net.NetworkCapabilities.TRANSPORT_WIFI);
+                                } else if (net.networkType == NetworkSpoofManager.NETWORK_TYPE_MOBILE) {
+                                    add.invoke(result, android.net.NetworkCapabilities.TRANSPORT_CELLULAR);
+                                }
+                            } catch (Throwable ignored) {
+                            }
                         }
                         return result;
                     }
@@ -414,6 +526,9 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
     public static class GetActiveNetworkInfo extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            if (networkTypeOverridden()) {
+                return spoofedNetworkInfo();
+            }
             try {
                 Object result = method.invoke(who, args);
                 if (result != null) {
@@ -446,11 +561,12 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
                     
                     Object result = method.invoke(who, args);
                     if (result != null) {
+                        spoofLinkProperties(result);
                         return result;
                     }
 
-                    
                     Object linkProperties = IConnectivityManagerProxy.createLinkProperties();
+                    spoofLinkProperties(linkProperties);
                     
                     if (linkProperties != null) {
                         Slog.d(TAG, "Created LinkProperties with DNS configuration for sandboxed app (fallback)");
@@ -492,7 +608,13 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             try {
-                
+                NetworkSpoofManager.Profile net = netProfile();
+                if (net != null && net.ipSpoofEnabled) {
+                    InetAddress dns = NetworkSpoofManager.parseIpv4(net.dns);
+                    if (dns != null) {
+                        return Collections.singletonList(dns);
+                    }
+                }
                 java.util.List<java.net.InetAddress> dnsServers = new java.util.ArrayList<>();
                 dnsServers.add(java.net.InetAddress.getByName("8.8.8.8"));
                 dnsServers.add(java.net.InetAddress.getByName("8.8.4.4"));

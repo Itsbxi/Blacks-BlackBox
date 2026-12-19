@@ -8,6 +8,9 @@ import top.niunaijun.blackbox.BlackBoxCore
 import top.niunaijun.blackbox.app.BActivityThread
 import top.niunaijun.blackbox.core.xposed.ModuleManager
 import top.niunaijun.blackbox.core.xposed.VirtualRootManager
+import top.niunaijun.blackbox.core.shizuku.VirtualShizuku
+import top.niunaijun.blackbox.core.xposed.VirtualXposedService
+import top.niunaijun.blackbox.core.toki.TokiHooks
 import top.niunaijun.blackbox.app.configuration.AppLifecycleCallback
 import top.niunaijun.blackbox.app.configuration.ClientConfiguration
 import top.niunaijun.blackbox.fake.device.DeviceSpoofManager
@@ -158,8 +161,29 @@ class BlackBoxLoader {
                                                 "beforeApplicationOnCreate: pkg $packageName, processName $processName"
                                         )
                                         if (packageName != null && application != null) {
-                                            VirtualRootManager.registerCurrentProcess(application)
-                                            ModuleManager.loadForApplication(application, packageName, userId)
+                                            // Stage-2 regression guard: only
+                                            // guests that opted into virtual
+                                            // su / LSPosed modules pay the
+                                            // Binder + hook startup cost.
+                                            // Everyone else keeps baseline
+                                            // startup (TikTok regression).
+                                            if (VirtualRootManager.isSuOptedIn(userId, packageName)) {
+                                                VirtualRootManager.registerCurrentProcess(application)
+                                            }
+                                            // Virtual Shizuku: only for guests
+                                            // the user opted in via long-press menu.
+                                            VirtualShizuku.installIfEnabled(application, packageName, userId)
+                                            // Modern libxposed modules detect
+                                            // activation via IXposedService
+                                            // binder in their own app process.
+                                            VirtualXposedService.installIfModuleApp(application, packageName, userId)
+                                            if (ModuleManager.hasEnabledModuleScopedTo(packageName, userId)) {
+                                                ModuleManager.loadForApplication(application, packageName, userId)
+                                            }
+                                            // Built-in Toki features: only
+                                            // TikTok guests with the master
+                                            // toggle on; no-op otherwise.
+                                            TokiHooks.installIfEnabled(application, packageName, userId)
                                         }
                                     } catch (e: Exception) {
                                         Log.e(

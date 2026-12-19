@@ -12,6 +12,9 @@
 
 extern std::atomic<bool> virtualRootEnabled;
 extern std::atomic<bool> virtualRootOnce;
+// Set from Java before enableIO(): only guests that opted into virtual
+// su get the libc execve hook (baseline guests stay unhooked).
+extern std::atomic<bool> suHookOptedIn;
 
 class BoxCore {
 public:

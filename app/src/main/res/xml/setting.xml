@@ -31,11 +31,13 @@
                 app:title="@string/disable_flag_secure"
                 app:summary="@string/disable_flag_secure_summary" />
 
-        <SwitchPreferenceCompat
-                app:key="dark_mode"
-                app:title="@string/dark_mode"
-                app:summary="@string/dark_mode_summary"
-                app:defaultValue="false" />
+        <ListPreference
+                app:key="theme_mode"
+                app:title="@string/theme_mode"
+                app:summary="@string/theme_mode_summary"
+                app:entries="@array/theme_mode_entries"
+                app:entryValues="@array/theme_mode_values"
+                app:defaultValue="auto" />
 
         <SwitchPreferenceCompat
                 app:key="host_signing_fallback"

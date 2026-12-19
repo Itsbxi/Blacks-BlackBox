@@ -319,10 +319,13 @@ public final class LSPlantHookBackend implements HookBackend {
         }
     }
 
-    private static final class Dispatcher {
+    // Public: LSPlant's generated LSPHooker_ class (anonymous dex,
+    // different runtime package) must be able to access the receiver
+    // type; a private Dispatcher caused intermittent IllegalAccessError.
+    public static final class Dispatcher {
         private final HookRecord record;
 
-        private Dispatcher(HookRecord record) {
+        public Dispatcher(HookRecord record) {
             this.record = record;
         }
 

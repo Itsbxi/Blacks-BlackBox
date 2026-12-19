@@ -76,6 +76,32 @@ public final class BVirtualRootSettingsService extends IVirtualRootSettingsServi
     }
 
     @Override
+    public boolean isShizukuEnabled(int userId, String packageName) {
+        validateKey(userId, packageName);
+        Context context = requireContext();
+        synchronized (settingsLock) {
+            return context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+                    .getBoolean(shizukuKey(userId, packageName), false);
+        }
+    }
+
+    @Override
+    public void setShizukuEnabled(int userId, String packageName, boolean enabled) {
+        validateKey(userId, packageName);
+        Context context = requireContext();
+        synchronized (settingsLock) {
+            boolean saved = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).edit()
+                    .putBoolean(shizukuKey(userId, packageName), enabled)
+                    .commit();
+            if (!saved) throw new IllegalStateException("Unable to persist virtual Shizuku setting");
+        }
+    }
+
+    private static String shizukuKey(int userId, String packageName) {
+        return "shizuku:" + userId + ":" + packageName;
+    }
+
+    @Override
     public void registerCallback(IVirtualRootSettingsCallback callback) {
         if (callback == null) throw new IllegalArgumentException("Callback is required");
         callbacks.register(callback);

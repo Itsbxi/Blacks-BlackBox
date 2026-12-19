@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string-array name="theme_mode_entries">
+        <item>Auto (system)</item>
+        <item>Light</item>
+        <item>Dark</item>
+    </string-array>
+    <string-array name="theme_mode_values">
+        <item>auto</item>
+        <item>light</item>
+        <item>dark</item>
+    </string-array>
+
+    <string-array name="net_spoofing_network_types">
+        <item>Real network type</item>
+        <item>Wi-Fi</item>
+        <item>Mobile data</item>
+        <item>No network</item>
+    </string-array>
+    <string-array name="net_spoofing_proxy_types">
+        <item>SOCKS5</item>
+        <item>HTTP</item>
+    </string-array>
+    <string-array name="net_spoofing_timezones">
+        <item>Real timezone</item>
+        <item>Europe/London</item>
+        <item>Europe/Berlin</item>
+        <item>Europe/Paris</item>
+        <item>America/New_York</item>
+        <item>America/Chicago</item>
+        <item>America/Denver</item>
+        <item>America/Los_Angeles</item>
+        <item>America/Toronto</item>
+        <item>Australia/Sydney</item>
+        <item>Asia/Tokyo</item>
+        <item>Asia/Dubai</item>
+        <item>Asia/Singapore</item>
+        <item>UTC</item>
+    </string-array>
+</resources>

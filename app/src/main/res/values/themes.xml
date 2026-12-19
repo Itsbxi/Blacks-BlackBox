@@ -1,32 +1,95 @@
 <resources xmlns:tools="http://schemas.android.com/tools">
-    
-    <style name="Theme.BlackBox" parent="Theme.MaterialComponents.DayNight.NoActionBar">
-        
+
+    <!-- Material You / Material 3. Dynamic color is applied at runtime in
+         App.onCreate via DynamicColors (Android 12+); the colors below are
+         the fallback palette for older devices. -->
+    <style name="Theme.BlackBox" parent="Theme.Material3.DayNight.NoActionBar">
         <item name="colorPrimary">@color/primary</item>
-        <item name="colorPrimaryVariant">@color/primary_dark</item>
-        <item name="colorOnPrimary">@color/white</item>
-        
-        <item name="colorSecondary">@color/primary_light</item>
-        <item name="colorSecondaryVariant">@color/primary</item>
-        <item name="colorOnSecondary">@color/white</item>
-        <item name="android:colorBackground">@color/background</item>
+        <item name="colorOnPrimary">@color/on_primary</item>
+        <item name="colorPrimaryContainer">@color/primary_container</item>
+        <item name="colorOnPrimaryContainer">@color/on_primary_container</item>
+        <item name="colorSecondary">@color/secondary</item>
+        <item name="colorOnSecondary">@color/on_secondary</item>
+        <item name="colorSecondaryContainer">@color/secondary_container</item>
+        <item name="colorOnSecondaryContainer">@color/on_secondary_container</item>
+        <item name="colorTertiary">@color/tertiary</item>
+        <item name="colorOnTertiary">@color/on_tertiary</item>
+        <item name="colorTertiaryContainer">@color/tertiary_container</item>
+        <item name="colorOnTertiaryContainer">@color/on_tertiary_container</item>
         <item name="colorSurface">@color/surface</item>
         <item name="colorOnSurface">@color/on_surface</item>
-        
-        <item name="android:statusBarColor" tools:targetApi="l">?attr/colorPrimaryVariant</item>
-        <item name="android:navigationBarColor" tools:targetApi="o_mr1">@color/background</item>
+        <item name="colorSurfaceVariant">@color/surface_variant</item>
+        <item name="colorOnSurfaceVariant">@color/on_surface_variant</item>
+        <item name="colorSurfaceContainerLowest">@color/surface_container_lowest</item>
+        <item name="colorSurfaceContainerLow">@color/surface_container_low</item>
+        <item name="colorSurfaceContainer">@color/surface_container</item>
+        <item name="colorSurfaceContainerHigh">@color/surface_container_high</item>
+        <item name="colorSurfaceContainerHighest">@color/surface_container_highest</item>
+        <item name="colorOutline">@color/outline</item>
+        <item name="colorOutlineVariant">@color/outline_variant</item>
+        <item name="android:colorBackground">@color/background</item>
         <item name="android:windowBackground">@color/background</item>
-        
-
-        <item name="actionMenuTextColor">@color/on_surface</item>
+        <item name="android:statusBarColor" tools:targetApi="l">@android:color/transparent</item>
+        <item name="android:navigationBarColor" tools:targetApi="o_mr1">@android:color/transparent</item>
+        <item name="actionMenuTextColor">?attr/colorOnSurface</item>
+        <item name="shapeAppearanceSmallComponent">@style/ShapeAppearance.BlackBox.Small</item>
+        <item name="shapeAppearanceMediumComponent">@style/ShapeAppearance.BlackBox.Medium</item>
+        <item name="shapeAppearanceLargeComponent">@style/ShapeAppearance.BlackBox.Large</item>
+        <item name="materialAlertDialogTheme">@style/ThemeOverlay.BlackBox.MaterialAlertDialog</item>
+        <item name="alertDialogTheme">@style/ThemeOverlay.BlackBox.MaterialAlertDialog</item>
+        <item name="android:windowAnimationStyle">@style/MotionActivity</item>
     </style>
 
-    <style name="ToolBarColorStyle" parent="ThemeOverlay.AppCompat.ActionBar">
-        <item name="actionMenuTextColor">@color/white</item>
-        <item name="colorControlNormal">@color/white</item>
+    <!-- M3 shared-axis activity transitions for every BlackBox screen
+         (main, Modules, Superuser, Device Spoofing, Settings, clone
+         picker, ...). Window animations automatically respect the
+         system animator duration scale. -->
+    <style name="MotionActivity" parent="@android:style/Animation">
+        <item name="android:activityOpenEnterAnimation">@anim/motion_activity_open_enter</item>
+        <item name="android:activityOpenExitAnimation">@anim/motion_activity_open_exit</item>
+        <item name="android:activityCloseEnterAnimation">@anim/motion_activity_close_enter</item>
+        <item name="android:activityCloseExitAnimation">@anim/motion_activity_close_exit</item>
+        <item name="android:taskOpenEnterAnimation">@anim/motion_activity_open_enter</item>
+        <item name="android:taskOpenExitAnimation">@anim/motion_activity_open_exit</item>
+        <item name="android:taskCloseEnterAnimation">@anim/motion_activity_close_enter</item>
+        <item name="android:taskCloseExitAnimation">@anim/motion_activity_close_exit</item>
     </style>
 
-    <style name="WelcomeTheme" parent="Theme.AppCompat.Light.NoActionBar">
+    <style name="MotionDialog" parent="@android:style/Animation">
+        <item name="android:windowEnterAnimation">@anim/motion_dialog_enter</item>
+        <item name="android:windowExitAnimation">@anim/motion_dialog_exit</item>
+    </style>
+
+    <style name="ShapeAppearance.BlackBox.Small" parent="ShapeAppearance.Material3.SmallComponent">
+        <item name="cornerSize">12dp</item>
+    </style>
+    <style name="ShapeAppearance.BlackBox.Medium" parent="ShapeAppearance.Material3.MediumComponent">
+        <item name="cornerSize">20dp</item>
+    </style>
+    <style name="ShapeAppearance.BlackBox.Large" parent="ShapeAppearance.Material3.LargeComponent">
+        <item name="cornerSize">28dp</item>
+    </style>
+
+    <style name="ThemeOverlay.BlackBox.MaterialAlertDialog" parent="ThemeOverlay.Material3.MaterialAlertDialog">
+        <item name="shapeAppearance">@style/ShapeAppearance.BlackBox.Large</item>
+        <item name="android:windowAnimationStyle">@style/MotionDialog</item>
+    </style>
+
+    <style name="ThemeOverlay.BlackBox.BottomSheet" parent="ThemeOverlay.Material3.BottomSheetDialog">
+        <item name="bottomSheetStyle">@style/Widget.BlackBox.BottomSheet</item>
+    </style>
+
+    <style name="Widget.BlackBox.BottomSheet" parent="Widget.Material3.BottomSheet">
+        <item name="shapeAppearance">@style/ShapeAppearance.BlackBox.Large</item>
+        <item name="backgroundTint">?attr/colorSurfaceContainerLow</item>
+    </style>
+
+    <style name="ToolBarColorStyle" parent="ThemeOverlay.Material3.ActionBar">
+        <item name="actionMenuTextColor">?attr/colorOnSurface</item>
+        <item name="colorControlNormal">?attr/colorOnSurfaceVariant</item>
+    </style>
+
+    <style name="WelcomeTheme" parent="Theme.Material3.DayNight.NoActionBar">
         <item name="android:windowBackground">@drawable/splash</item>
     </style>
 

@@ -9,6 +9,7 @@ import cbfg.rvadapter.RVHolderFactory
 import com.onebitmonochrome.blacksbbox.R
 import com.onebitmonochrome.blacksbbox.bean.AppInfo
 import com.onebitmonochrome.blacksbbox.databinding.ItemAppBinding
+import com.onebitmonochrome.blacksbbox.util.Motion.installPressScale
 import android.util.Log
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -45,7 +46,7 @@ class AppsAdapter : RVHolderFactory() {
 
         init {
             try {
-                
+                itemView.installPressScale()
                 binding.icon.scaleType = ImageView.ScaleType.CENTER_CROP
                 
                 
@@ -78,6 +79,12 @@ class AppsAdapter : RVHolderFactory() {
                 }
                 
                 
+                // Recycled holders must not keep a press/entrance transform.
+                itemView.animate().cancel()
+                itemView.scaleX = 1f
+                itemView.scaleY = 1f
+                itemView.alpha = 1f
+                itemView.translationY = 0f
                 isAttached = true
                 
             } catch (e: Exception) {

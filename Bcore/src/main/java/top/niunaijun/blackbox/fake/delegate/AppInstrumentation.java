@@ -349,6 +349,23 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
             return false;
         }
 
+        // Never mask a missing-class failure with a plain Application:
+        // the guest's Application.attachBaseContext is often what loads
+        // its remaining dex (e.g. TikTok's libdex_*.so archives), so a
+        // plain substitute guarantees a later, misleading
+        // ClassNotFoundException for the launcher activity and a
+        // guest restart loop behind the loading screen. Propagate the
+        // real error instead.
+        for (Throwable cur = t; cur != null; cur = cur.getCause()) {
+            if (cur instanceof ClassNotFoundException
+                    || cur instanceof NoClassDefFoundError) {
+                Log.e(TAG, "Application class loading failed for class="
+                        + className + "; not falling back to plain "
+                        + "Application", t);
+                return false;
+            }
+        }
+
         for (Throwable cur = t; cur != null; cur = cur.getCause()) {
             String msg = cur.getMessage();
             if (cur instanceof NullPointerException && isApplicationAttachFailure(cur)) {

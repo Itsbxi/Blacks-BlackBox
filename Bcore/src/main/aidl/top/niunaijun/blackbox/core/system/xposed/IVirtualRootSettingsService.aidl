@@ -16,4 +16,6 @@ interface IVirtualRootSettingsService {
     String[] getSuAuditLog();
     boolean isNotifyOnSu();
     void setNotifyOnSu(boolean enabled);
+    boolean isShizukuEnabled(int userId, String packageName);
+    void setShizukuEnabled(int userId, String packageName, boolean enabled);
 }
