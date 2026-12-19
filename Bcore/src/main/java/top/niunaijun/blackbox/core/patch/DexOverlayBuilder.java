@@ -99,6 +99,11 @@ public final class DexOverlayBuilder {
             report.add("LainPatch script for " + packageName + " (user "
                     + userId + "): " + stepCount + " step(s) from "
                     + patches.size() + " patch(es)");
+            // Write early so a crash/hang during overlay build still
+            // leaves a visible log instead of "Nothing yet".
+            PatchStore.writeOverlayLog(userId, packageName,
+                    String.join("\n", report) + "\nBuilding overlay (first launch"
+                    + " can take a while)...");
             if (!VirtualRootManager.isEnabledSafe(userId, packageName)) {
                 report.add("SKIPPED script: Virtual Root not enabled");
                 finish(userId, packageName, report);
@@ -325,6 +330,10 @@ public final class DexOverlayBuilder {
                 case "MATCH_ASSIGN":
                     matchAssign(work, step);
                     break;
+                case "LAUNCHER_ACTIVITIES":
+                case "ACTIVITIES":
+                    launcherActivities(work, step);
+                    break;
                 case "MATCH_REPLACE":
                     matchReplace(work, patch, step);
                     break;
@@ -411,6 +420,59 @@ public final class DexOverlayBuilder {
             work.variables.put(name, value);
             work.report.add("  MATCH_ASSIGN " + name + " = " + value);
         }
+    }
+
+    /**
+     * [LAUNCHER_ACTIVITIES] / [ACTIVITIES]: APK Editor target alias.
+     * Applies MATCH/REPLACE to every disassembled class whose superclass
+     * is an Activity type (launcher activities included).
+     */
+    private static void launcherActivities(Work work, LainPatch.Step step)
+            throws Exception {
+        ensureDisassembled(work, "smali");
+        LainPatch.Step effective = copyStep(step);
+        effective.match = substitute(work, step.match);
+        effective.replace = substitute(work, step.replace);
+        List<File> smaliFiles = new ArrayList<>();
+        collectSmali(work.smaliRoot, smaliFiles);
+        int replacements = 0;
+        int activities = 0;
+        for (File file : smaliFiles) {
+            String content = work.modifiedSmali.containsKey(file)
+                    ? work.modifiedSmali.get(file) : readText(file);
+            if (!isActivityClass(content)) continue;
+            activities++;
+            ApplyResult result = applyMatchReplace(content, effective);
+            if (result.count > 0) {
+                work.modifiedSmali.put(file, result.text);
+                replacements += result.count;
+            }
+        }
+        work.report.add("  " + step.describe() + ": " + replacements
+                + " replacement(s) in " + activities + " activity class(es)"
+                + (replacements == 0 ? "  <-- NO MATCH" : ""));
+    }
+
+    private static void collectSmali(File dir, List<File> out) {
+        File[] files = dir == null ? null : dir.listFiles();
+        if (files == null) return;
+        for (File file : files) {
+            if (file.isDirectory()) collectSmali(file, out);
+            else if (file.getName().endsWith(".smali")) out.add(file);
+        }
+    }
+
+    private static boolean isActivityClass(String smali) {
+        for (String line : smali.split("\n")) {
+            String trimmed = line.trim();
+            if (trimmed.startsWith(".super ")) {
+                String superClass = trimmed.substring(7).trim();
+                return superClass.contains("Activity;")
+                        || superClass.equals("Landroid/app/Activity;");
+            }
+            if (trimmed.startsWith(".method")) break;
+        }
+        return false;
     }
 
     private static void matchReplace(Work work, PatchSteps patch,

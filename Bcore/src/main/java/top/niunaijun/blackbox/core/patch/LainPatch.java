@@ -270,6 +270,18 @@ public final class LainPatch {
             case "MATCH_GOTO":
             case "GOTO":
             case "ADD_FILES":
+            case "LAUNCHER_ACTIVITIES":
+            case "ACTIVITIES": {
+                Rule rule = new Rule(Kind.OVERLAY, "", "",
+                        "[" + section + "]", -1, null, label);
+                rule.overlayTarget = "[" + section + "]";
+                rule.overlayMatch = unescape(value(block, "MATCH"));
+                rule.overlayReplace = unescape(value(block, "REPLACE"));
+                rule.overlayRegex = "true".equalsIgnoreCase(
+                        firstLine(value(block, "REGEX")));
+                rules.add(rule);
+                break;
+            }
             case "REMOVE_FILES":
             case "MERGE":
             case "EXECUTE_DEX":
@@ -278,6 +290,8 @@ public final class LainPatch {
             case "FIELD_SWAP":
             case "START_HOOK":
             case "ADD_FILE":
+            case "LAUNCHER_ACTIVITIES":
+            case "ACTIVITIES":
             case "DUMMY":
                 return true;
             default:
