@@ -472,13 +472,29 @@ public final class ManifestPatch {
                             && filter.hasAction(Intent.ACTION_MAIN)
                             && filter.hasCategory(
                                     Intent.CATEGORY_LAUNCHER)) {
-                        filter.removeCategory(Intent.CATEGORY_LAUNCHER);
+                        removeCategory(filter,
+                                Intent.CATEGORY_LAUNCHER);
                         changed = true;
                     }
                 }
             }
         }
         return changed;
+    }
+
+    private static void removeCategory(IntentFilter filter,
+                                       String category) {
+        try {
+            java.lang.reflect.Field field = IntentFilter.class
+                    .getDeclaredField("mCategories");
+            field.setAccessible(true);
+            Object categories = field.get(filter);
+            if (categories instanceof java.util.Collection) {
+                ((java.util.Collection<?>) categories).remove(category);
+            }
+        } catch (Exception ignored) {
+            // Launcher priority on the patched activity still wins.
+        }
     }
 
     private static boolean hasLauncherIntent(BPackage.Activity activity) {
