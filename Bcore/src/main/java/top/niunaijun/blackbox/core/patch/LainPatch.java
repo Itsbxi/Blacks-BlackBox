@@ -270,13 +270,6 @@ public final class LainPatch {
             case "MATCH_GOTO":
             case "GOTO":
             case "ADD_FILES":
-            case "CALL_SWAP":
-            case "FIELD_SWAP":
-            case "KEY_SWAP":
-            case "START_HOOK":
-            case "ADD_FILE":
-                parsePhase4Block(section, label, block);
-                break;
             case "REMOVE_FILES":
             case "MERGE":
             case "EXECUTE_DEX":
