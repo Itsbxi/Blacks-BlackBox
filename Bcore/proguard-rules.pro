@@ -21,8 +21,8 @@
 #-renamesourcefileattribute SourceFile
 
 -keep class top.niunaijun.blackbox.** {*; }
--keep class org.jf.** {*; }
--dontwarn org.jf.**
+-keep class com.android.tools.smali.** {*; }
+-dontwarn com.android.tools.smali.**
 -keep class top.niunaijun.jnihook.** {*; }
 -keep class mirror.** {*; }
 -keep class android.** {*; }
