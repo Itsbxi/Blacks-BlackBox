@@ -46,7 +46,7 @@ android {
     
     
     tasks.withType(JavaCompile) {
-        options.compilerArgs << "-Xlint:-deprecation" << "-Xlint:-unchecked" << "-Xlint:-rawtypes"
+        options.compilerArgs << "-Xmaxerrs" << "1000" << "-Xlint:-deprecation" << "-Xlint:-unchecked" << "-Xlint:-rawtypes"
         options.fork = true
         options.forkOptions.jvmArgs << "-Xmx2048m"
     }
