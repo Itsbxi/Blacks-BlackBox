@@ -40,6 +40,7 @@ import com.onebitmonochrome.blacksbbox.util.MemoryManager
 import com.onebitmonochrome.blacksbbox.util.toast
 import com.onebitmonochrome.blacksbbox.view.base.LoadingActivity
 import com.onebitmonochrome.blacksbbox.view.main.MainActivity
+import com.onebitmonochrome.blacksbbox.view.patch.PatchManagerActivity
 import top.niunaijun.blackbox.core.xposed.VirtualRootManager
 import java.util.*
 import kotlin.math.abs
@@ -506,6 +507,11 @@ class AppsFragment : Fragment() {
                     val enabled = !VirtualRootManager.isEnabled(userID, data.packageName)
                     VirtualRootManager.setEnabled(userID, data.packageName, enabled)
                     toast(if (enabled) R.string.app_virtual_root_enable else R.string.app_virtual_root_disable)
+                }
+                R.id.app_patch_files -> {
+                    PatchManagerActivity.start(
+                        requireContext(), userID, data.packageName, data.name
+                    )
                 }
             }
         } catch (e: Exception) {

@@ -1,0 +1,353 @@
+package top.niunaijun.blackbox.core.patch;
+
+import android.util.Log;
+
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Locale;
+import java.util.Properties;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
+
+import top.niunaijun.blackbox.BlackBoxCore;
+
+/**
+ * On-disk store for runtime patch files, scoped per virtual user and
+ * guest package:
+ *
+ *   &lt;host files&gt;/lainpatch/&lt;userId&gt;/&lt;package&gt;/&lt;patchId&gt;/
+ *       patch.txt        the script
+ *       meta.properties  name/author/target/enabled/...
+ *       files/           extra files from a .zip pack (kept for a
+ *                        future dex-overlay phase; not applied yet)
+ *   &lt;host files&gt;/lainpatch/&lt;userId&gt;/&lt;package&gt;/apply.log
+ *
+ * The guest process runs under the host UID, so it can read its own
+ * patches at launch without any IPC. Nothing here touches the guest
+ * APK file.
+ */
+public final class PatchStore {
+    private static final String TAG = "LainPatch";
+    private static final int MAX_PATCH_TEXT_BYTES = 1024 * 1024;
+    private static final long MAX_PACK_BYTES = 20L * 1024 * 1024;
+
+    public static final class PatchInfo {
+        public String id = "";
+        public String name = "";
+        public String author = "";
+        public String description = "";
+        public String version = "";
+        public String targetPackage = "";
+        public String sourceName = "";
+        public boolean enabled = true;
+        public int ruleCount;
+        public int unsupportedCount;
+        public int errorCount;
+        public long importedAt;
+        public File dir;
+    }
+
+    private PatchStore() {
+    }
+
+    public static File appDir(int userId, String packageName) {
+        File root = new File(BlackBoxCore.getContext().getFilesDir(), "lainpatch");
+        return new File(new File(root, String.valueOf(userId)),
+                sanitize(packageName));
+    }
+
+    private static String sanitize(String value) {
+        if (value == null || value.isEmpty()) return "_";
+        return value.replaceAll("[^A-Za-z0-9._-]", "_");
+    }
+
+    public static List<PatchInfo> list(int userId, String packageName) {
+        List<PatchInfo> result = new ArrayList<>();
+        File dir = appDir(userId, packageName);
+        File[] children = dir.listFiles();
+        if (children == null) return result;
+        for (File child : children) {
+            if (!child.isDirectory()) continue;
+            PatchInfo info = readInfo(child);
+            if (info != null) result.add(info);
+        }
+        Collections.sort(result, new Comparator<PatchInfo>() {
+            @Override
+            public int compare(PatchInfo a, PatchInfo b) {
+                return Long.compare(a.importedAt, b.importedAt);
+            }
+        });
+        return result;
+    }
+
+    public static boolean hasEnabledPatches(int userId, String packageName) {
+        for (PatchInfo info : list(userId, packageName)) {
+            if (info.enabled && info.ruleCount > 0) return true;
+        }
+        return false;
+    }
+
+    private static PatchInfo readInfo(File patchDir) {
+        File metaFile = new File(patchDir, "meta.properties");
+        File patchFile = new File(patchDir, "patch.txt");
+        if (!patchFile.isFile()) return null;
+        PatchInfo info = new PatchInfo();
+        info.id = patchDir.getName();
+        info.dir = patchDir;
+        Properties props = new Properties();
+        if (metaFile.isFile()) {
+            try (InputStream in = new FileInputStream(metaFile)) {
+                props.load(in);
+            } catch (IOException e) {
+                Log.w(TAG, "Unreadable patch meta " + metaFile, e);
+            }
+        }
+        info.name = props.getProperty("name", info.id);
+        info.author = props.getProperty("author", "");
+        info.description = props.getProperty("description", "");
+        info.version = props.getProperty("version", "");
+        info.targetPackage = props.getProperty("targetPackage", "");
+        info.sourceName = props.getProperty("sourceName", "");
+        info.enabled = Boolean.parseBoolean(props.getProperty("enabled", "true"));
+        info.ruleCount = parseInt(props.getProperty("ruleCount"), 0);
+        info.unsupportedCount = parseInt(props.getProperty("unsupportedCount"), 0);
+        info.errorCount = parseInt(props.getProperty("errorCount"), 0);
+        info.importedAt = parseLong(props.getProperty("importedAt"), 0L);
+        return info;
+    }
+
+    private static int parseInt(String value, int fallback) {
+        try {
+            return value == null ? fallback : Integer.parseInt(value);
+        } catch (NumberFormatException e) {
+            return fallback;
+        }
+    }
+
+    private static long parseLong(String value, long fallback) {
+        try {
+            return value == null ? fallback : Long.parseLong(value);
+        } catch (NumberFormatException e) {
+            return fallback;
+        }
+    }
+
+    /**
+     * Import a .zip patch pack or plain patch.txt for one guest app.
+     * Rejects packs whose [PACKAGE] names a different app, mirroring
+     * APK Editor, so a patch cannot land on the wrong clone by accident.
+     */
+    public static PatchInfo importPatch(InputStream input, String sourceName,
+                                        int userId, String packageName)
+            throws IOException {
+        byte[] all = readAll(input, MAX_PACK_BYTES);
+        String patchText = null;
+        List<String[]> extraFiles = new ArrayList<>(); // name, base64-less raw marker
+        List<byte[]> extraBytes = new ArrayList<>();
+        if (all.length >= 2 && all[0] == 'P' && all[1] == 'K') {
+            try (ZipInputStream zip = new ZipInputStream(
+                    new ByteArrayInputStream(all))) {
+                ZipEntry entry;
+                while ((entry = zip.getNextEntry()) != null) {
+                    if (entry.isDirectory()) continue;
+                    String entryName = entry.getName().replace('\\', '/');
+                    byte[] bytes = readAll(zip, MAX_PACK_BYTES);
+                    String base = entryName.substring(
+                            entryName.lastIndexOf('/') + 1);
+                    if (base.equalsIgnoreCase("patch.txt")
+                            && (patchText == null
+                            || !entryName.contains("/"))) {
+                        if (bytes.length > MAX_PATCH_TEXT_BYTES) {
+                            throw new IOException("patch.txt is too large");
+                        }
+                        patchText = new String(bytes, StandardCharsets.UTF_8);
+                    } else {
+                        extraFiles.add(new String[]{entryName});
+                        extraBytes.add(bytes);
+                    }
+                }
+            }
+            if (patchText == null) {
+                throw new IOException("No patch.txt found in the zip pack");
+            }
+        } else {
+            if (all.length > MAX_PATCH_TEXT_BYTES) {
+                throw new IOException("Patch file is too large");
+            }
+            patchText = new String(all, StandardCharsets.UTF_8);
+        }
+
+        LainPatch parsed = LainPatch.parse(patchText);
+        if (!parsed.targetsPackage(packageName)) {
+            throw new IOException("Patch targets " + parsed.targetPackage
+                    + ", not " + packageName);
+        }
+        if (parsed.rules.isEmpty() && parsed.unsupported.isEmpty()) {
+            throw new IOException("No patch rules found in the file");
+        }
+
+        String displayName = !parsed.name.isEmpty() ? parsed.name
+                : stripExtension(sourceName == null ? "patch" : sourceName);
+        String id = sanitize(displayName).toLowerCase(Locale.ROOT)
+                + "-" + Long.toString(System.currentTimeMillis(), 36);
+        File dir = new File(appDir(userId, packageName), id);
+        if (!dir.mkdirs() && !dir.isDirectory()) {
+            throw new IOException("Cannot create patch directory");
+        }
+        writeBytes(new File(dir, "patch.txt"),
+                patchText.getBytes(StandardCharsets.UTF_8));
+        for (int i = 0; i < extraFiles.size(); i++) {
+            File out = safeChild(new File(dir, "files"), extraFiles.get(i)[0]);
+            if (out == null) continue; // zip-slip attempt; skip entry
+            File parent = out.getParentFile();
+            if (parent != null) parent.mkdirs();
+            writeBytes(out, extraBytes.get(i));
+        }
+
+        Properties props = new Properties();
+        props.setProperty("name", displayName);
+        props.setProperty("author", parsed.author);
+        props.setProperty("description", parsed.description);
+        props.setProperty("version", parsed.version);
+        props.setProperty("targetPackage", parsed.targetPackage);
+        props.setProperty("sourceName", sourceName == null ? "" : sourceName);
+        props.setProperty("enabled", "true");
+        props.setProperty("ruleCount", String.valueOf(parsed.rules.size()));
+        props.setProperty("unsupportedCount",
+                String.valueOf(parsed.unsupported.size()));
+        props.setProperty("errorCount", String.valueOf(parsed.errors.size()));
+        props.setProperty("importedAt", String.valueOf(System.currentTimeMillis()));
+        try (FileOutputStream out = new FileOutputStream(
+                new File(dir, "meta.properties"))) {
+            props.store(out, "LainPatch");
+        }
+        Log.i(TAG, "Imported patch '" + displayName + "' for user " + userId
+                + " " + packageName + ": " + parsed.rules.size() + " rules, "
+                + parsed.unsupported.size() + " unsupported, "
+                + parsed.errors.size() + " errors");
+        return readInfo(dir);
+    }
+
+    public static LainPatch loadPatch(PatchInfo info) throws IOException {
+        File patchFile = new File(info.dir, "patch.txt");
+        byte[] bytes;
+        try (InputStream in = new FileInputStream(patchFile)) {
+            bytes = readAll(in, MAX_PATCH_TEXT_BYTES);
+        }
+        return LainPatch.parse(new String(bytes, StandardCharsets.UTF_8));
+    }
+
+    public static void setEnabled(int userId, String packageName,
+                                  String patchId, boolean enabled)
+            throws IOException {
+        File dir = new File(appDir(userId, packageName), sanitize(patchId));
+        File metaFile = new File(dir, "meta.properties");
+        Properties props = new Properties();
+        if (metaFile.isFile()) {
+            try (InputStream in = new FileInputStream(metaFile)) {
+                props.load(in);
+            }
+        }
+        props.setProperty("enabled", String.valueOf(enabled));
+        try (FileOutputStream out = new FileOutputStream(metaFile)) {
+            props.store(out, "LainPatch");
+        }
+    }
+
+    public static boolean delete(int userId, String packageName, String patchId) {
+        File dir = new File(appDir(userId, packageName), sanitize(patchId));
+        return deleteRecursively(dir);
+    }
+
+    private static boolean deleteRecursively(File file) {
+        if (file == null || !file.exists()) return false;
+        File[] children = file.listFiles();
+        if (children != null) {
+            for (File child : children) deleteRecursively(child);
+        }
+        return file.delete();
+    }
+
+    public static void writeApplyLog(int userId, String packageName, String log) {
+        try {
+            File dir = appDir(userId, packageName);
+            dir.mkdirs();
+            writeBytes(new File(dir, "apply.log"),
+                    log.getBytes(StandardCharsets.UTF_8));
+        } catch (Throwable t) {
+            Log.w(TAG, "Cannot write patch apply log", t);
+        }
+    }
+
+    public static String readApplyLog(int userId, String packageName) {
+        File logFile = new File(appDir(userId, packageName), "apply.log");
+        if (!logFile.isFile()) return "";
+        try (InputStream in = new FileInputStream(logFile)) {
+            return new String(readAll(in, 256 * 1024), StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            return "";
+        }
+    }
+
+    private static File safeChild(File root, String relative) {
+        try {
+            File child = new File(root, relative);
+            String rootPath = root.getCanonicalPath();
+            String childPath = child.getCanonicalPath();
+            if (!childPath.equals(rootPath)
+                    && !childPath.startsWith(rootPath + File.separator)) {
+                return null;
+            }
+            return child;
+        } catch (IOException e) {
+            return null;
+        }
+    }
+
+    private static String stripExtension(String name) {
+        String base = name.substring(name.lastIndexOf('/') + 1);
+        int dot = base.lastIndexOf('.');
+        return dot > 0 ? base.substring(0, dot) : base;
+    }
+
+    private static byte[] readAll(InputStream input, long maxBytes)
+            throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] buffer = new byte[8192];
+        long total = 0;
+        int read;
+        while ((read = input.read(buffer)) != -1) {
+            total += read;
+            if (total > maxBytes) {
+                throw new IOException("File is too large (limit "
+                        + (maxBytes / (1024 * 1024)) + " MB)");
+            }
+            out.write(buffer, 0, read);
+        }
+        return out.toByteArray();
+    }
+
+    private static void writeBytes(File file, byte[] bytes) throws IOException {
+        try (FileOutputStream out = new FileOutputStream(file)) {
+            out.write(bytes);
+        }
+    }
+
+    // Kept for callers that prefer arrays over lists.
+    static String[] describeAll(List<PatchInfo> infos) {
+        String[] names = new String[infos.size()];
+        for (int i = 0; i < infos.size(); i++) names[i] = infos.get(i).name;
+        return Arrays.copyOf(names, names.length);
+    }
+}

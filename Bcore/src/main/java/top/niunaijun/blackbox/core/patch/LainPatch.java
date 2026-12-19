@@ -1,0 +1,617 @@
+package top.niunaijun.blackbox.core.patch;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * Parser for APK Editor patch packs, translated for runtime use.
+ *
+ * A patch is a .zip containing patch.txt (plus resource files), or a
+ * plain patch.txt. The script has metadata sections ([AUTHOR],
+ * [PACKAGE], [MIN_ENGINE_VER]) and rule blocks:
+ *
+ *   [MATCH_REPLACE]
+ *   NAME:
+ *       unlock
+ *   TARGET:
+ *       smali/com/example/License.smali
+ *   MATCH:
+ *       .method public isPremium()Z\n    .locals 1\n    const/4 v0, 0x0\n    return v0\n.end method
+ *   REGEX:
+ *       false
+ *   REPLACE:
+ *       .method public isPremium()Z\n    .locals 1\n    const/4 v0, 0x1\n    return v0\n.end method
+ *   [/MATCH_REPLACE]
+ *
+ * APK Editor applies these by decoding the APK, editing smali/res and
+ * rebuilding + re-signing. LainBox never rebuilds the guest APK:
+ * rules that translate to a runtime hook are executed inside the
+ * guest process instead (GameGuardian-style overlay):
+ *   - MATCH_REPLACE that stubs a whole method to a constant return
+ *     (const/const-string/return-void body) becomes a method hook.
+ *   - ADD_FILES of a .dex becomes a classloader dex injection.
+ *   - EXECUTE_DEX loads the script dex and calls its entrance.
+ * Everything else (REMOVE_FILES, MERGE, resource edits, arbitrary
+ * smali rewrites, MATCH_ASSIGN/MATCH_GOTO branching) is parsed and
+ * reported as unsupported with a reason, never silently dropped.
+ *
+ * LainBox also accepts one-line runtime rules in [MATCH_REPLACE] or
+ * headerless, for hand-written patches:
+ *   return com.example.License#isPremium()Z = true
+ *   nop    com.example.Ads#show()V
+ *   arg    com.example.Player#setSpeed(F)V 0 = 2.0
+ *   field  com.example.Flags#DEBUG:Z = true
+ *   freeze com.example.Game#coins:I = 9999
+ */
+public final class LainPatch {
+
+    public enum Kind { RETURN, NOP, ARG, FIELD, FREEZE, ADD_DEX, EXECUTE_DEX }
+
+    public static final class Rule {
+        public final Kind kind;
+        public final String className;
+        /** Method/field name, or source file for ADD_DEX/EXECUTE_DEX. */
+        public final String memberName;
+        /** Method descriptor "(params)ret", field type, or entrance. */
+        public final String descriptor;
+        public final int argIndex;
+        public final String valueText;
+        public final String sourceLine;
+
+        Rule(Kind kind, String className, String memberName, String descriptor,
+             int argIndex, String valueText, String sourceLine) {
+            this.kind = kind;
+            this.className = className;
+            this.memberName = memberName;
+            this.descriptor = descriptor;
+            this.argIndex = argIndex;
+            this.valueText = valueText;
+            this.sourceLine = sourceLine;
+        }
+
+        public String describe() {
+            if (kind == Kind.ADD_DEX) return "add_dex " + memberName;
+            if (kind == Kind.EXECUTE_DEX) {
+                return "execute_dex " + memberName + " " + className
+                        + "#" + descriptor;
+            }
+            return kind.name().toLowerCase(Locale.ROOT) + " " + className + "#"
+                    + memberName + descriptor
+                    + (valueText != null ? " = " + valueText : "");
+        }
+    }
+
+    public String name = "";
+    public String author = "";
+    public String description = "";
+    public String version = "";
+    /** Raw [PACKAGE] value: a package, "*", or comma-separated list. */
+    public String targetPackage = "";
+    public final List<Rule> rules = new ArrayList<>();
+    public final List<String> unsupported = new ArrayList<>();
+    public final List<String> errors = new ArrayList<>();
+
+    private LainPatch() {
+    }
+
+    /** True when [PACKAGE] allows this guest package. */
+    public boolean targetsPackage(String packageName) {
+        if (targetPackage == null || targetPackage.trim().isEmpty()) return true;
+        for (String candidate : targetPackage.split(",")) {
+            String trimmed = candidate.trim();
+            if (trimmed.equals("*") || trimmed.equals(packageName)) return true;
+        }
+        return false;
+    }
+
+    public static LainPatch parse(String text) {
+        LainPatch patch = new LainPatch();
+        if (text == null) return patch;
+        String section = "";
+        StringBuilder meta = new StringBuilder();
+        Map<String, String> block = null;
+        String blockKey = null;
+
+        for (String rawLine : text.split("\\r?\\n")) {
+            String line = rawLine.trim();
+            if (line.startsWith("#") || line.startsWith("//")) continue;
+
+            if (line.startsWith("[") && line.endsWith("]") && line.length() > 2) {
+                String tag = line.substring(1, line.length() - 1).trim()
+                        .toUpperCase(Locale.ROOT);
+                if (tag.startsWith("/")) {
+                    if (block != null) {
+                        patch.finishBlock(section, block);
+                        block = null;
+                        blockKey = null;
+                    }
+                    section = "";
+                    continue;
+                }
+                // New section: close any open block/meta first.
+                if (block != null) {
+                    patch.finishBlock(section, block);
+                    block = null;
+                    blockKey = null;
+                }
+                patch.flushMeta(section, meta);
+                meta.setLength(0);
+                section = tag;
+                if (isRuleBlock(section)) {
+                    block = new LinkedHashMap<>();
+                    blockKey = null;
+                }
+                continue;
+            }
+            if (line.isEmpty()) continue;
+
+            if (block != null) {
+                Matcher keyMatcher = BLOCK_KEY.matcher(line);
+                if (keyMatcher.matches()) {
+                    blockKey = keyMatcher.group(1).toUpperCase(Locale.ROOT);
+                    String inline = keyMatcher.group(2).trim();
+                    if (!inline.isEmpty()) {
+                        appendBlockValue(block, blockKey, inline);
+                    }
+                } else if (blockKey != null) {
+                    appendBlockValue(block, blockKey, line);
+                } else {
+                    // One-line runtime rule inside a rule section.
+                    patch.parseRuleLine(line);
+                }
+                continue;
+            }
+
+            switch (section) {
+                case "PACKAGE":
+                case "AUTHOR":
+                case "NAME":
+                case "DESCRIPTION":
+                case "VERSION":
+                case "MIN_ENGINE_VER":
+                    if (meta.length() > 0) meta.append(' ');
+                    meta.append(line);
+                    break;
+                case "":
+                case "RULES":
+                    patch.parseRuleLine(line);
+                    break;
+                default:
+                    patch.unsupported.add("[" + section + "] " + line
+                            + " (unknown section)");
+                    break;
+            }
+        }
+        if (block != null) patch.finishBlock(section, block);
+        patch.flushMeta(section, meta);
+        return patch;
+    }
+
+    private static final Pattern BLOCK_KEY = Pattern.compile(
+            "(?i)^(NAME|TARGET|MATCH|REGEX|REPLACE|SOURCE|EXTRACT|ASSIGN|"
+                    + "GOTO|SCRIPT|SMALI_NEEDED|MAIN_CLASS|ENTRANCE|PARAM)"
+                    + "\\s*:\\s*(.*)$");
+
+    private static boolean isRuleBlock(String section) {
+        switch (section) {
+            case "MATCH_REPLACE":
+            case "MATCH_ASSIGN":
+            case "MATCH_GOTO":
+            case "GOTO":
+            case "ADD_FILES":
+            case "REMOVE_FILES":
+            case "MERGE":
+            case "EXECUTE_DEX":
+            case "DUMMY":
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    private static void appendBlockValue(Map<String, String> block,
+                                         String key, String value) {
+        String existing = block.get(key);
+        block.put(key, existing == null || existing.isEmpty()
+                ? value : existing + "\n" + value);
+    }
+
+    private void flushMeta(String section, StringBuilder meta) {
+        String value = meta.toString().trim();
+        if (value.isEmpty()) return;
+        switch (section) {
+            case "PACKAGE":
+                targetPackage = value;
+                break;
+            case "AUTHOR":
+                author = value;
+                break;
+            case "NAME":
+                name = value;
+                break;
+            case "DESCRIPTION":
+                description = value;
+                break;
+            case "VERSION":
+                version = value;
+                break;
+            default:
+                break;
+        }
+    }
+
+    // ---- APK Editor rule blocks ----------------------------------------
+
+    private void finishBlock(String section, Map<String, String> block) {
+        String ruleName = value(block, "NAME");
+        String label = "[" + section + "]"
+                + (ruleName.isEmpty() ? "" : " " + ruleName);
+        switch (section) {
+            case "MATCH_REPLACE":
+                translateMatchReplace(label, block);
+                break;
+            case "ADD_FILES": {
+                String source = firstLine(value(block, "SOURCE"));
+                String target = firstLine(value(block, "TARGET"));
+                if (source.toLowerCase(Locale.ROOT).endsWith(".dex")) {
+                    rules.add(new Rule(Kind.ADD_DEX, "", source, target,
+                            -1, null, label));
+                } else {
+                    unsupported.add(label + " ADD_FILES " + source + " -> "
+                            + target + " (file injection needs an APK "
+                            + "rebuild; only .dex injection runs at runtime)");
+                }
+                break;
+            }
+            case "EXECUTE_DEX": {
+                String script = firstLine(value(block, "SCRIPT"));
+                String mainClass = firstLine(value(block, "MAIN_CLASS"));
+                String entrance = firstLine(value(block, "ENTRANCE"));
+                String param = value(block, "PARAM");
+                if (script.isEmpty() || mainClass.isEmpty()
+                        || entrance.isEmpty()) {
+                    errors.add(label + " EXECUTE_DEX missing "
+                            + "SCRIPT/MAIN_CLASS/ENTRANCE");
+                } else {
+                    rules.add(new Rule(Kind.EXECUTE_DEX, mainClass, script,
+                            entrance, -1, param, label));
+                }
+                break;
+            }
+            case "REMOVE_FILES":
+                unsupported.add(label + " REMOVE_FILES "
+                        + value(block, "TARGET").replace('\n', ',')
+                        + " (deleting APK entries needs a rebuild)");
+                break;
+            case "MERGE":
+                unsupported.add(label + " MERGE " + value(block, "SOURCE")
+                        + " (resource merging needs a rebuild)");
+                break;
+            case "MATCH_ASSIGN":
+            case "MATCH_GOTO":
+            case "GOTO":
+                unsupported.add(label + " " + section
+                        + " (patch-script branching/variables are not "
+                        + "evaluated at runtime; following rules still run)");
+                break;
+            case "DUMMY":
+                break;
+            default:
+                unsupported.add(label + " (unknown rule)");
+                break;
+        }
+    }
+
+    private static String value(Map<String, String> block, String key) {
+        String value = block.get(key);
+        return value == null ? "" : value.trim();
+    }
+
+    private static String firstLine(String value) {
+        int newline = value.indexOf('\n');
+        return (newline < 0 ? value : value.substring(0, newline)).trim();
+    }
+
+    /**
+     * Translate a smali MATCH_REPLACE into a runtime hook when it stubs
+     * one whole method to a constant. Anything more surgical cannot be
+     * expressed as a hook and is reported, with the target kept in the
+     * message so the user can see exactly what did not apply.
+     */
+    private void translateMatchReplace(String label,
+                                       Map<String, String> block) {
+        String target = firstLine(value(block, "TARGET"));
+        String match = unescape(value(block, "MATCH"));
+        String replace = unescape(value(block, "REPLACE"));
+
+        String className = classNameFromSmaliTarget(target);
+        MethodSig sig = findMethodSig(replace);
+        if (sig == null) sig = findMethodSig(match);
+        if (className == null || sig == null) {
+            unsupported.add(label + " MATCH_REPLACE target=" + target
+                    + " (only whole-method constant stubs in a smali "
+                    + "target translate to a runtime hook)");
+            return;
+        }
+        String body = methodBody(replace);
+        if (body == null) body = replace;
+        ConstantReturn constant = parseConstantReturn(body, sig.descriptor);
+        if (constant == null) {
+            unsupported.add(label + " MATCH_REPLACE " + className + "#"
+                    + sig.name + sig.descriptor
+                    + " (replacement body is not a constant return; "
+                    + "arbitrary smali rewrites need an APK rebuild)");
+            return;
+        }
+        if (constant.isVoid) {
+            rules.add(new Rule(Kind.NOP, className, sig.name, sig.descriptor,
+                    -1, null, label));
+        } else {
+            rules.add(new Rule(Kind.RETURN, className, sig.name,
+                    sig.descriptor, -1, constant.valueText, label));
+        }
+    }
+
+    private static String unescape(String text) {
+        return text.replace("\\n", "\n")
+                .replace("\\t", "\t")
+                .replace("\\r", "\r");
+    }
+
+    /** smali/com/foo/Bar.smali or smali_classes2/com/foo/Bar.smali. */
+    static String classNameFromSmaliTarget(String target) {
+        if (target == null) return null;
+        String path = target.trim().replace('\\', '/');
+        int smaliIndex = path.indexOf("smali");
+        if (smaliIndex < 0 || !path.endsWith(".smali")) return null;
+        int slash = path.indexOf('/', smaliIndex);
+        if (slash < 0) return null;
+        String classPath = path.substring(slash + 1,
+                path.length() - ".smali".length());
+        if (classPath.isEmpty() || classPath.contains("*")) return null;
+        return classPath.replace('/', '.');
+    }
+
+    private static final class MethodSig {
+        String name;
+        String descriptor;
+    }
+
+    private static final Pattern METHOD_PATTERN = Pattern.compile(
+            "\\.method\\s+(?:[\\w-]+\\s+)*?([\\w$<>]+)(\\([^)]*\\)\\S+)");
+
+    private static MethodSig findMethodSig(String smali) {
+        if (smali == null) return null;
+        Matcher matcher = METHOD_PATTERN.matcher(smali);
+        if (!matcher.find()) return null;
+        MethodSig sig = new MethodSig();
+        sig.name = matcher.group(1);
+        sig.descriptor = matcher.group(2);
+        return sig;
+    }
+
+    private static String methodBody(String smali) {
+        int start = smali.indexOf(".method");
+        if (start < 0) return null;
+        int lineEnd = smali.indexOf('\n', start);
+        if (lineEnd < 0) return "";
+        int end = smali.indexOf(".end method", lineEnd);
+        return end < 0 ? smali.substring(lineEnd + 1)
+                : smali.substring(lineEnd + 1, end);
+    }
+
+    private static final class ConstantReturn {
+        boolean isVoid;
+        String valueText;
+    }
+
+    private static final Pattern CONST_PATTERN = Pattern.compile(
+            "const(?:/4|/16|/high16|-wide(?:/16|/32|/high16)?)?\\s+"
+                    + "[vp]\\d+\\s*,\\s*(-?0x[0-9a-fA-F]+|-?\\d+)");
+    private static final Pattern CONST_STRING_PATTERN = Pattern.compile(
+            "const-string(?:/jumbo)?\\s+[vp]\\d+\\s*,\\s*(\"(?:[^\"\\\\]|\\\\.)*\")");
+
+    private static ConstantReturn parseConstantReturn(String body,
+                                                      String descriptor) {
+        String cleaned = body.replaceAll("(?m)^\\s*\\.(locals|registers).*$", "")
+                .trim();
+        if (cleaned.isEmpty()) return null;
+        if (cleaned.contains("return-void")
+                && !cleaned.contains("invoke")
+                && !cleaned.contains("sget")
+                && !cleaned.contains("iget")) {
+            ConstantReturn result = new ConstantReturn();
+            result.isVoid = true;
+            return result;
+        }
+        if (!cleaned.contains("return")) return null;
+        // A constant stub must not call anything or read fields.
+        if (cleaned.contains("invoke") || cleaned.contains("sget")
+                || cleaned.contains("iget") || cleaned.contains("new-instance")
+                || cleaned.contains("check-cast")) {
+            return null;
+        }
+        Matcher stringMatcher = CONST_STRING_PATTERN.matcher(cleaned);
+        if (stringMatcher.find()) {
+            ConstantReturn result = new ConstantReturn();
+            result.valueText = stringMatcher.group(1);
+            return result;
+        }
+        Matcher constMatcher = CONST_PATTERN.matcher(cleaned);
+        if (!constMatcher.find()) return null;
+        String raw = constMatcher.group(1);
+        long bits;
+        try {
+            bits = raw.startsWith("-0x") || raw.startsWith("-0X")
+                    ? -Long.parseLong(raw.substring(3), 16)
+                    : raw.startsWith("0x") || raw.startsWith("0X")
+                    ? Long.parseLong(raw.substring(2), 16)
+                    : Long.parseLong(raw);
+        } catch (NumberFormatException e) {
+            return null;
+        }
+        String returnType = returnDescriptor(descriptor);
+        ConstantReturn result = new ConstantReturn();
+        if (returnType.equals("F")) {
+            result.valueText = String.valueOf(
+                    Float.intBitsToFloat((int) bits));
+        } else if (returnType.equals("D")) {
+            result.valueText = String.valueOf(
+                    Double.longBitsToDouble(bits));
+        } else if (returnType.equals("Z")) {
+            result.valueText = bits != 0 ? "true" : "false";
+        } else {
+            result.valueText = String.valueOf(bits);
+        }
+        return result;
+    }
+
+    // ---- One-line runtime rules -----------------------------------------
+
+    private void parseRuleLine(String line) {
+        try {
+            int space = line.indexOf(' ');
+            if (space <= 0) throw new IllegalArgumentException("missing rule kind");
+            String kindText = line.substring(0, space).trim()
+                    .toLowerCase(Locale.ROOT);
+            String rest = line.substring(space + 1).trim();
+            Kind kind;
+            switch (kindText) {
+                case "return":
+                    kind = Kind.RETURN;
+                    break;
+                case "nop":
+                    kind = Kind.NOP;
+                    break;
+                case "arg":
+                    kind = Kind.ARG;
+                    break;
+                case "field":
+                case "assign":
+                    kind = Kind.FIELD;
+                    break;
+                case "freeze":
+                    kind = Kind.FREEZE;
+                    break;
+                default:
+                    unsupported.add(line + " (not a runtime rule)");
+                    return;
+            }
+
+            String target = rest;
+            String valueText = null;
+            int eq = indexOfEqualsOutsideQuotes(rest);
+            if (eq >= 0) {
+                target = rest.substring(0, eq).trim();
+                valueText = rest.substring(eq + 1).trim();
+            }
+            if (kind != Kind.NOP && (valueText == null || valueText.isEmpty())) {
+                throw new IllegalArgumentException("missing '= value'");
+            }
+
+            int argIndex = -1;
+            if (kind == Kind.ARG) {
+                int lastSpace = target.lastIndexOf(' ');
+                if (lastSpace > 0) {
+                    String tail = target.substring(lastSpace + 1).trim();
+                    try {
+                        argIndex = Integer.parseInt(tail);
+                        target = target.substring(0, lastSpace).trim();
+                    } catch (NumberFormatException ignored) {
+                        argIndex = 0;
+                    }
+                } else {
+                    argIndex = 0;
+                }
+            }
+
+            int hash = target.indexOf('#');
+            if (hash <= 0 || hash == target.length() - 1) {
+                throw new IllegalArgumentException("expected <class>#<member>");
+            }
+            String className = target.substring(0, hash).trim();
+            String member = target.substring(hash + 1).trim();
+
+            String memberName;
+            String descriptor;
+            if (kind == Kind.FIELD || kind == Kind.FREEZE) {
+                int colon = member.lastIndexOf(':');
+                if (colon <= 0 || colon == member.length() - 1) {
+                    throw new IllegalArgumentException(
+                            "expected <field>:<type descriptor>");
+                }
+                memberName = member.substring(0, colon).trim();
+                descriptor = member.substring(colon + 1).trim();
+            } else {
+                int paren = member.indexOf('(');
+                if (paren <= 0 || !member.contains(")")) {
+                    throw new IllegalArgumentException(
+                            "expected <method>(<params>)<ret>");
+                }
+                memberName = member.substring(0, paren).trim();
+                descriptor = member.substring(paren).trim();
+            }
+            if (className.isEmpty() || memberName.isEmpty()
+                    || descriptor.isEmpty()) {
+                throw new IllegalArgumentException(
+                        "empty class/member/descriptor");
+            }
+            rules.add(new Rule(kind, className, memberName, descriptor,
+                    argIndex, valueText, line));
+        } catch (Exception e) {
+            errors.add(line + " (" + e.getMessage() + ")");
+        }
+    }
+
+    private static int indexOfEqualsOutsideQuotes(String text) {
+        boolean inQuotes = false;
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c == '"' && (i == 0 || text.charAt(i - 1) != '\\')) {
+                inQuotes = !inQuotes;
+            } else if (c == '=' && !inQuotes) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    public static List<String> parameterDescriptors(String methodDescriptor) {
+        List<String> params = new ArrayList<>();
+        if (methodDescriptor == null || !methodDescriptor.startsWith("(")) {
+            return params;
+        }
+        int i = 1;
+        while (i < methodDescriptor.length()
+                && methodDescriptor.charAt(i) != ')') {
+            int start = i;
+            while (i < methodDescriptor.length()
+                    && methodDescriptor.charAt(i) == '[') {
+                i++;
+            }
+            if (i >= methodDescriptor.length()) break;
+            if (methodDescriptor.charAt(i) == 'L') {
+                int semi = methodDescriptor.indexOf(';', i);
+                if (semi < 0) break;
+                i = semi + 1;
+            } else {
+                i++;
+            }
+            params.add(methodDescriptor.substring(start, i));
+        }
+        return Collections.unmodifiableList(params);
+    }
+
+    public static String returnDescriptor(String methodDescriptor) {
+        if (methodDescriptor == null) return "V";
+        int close = methodDescriptor.indexOf(')');
+        if (close < 0 || close == methodDescriptor.length() - 1) return "V";
+        return methodDescriptor.substring(close + 1).trim();
+    }
+}

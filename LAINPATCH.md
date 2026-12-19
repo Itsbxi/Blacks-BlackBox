@@ -1,0 +1,107 @@
+# LainPatch — runtime patch files
+
+Branch: `feat/lainpatch-runtime` (merge into `main` when the feature is finished and tested on device).
+
+## What it does
+
+Long-press a cloned app → **Patch Files** → **Add patch file**. Pick any
+patch file you already have:
+
+- an APK Editor patch pack (`.zip` containing `patch.txt` + resource files), or
+- a plain `patch.txt`.
+
+The patch is assigned to that one app (per virtual user). At launch it is
+applied **inside the guest process**, GameGuardian-style: the guest APK file
+is never modified, rebuilt, zipaligned or re-signed. Disable/delete the
+patch and restart the clone to revert completely.
+
+Patches require **Virtual Root** for the app; adding a patch enables it
+automatically. Guests without patches keep the baseline startup path.
+
+The patch manager shows each patch's rule/unsupported/error counts and the
+**last apply log** (also in logcat under tag `LainPatch`), so it is always
+visible exactly what applied and what did not.
+
+## What translates to runtime, and what does not
+
+APK Editor applies patches by decoding the APK, editing smali/resources and
+rebuilding. A runtime overlay cannot do everything a rebuild can, so rules
+are translated where possible and reported where not — never silently
+dropped.
+
+| APK Editor rule | Runtime behaviour |
+| --- | --- |
+| `[MATCH_REPLACE]` stubbing a whole method to a constant (`const`/`const-string` + return, or `return-void`) in a `smali/.../*.smali` target | ✅ Method hook returning that constant |
+| `[ADD_FILES]` with a `.dex` source | ✅ Dex prepended to the guest classloader |
+| `[EXECUTE_DEX]` | ✅ Script dex loaded (guest classloader as parent), `MAIN_CLASS.ENTRANCE(String, String, String, String)` called with package, source dir, data dir, `PARAM` |
+| `[MATCH_REPLACE]` arbitrary smali/resource rewrites | ⚠️ Reported unsupported (needs rebuild) |
+| `[ADD_FILES]` non-dex files, `[REMOVE_FILES]`, `[MERGE]` | ⚠️ Reported unsupported (needs rebuild); pack files are kept on disk for a future dex-overlay phase |
+| `[MATCH_ASSIGN]`, `[MATCH_GOTO]`, `[GOTO]`, `[DUMMY]` | ⚠️ Branching/variables not evaluated; following rules still run |
+| `[PACKAGE]` | ✅ Package, `*`, or comma-separated list; mismatched patches are rejected on import |
+| `[AUTHOR]`, `[MIN_ENGINE_VER]` | ✅ Parsed/shown |
+
+## Hand-written one-line rules
+
+For patches written for LainBox, `[MATCH_REPLACE]` blocks are not required.
+One rule per line (headerless or under `[MATCH_REPLACE]`):
+
+```txt
+[AUTHOR]
+you
+[PACKAGE]
+com.example.app
+
+return com.example.License#isPremium()Z = true
+return com.example.Config#getCoins()I = 9999
+nop    com.example.Ads#show()V
+arg    com.example.Player#setSpeed(F)V 0 = 2.0
+field  com.example.Flags#DEBUG:Z = true
+freeze com.example.Game#coins:I = 9999
+```
+
+- `return` — hook the method to always return the value.
+- `nop` — hook the method to do nothing / return the default.
+- `arg` — replace argument *index* on every call, then run the original.
+- `field` — set a static field once at launch.
+- `freeze` — set a static field and re-apply it every 500 ms
+  (GameGuardian freeze).
+
+Types use JVM descriptors (`Z B C S I J F D V`, `Ljava/lang/String;`, `[I`).
+Values: `true`/`false`, `null`, integers (decimal or `0x…`), decimals,
+`"strings"`.
+
+## Storage
+
+```
+<host files>/lainpatch/<userId>/<package>/<patchId>/
+    patch.txt
+    meta.properties
+    files/            extra files from the .zip pack
+<host files>/lainpatch/<userId>/<package>/apply.log
+```
+
+Import limits: `patch.txt` ≤ 1 MB, whole pack ≤ 20 MB. Zip entries are
+extracted with zip-slip protection.
+
+## Code map
+
+- `Bcore/.../core/patch/LainPatch.java` — patch.txt parser + smali-stub
+  translation to runtime rules.
+- `Bcore/.../core/patch/PatchStore.java` — import/list/enable/delete/log.
+- `Bcore/.../core/patch/RuntimePatchEngine.java` — launch-time application
+  via the existing LSPlant `ModuleXposedInterface` (same path as Toki),
+  gated on Virtual Root.
+- `app/.../view/patch/PatchManagerActivity.kt` — per-app UI, opened from
+  the long-press app menu (**Patch Files**).
+- Wiring: `BlackBoxLoader.beforeApplicationOnCreate` →
+  `RuntimePatchEngine.installIfEnabled(...)`.
+
+## Known limits / next phases
+
+1. Arbitrary smali `MATCH_REPLACE` (mid-method edits, invoke removal)
+   needs a dex-overlay phase: extract guest dex, patch, prepend patched
+   dex — still no APK rebuild. That is the planned phase 2.
+2. `field`/`freeze` only cover static fields in v1.
+3. Resource/asset/manifest edits cannot apply at runtime.
+4. Not yet device-tested; CI build + on-device test with a real patch
+   pack are required before merging to `main`.

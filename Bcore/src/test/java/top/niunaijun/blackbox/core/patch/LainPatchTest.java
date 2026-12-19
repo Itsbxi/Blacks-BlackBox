@@ -1,0 +1,75 @@
+package top.niunaijun.blackbox.core.patch;
+
+import org.junit.Test;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
+
+public class LainPatchTest {
+
+    @Test
+    public void translatesApkEditorMethodStub() {
+        String text = "[MIN_ENGINE_VER]\n1\n"
+                + "[AUTHOR]\nmodder\n"
+                + "[PACKAGE]\ncom.example.app\n"
+                + "[MATCH_REPLACE]\n"
+                + "NAME:\n    unlock\n"
+                + "TARGET:\n    smali/com/example/License.smali\n"
+                + "MATCH:\n    .method public isPremium()Z\\n"
+                + "    .locals 1\\n    const/4 v0, 0x0\\n"
+                + "    return v0\\n.end method\n"
+                + "REGEX:\n    false\n"
+                + "REPLACE:\n    .method public isPremium()Z\\n"
+                + "    .locals 1\\n    const/4 v0, 0x1\\n"
+                + "    return v0\\n.end method\n"
+                + "[/MATCH_REPLACE]\n";
+        LainPatch patch = LainPatch.parse(text);
+        assertEquals("modder", patch.author);
+        assertTrue(patch.targetsPackage("com.example.app"));
+        assertFalse(patch.targetsPackage("com.other.app"));
+        assertEquals(1, patch.rules.size());
+        LainPatch.Rule rule = patch.rules.get(0);
+        assertEquals(LainPatch.Kind.RETURN, rule.kind);
+        assertEquals("com.example.License", rule.className);
+        assertEquals("isPremium", rule.memberName);
+        assertEquals("()Z", rule.descriptor);
+        assertEquals("true", rule.valueText);
+        assertTrue(patch.unsupported.isEmpty());
+    }
+
+    @Test
+    public void reportsUnsupportedBlocks() {
+        String text = "[PACKAGE]\n*\n"
+                + "[REMOVE_FILES]\nTARGET:\n    assets/ads/\n[/REMOVE_FILES]\n"
+                + "[MERGE]\nSOURCE:\n    res.zip\n[/MERGE]\n";
+        LainPatch patch = LainPatch.parse(text);
+        assertTrue(patch.targetsPackage("anything.at.all"));
+        assertEquals(0, patch.rules.size());
+        assertEquals(2, patch.unsupported.size());
+    }
+
+    @Test
+    public void parsesOneLineRuntimeRules() {
+        String text = "return com.example.License#isPremium()Z = true\n"
+                + "freeze com.example.Game#coins:I = 9999\n"
+                + "arg com.example.Player#setSpeed(F)V 0 = 2.0\n";
+        LainPatch patch = LainPatch.parse(text);
+        assertEquals(3, patch.rules.size());
+        assertEquals(LainPatch.Kind.FREEZE, patch.rules.get(1).kind);
+        assertEquals(0, patch.rules.get(2).argIndex);
+    }
+
+    @Test
+    public void addDexAndExecuteDexBecomeRules() {
+        String text = "[ADD_FILES]\nSOURCE:\n    mod.dex\n"
+                + "TARGET:\n    classes2.dex\n[/ADD_FILES]\n"
+                + "[EXECUTE_DEX]\nSCRIPT:\n    script.dex\n"
+                + "MAIN_CLASS:\n    test.Main\n"
+                + "ENTRANCE:\n    run\n[/EXECUTE_DEX]\n";
+        LainPatch patch = LainPatch.parse(text);
+        assertEquals(2, patch.rules.size());
+        assertEquals(LainPatch.Kind.ADD_DEX, patch.rules.get(0).kind);
+        assertEquals(LainPatch.Kind.EXECUTE_DEX, patch.rules.get(1).kind);
+    }
+}

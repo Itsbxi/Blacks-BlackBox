@@ -1,0 +1,553 @@
+package top.niunaijun.blackbox.core.patch;
+
+import android.app.Application;
+import android.util.Log;
+
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+import io.github.libxposed.api.ModuleXposedInterface;
+import top.niunaijun.blackbox.core.NativeCore;
+import top.niunaijun.blackbox.core.xposed.VirtualRootManager;
+
+/**
+ * Applies LainPatch rules inside a guest process at launch.
+ *
+ * This is the GameGuardian-style overlay the feature is built around:
+ * the guest APK file is never modified, rebuilt or re-signed. Rules
+ * become LSPlant method hooks (return/nop/arg) or static-field writes
+ * (field/freeze) in the already-virtualised process. Removing or
+ * disabling a patch and restarting the clone fully reverts it.
+ *
+ * Patches only run for guests with Virtual Root enabled: the user
+ * opts the app into virtual su, and the patch engine rides on that
+ * same opt-in (adding a patch in the UI enables Virtual Root for the
+ * app). Guests without patches keep the exact baseline startup path.
+ */
+public final class RuntimePatchEngine {
+    private static final String TAG = "LainPatch";
+    private static final String MODULE_ID = "lainbox.patch.builtin";
+    private static final AtomicBoolean INSTALLED = new AtomicBoolean(false);
+    private static final long FREEZE_INTERVAL_MS = 500L;
+
+    private RuntimePatchEngine() {
+    }
+
+    public static void installIfEnabled(Application application,
+                                        String packageName, int userId) {
+        try {
+            if (application == null || packageName == null) return;
+            List<PatchStore.PatchInfo> patches =
+                    PatchStore.list(userId, packageName);
+            List<PatchStore.PatchInfo> enabled = new ArrayList<>();
+            for (PatchStore.PatchInfo info : patches) {
+                if (info.enabled) enabled.add(info);
+            }
+            if (enabled.isEmpty()) return;
+            if (!INSTALLED.compareAndSet(false, true)) return;
+
+            List<String> report = new ArrayList<>();
+            report.add("LainPatch apply for " + packageName
+                    + " (user " + userId + "), " + enabled.size()
+                    + " patch(es) enabled");
+
+            if (!VirtualRootManager.isEnabledSafe(userId, packageName)) {
+                report.add("SKIPPED: Virtual Root is not enabled for this "
+                        + "app. Enable Virtual Root (long-press menu) or "
+                        + "re-add the patch, then restart the app.");
+                finish(userId, packageName, report);
+                return;
+            }
+
+            String lsPlantError = NativeCore.ensureLsPlantInitialized();
+            boolean lsPlantOk = lsPlantError == null
+                    || lsPlantError.startsWith("ok");
+            report.add("LSPlant init: " + (lsPlantOk ? "ok"
+                    : "FAILED: " + lsPlantError
+                    + " (field/freeze rules still apply)"));
+            ModuleXposedInterface xposed = lsPlantOk
+                    ? new ModuleXposedInterface(MODULE_ID, application,
+                            userId, packageName)
+                    : null;
+
+            ClassLoader loader = application.getClassLoader();
+            List<Runnable> freezes = new ArrayList<>();
+            int applied = 0;
+            int failed = 0;
+            for (PatchStore.PatchInfo info : enabled) {
+                LainPatch patch;
+                try {
+                    patch = PatchStore.loadPatch(info);
+                } catch (Throwable t) {
+                    report.add("Patch '" + info.name + "': cannot load ("
+                            + t.getMessage() + ")");
+                    failed++;
+                    continue;
+                }
+                report.add("Patch '" + info.name + "'"
+                        + (info.author.isEmpty() ? "" : " by " + info.author)
+                        + ": " + patch.rules.size() + " rule(s)");
+                for (String unsupported : patch.unsupported) {
+                    report.add("  unsupported: " + unsupported);
+                }
+                for (String error : patch.errors) {
+                    report.add("  parse error: " + error);
+                }
+                for (LainPatch.Rule rule : patch.rules) {
+                    try {
+                        applyRule(rule, application, info.dir, loader,
+                                xposed, freezes);
+                        applied++;
+                        report.add("  ok: " + rule.describe());
+                    } catch (Throwable t) {
+                        failed++;
+                        report.add("  FAILED: " + rule.describe() + " ("
+                                + t.getClass().getSimpleName() + ": "
+                                + t.getMessage() + ")");
+                    }
+                }
+            }
+            if (!freezes.isEmpty()) {
+                startFreezeThread(freezes);
+                report.add("Freeze thread: " + freezes.size()
+                        + " field(s) re-applied every "
+                        + FREEZE_INTERVAL_MS + " ms");
+            }
+            report.add("Done: " + applied + " applied, " + failed + " failed");
+            finish(userId, packageName, report);
+        } catch (Throwable t) {
+            Log.e(TAG, "RuntimePatchEngine failed for " + packageName, t);
+        }
+    }
+
+    private static void finish(int userId, String packageName,
+                               List<String> report) {
+        StringBuilder text = new StringBuilder();
+        for (String line : report) {
+            Log.i(TAG, line);
+            text.append(line).append('\n');
+        }
+        PatchStore.writeApplyLog(userId, packageName, text.toString());
+    }
+
+    private static void applyRule(LainPatch.Rule rule, Application application,
+                                  java.io.File patchDir, ClassLoader loader,
+                                  ModuleXposedInterface xposed,
+                                  List<Runnable> freezes) throws Exception {
+        if (rule.kind == LainPatch.Kind.ADD_DEX) {
+            java.io.File dex = findPatchFile(patchDir, rule.memberName);
+            injectDex(application, loader, dex);
+            return;
+        }
+        if (rule.kind == LainPatch.Kind.EXECUTE_DEX) {
+            java.io.File dex = findPatchFile(patchDir, rule.memberName);
+            executeDex(application, loader, dex, rule);
+            return;
+        }
+        Class<?> clazz = resolveClass(rule.className, loader);
+        switch (rule.kind) {
+            case RETURN:
+            case NOP: {
+                Method method = resolveMethod(clazz, rule, loader);
+                requireHook(xposed, rule);
+                final Object value = rule.kind == LainPatch.Kind.NOP
+                        ? defaultValue(method.getReturnType())
+                        : convertValue(rule.valueText, method.getReturnType());
+                xposed.hook(method)
+                        .setId("lainpatch_" + rule.className + "#"
+                                + rule.memberName)
+                        .intercept(chain -> value);
+                break;
+            }
+            case ARG: {
+                Method method = resolveMethod(clazz, rule, loader);
+                requireHook(xposed, rule);
+                Class<?>[] params = method.getParameterTypes();
+                if (rule.argIndex < 0 || rule.argIndex >= params.length) {
+                    throw new IllegalArgumentException("arg index "
+                            + rule.argIndex + " out of range ("
+                            + params.length + " params)");
+                }
+                final int index = rule.argIndex;
+                final Object value = convertValue(rule.valueText, params[index]);
+                xposed.hook(method)
+                        .setId("lainpatch_arg_" + rule.className + "#"
+                                + rule.memberName)
+                        .intercept(chain -> {
+                            Object[] args = chain.getArgs().toArray();
+                            if (index < args.length) args[index] = value;
+                            return chain.proceed(args);
+                        });
+                break;
+            }
+            case FIELD:
+            case FREEZE: {
+                Field field = resolveField(clazz, rule);
+                if (!Modifier.isStatic(field.getModifiers())) {
+                    throw new IllegalArgumentException(
+                            "only static fields can be patched in v1");
+                }
+                field.setAccessible(true);
+                final Object value = convertValue(rule.valueText,
+                        field.getType());
+                field.set(null, value);
+                if (rule.kind == LainPatch.Kind.FREEZE) {
+                    freezes.add(() -> {
+                        try {
+                            field.set(null, value);
+                        } catch (Throwable ignored) {
+                            // Guest may reset class state; keep trying.
+                        }
+                    });
+                }
+                break;
+            }
+            default:
+                throw new IllegalArgumentException("unknown rule kind");
+        }
+    }
+
+    /** Locate a file shipped in the patch pack (stored under files/). */
+    private static java.io.File findPatchFile(java.io.File patchDir,
+                                              String source) throws Exception {
+        java.io.File direct = new java.io.File(
+                new java.io.File(patchDir, "files"), source);
+        if (direct.isFile()) return direct;
+        String base = source.substring(source.lastIndexOf('/') + 1);
+        java.io.File found = findByName(new java.io.File(patchDir, "files"), base);
+        if (found == null) {
+            throw new java.io.FileNotFoundException(
+                    "Patch file not in pack: " + source);
+        }
+        return found;
+    }
+
+    private static java.io.File findByName(java.io.File dir, String name) {
+        java.io.File[] children = dir == null ? null : dir.listFiles();
+        if (children == null) return null;
+        for (java.io.File child : children) {
+            if (child.isDirectory()) {
+                java.io.File found = findByName(child, name);
+                if (found != null) return found;
+            } else if (child.getName().equals(name)) {
+                return child;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * ADD_FILES .dex: prepend the dex to the guest classloader so its
+     * classes resolve (and shadow same-named guest classes).
+     */
+    private static void injectDex(Application application, ClassLoader loader,
+                                  java.io.File dex) throws Exception {
+        Object pathList = getField(loader, "pathList");
+        if (pathList == null) {
+            throw new IllegalStateException("Guest classloader has no pathList");
+        }
+        List<java.io.File> files = new ArrayList<>();
+        files.add(dex);
+        List<java.io.IOException> suppressed = new ArrayList<>();
+        java.io.File optimizedDir = null;
+        try {
+            optimizedDir = application.getCodeCacheDir();
+        } catch (Throwable ignored) {
+        }
+        Object[] newElements = makeDexElements(pathList, files,
+                optimizedDir, suppressed);
+        if (newElements == null || newElements.length == 0) {
+            throw new IllegalStateException("Dex produced no elements: "
+                    + dex.getName() + " " + suppressed);
+        }
+        Field dexElementsField = findField(pathList.getClass(), "dexElements");
+        dexElementsField.setAccessible(true);
+        Object[] existing = (Object[]) dexElementsField.get(pathList);
+        Object[] merged = (Object[]) java.lang.reflect.Array.newInstance(
+                existing.getClass().getComponentType(),
+                newElements.length + existing.length);
+        System.arraycopy(newElements, 0, merged, 0, newElements.length);
+        System.arraycopy(existing, 0, merged, newElements.length,
+                existing.length);
+        dexElementsField.set(pathList, merged);
+    }
+
+    private static Object[] makeDexElements(Object pathList,
+                                            List<java.io.File> files,
+                                            java.io.File optimizedDir,
+                                            List<java.io.IOException> suppressed)
+            throws Exception {
+        String[] names = {"makePathElements", "makeDexElements"};
+        for (String name : names) {
+            try {
+                Method method = findMethod(pathList.getClass(), name,
+                        List.class, java.io.File.class, List.class);
+                method.setAccessible(true);
+                return (Object[]) method.invoke(pathList, files,
+                        optimizedDir, suppressed);
+            } catch (NoSuchMethodException ignored) {
+            }
+        }
+        throw new NoSuchMethodException("makePathElements/makeDexElements");
+    }
+
+    /**
+     * EXECUTE_DEX: load the script dex with the guest classloader as
+     * parent and call MAIN_CLASS.ENTRANCE(String x4). APK Editor passes
+     * decoded-app paths; at runtime we pass package, source dir, data
+     * dir and the rule PARAM.
+     */
+    private static void executeDex(Application application, ClassLoader loader,
+                                   java.io.File dex, LainPatch.Rule rule)
+            throws Exception {
+        String optimized = null;
+        try {
+            optimized = application.getCodeCacheDir().getAbsolutePath();
+        } catch (Throwable ignored) {
+        }
+        dalvik.system.DexClassLoader scriptLoader =
+                new dalvik.system.DexClassLoader(dex.getAbsolutePath(),
+                        optimized, null, loader);
+        Class<?> mainClass = Class.forName(rule.className, true, scriptLoader);
+        Method entrance = mainClass.getMethod(rule.descriptor,
+                String.class, String.class, String.class, String.class);
+        entrance.setAccessible(true);
+        Object target = Modifier.isStatic(entrance.getModifiers())
+                ? null : mainClass.getDeclaredConstructor().newInstance();
+        entrance.invoke(target,
+                application.getPackageName(),
+                application.getApplicationInfo().sourceDir,
+                application.getApplicationInfo().dataDir,
+                rule.valueText == null ? "" : rule.valueText.trim());
+    }
+
+    private static Object getField(Object target, String name) throws Exception {
+        Field field = findField(target.getClass(), name);
+        field.setAccessible(true);
+        return field.get(target);
+    }
+
+    private static Field findField(Class<?> clazz, String name)
+            throws NoSuchFieldException {
+        Class<?> current = clazz;
+        while (current != null) {
+            try {
+                return current.getDeclaredField(name);
+            } catch (NoSuchFieldException e) {
+                current = current.getSuperclass();
+            }
+        }
+        throw new NoSuchFieldException(name);
+    }
+
+    private static Method findMethod(Class<?> clazz, String name,
+                                     Class<?>... params)
+            throws NoSuchMethodException {
+        Class<?> current = clazz;
+        while (current != null) {
+            try {
+                return current.getDeclaredMethod(name, params);
+            } catch (NoSuchMethodException e) {
+                current = current.getSuperclass();
+            }
+        }
+        throw new NoSuchMethodException(name);
+    }
+
+    private static void requireHook(ModuleXposedInterface xposed,
+                                    LainPatch.Rule rule) {
+        if (xposed == null) {
+            throw new IllegalStateException(
+                    "LSPlant unavailable, cannot hook " + rule.describe());
+        }
+    }
+
+    private static void startFreezeThread(final List<Runnable> freezes) {
+        Thread thread = new Thread(() -> {
+            while (true) {
+                try {
+                    Thread.sleep(FREEZE_INTERVAL_MS);
+                } catch (InterruptedException e) {
+                    return;
+                }
+                for (Runnable freeze : freezes) {
+                    try {
+                        freeze.run();
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+        }, "LainPatchFreeze");
+        thread.setDaemon(true);
+        thread.start();
+    }
+
+    private static Class<?> resolveClass(String name, ClassLoader loader)
+            throws ClassNotFoundException {
+        try {
+            return Class.forName(name, false, loader);
+        } catch (ClassNotFoundException e) {
+            return Class.forName(name, false,
+                    RuntimePatchEngine.class.getClassLoader());
+        }
+    }
+
+    private static Method resolveMethod(Class<?> clazz, LainPatch.Rule rule,
+                                        ClassLoader loader) throws Exception {
+        List<String> paramDescriptors =
+                LainPatch.parameterDescriptors(rule.descriptor);
+        Class<?>[] params = new Class<?>[paramDescriptors.size()];
+        for (int i = 0; i < params.length; i++) {
+            params[i] = descriptorToClass(paramDescriptors.get(i), loader);
+        }
+        Class<?> current = clazz;
+        while (current != null) {
+            try {
+                Method method = current.getDeclaredMethod(
+                        rule.memberName, params);
+                method.setAccessible(true);
+                return method;
+            } catch (NoSuchMethodException e) {
+                current = current.getSuperclass();
+            }
+        }
+        throw new NoSuchMethodException(clazz.getName() + "#"
+                + rule.memberName + rule.descriptor);
+    }
+
+    private static Field resolveField(Class<?> clazz, LainPatch.Rule rule)
+            throws Exception {
+        Class<?> current = clazz;
+        while (current != null) {
+            try {
+                return current.getDeclaredField(rule.memberName);
+            } catch (NoSuchFieldException e) {
+                current = current.getSuperclass();
+            }
+        }
+        throw new NoSuchFieldException(clazz.getName() + "#" + rule.memberName);
+    }
+
+    static Class<?> descriptorToClass(String descriptor, ClassLoader loader)
+            throws ClassNotFoundException {
+        switch (descriptor) {
+            case "Z": return boolean.class;
+            case "B": return byte.class;
+            case "C": return char.class;
+            case "S": return short.class;
+            case "I": return int.class;
+            case "J": return long.class;
+            case "F": return float.class;
+            case "D": return double.class;
+            case "V": return void.class;
+            default:
+                if (descriptor.startsWith("L") && descriptor.endsWith(";")) {
+                    String name = descriptor.substring(1,
+                            descriptor.length() - 1).replace('/', '.');
+                    return resolveClass(name, loader);
+                }
+                if (descriptor.startsWith("[")) {
+                    Class<?> component = descriptorToClass(
+                            descriptor.substring(1), loader);
+                    return java.lang.reflect.Array.newInstance(component, 0)
+                            .getClass();
+                }
+                throw new ClassNotFoundException(
+                        "Unknown type descriptor " + descriptor);
+        }
+    }
+
+    static Object defaultValue(Class<?> type) {
+        if (type == boolean.class) return false;
+        if (type == byte.class) return (byte) 0;
+        if (type == char.class) return (char) 0;
+        if (type == short.class) return (short) 0;
+        if (type == int.class) return 0;
+        if (type == long.class) return 0L;
+        if (type == float.class) return 0f;
+        if (type == double.class) return 0d;
+        return null;
+    }
+
+    static Object convertValue(String text, Class<?> type) {
+        if (text == null) return defaultValue(type);
+        String value = text.trim();
+        if (value.equals("null")) {
+            if (type.isPrimitive()) {
+                throw new IllegalArgumentException(
+                        "null is not valid for " + type.getName());
+            }
+            return null;
+        }
+        if (type == String.class || type == CharSequence.class
+                || type == Object.class) {
+            return unquote(value);
+        }
+        if (type == boolean.class || type == Boolean.class) {
+            if (value.equals("true") || value.equals("1")) return true;
+            if (value.equals("false") || value.equals("0")) return false;
+            throw new IllegalArgumentException("bad boolean value " + value);
+        }
+        if (type == char.class || type == Character.class) {
+            String unquoted = unquote(value);
+            if (unquoted.length() != 1) {
+                throw new IllegalArgumentException("bad char value " + value);
+            }
+            return unquoted.charAt(0);
+        }
+        if (type == byte.class || type == Byte.class) {
+            return Byte.parseByte(stripSuffix(value));
+        }
+        if (type == short.class || type == Short.class) {
+            return Short.parseShort(stripSuffix(value));
+        }
+        if (type == int.class || type == Integer.class) {
+            return Integer.decode(stripSuffix(value));
+        }
+        if (type == long.class || type == Long.class) {
+            return Long.decode(stripSuffix(value));
+        }
+        if (type == float.class || type == Float.class) {
+            return Float.parseFloat(stripSuffix(value));
+        }
+        if (type == double.class || type == Double.class) {
+            return Double.parseDouble(stripSuffix(value));
+        }
+        throw new IllegalArgumentException(
+                "unsupported value type " + type.getName());
+    }
+
+    private static String stripSuffix(String value) {
+        String result = value.trim();
+        if (result.length() > 1) {
+            char last = result.charAt(result.length() - 1);
+            if (last == 'L' || last == 'l' || last == 'F' || last == 'f'
+                    || last == 'D' || last == 'd') {
+                // Only strip when the rest is numeric (avoid eating hex).
+                String body = result.substring(0, result.length() - 1);
+                if (body.matches("[-+]?[0-9][0-9a-fA-FxX._eE+-]*")) {
+                    return body;
+                }
+            }
+        }
+        return result;
+    }
+
+    private static String unquote(String value) {
+        if (value.length() >= 2
+                && ((value.startsWith("\"") && value.endsWith("\""))
+                || (value.startsWith("'") && value.endsWith("'")))) {
+            String body = value.substring(1, value.length() - 1);
+            return body.replace("\\n", "\n")
+                    .replace("\\t", "\t")
+                    .replace("\\\"", "\"")
+                    .replace("\\'", "'")
+                    .replace("\\\\", "\\");
+        }
+        return value;
+    }
+}

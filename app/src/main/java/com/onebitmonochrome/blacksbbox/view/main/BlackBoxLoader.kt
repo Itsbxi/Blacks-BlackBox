@@ -11,6 +11,7 @@ import top.niunaijun.blackbox.core.xposed.VirtualRootManager
 import top.niunaijun.blackbox.core.shizuku.VirtualShizuku
 import top.niunaijun.blackbox.core.xposed.VirtualXposedService
 import top.niunaijun.blackbox.core.toki.TokiHooks
+import top.niunaijun.blackbox.core.patch.RuntimePatchEngine
 import top.niunaijun.blackbox.app.configuration.AppLifecycleCallback
 import top.niunaijun.blackbox.app.configuration.ClientConfiguration
 import top.niunaijun.blackbox.fake.device.DeviceSpoofManager
@@ -184,6 +185,11 @@ class BlackBoxLoader {
                                             // TikTok guests with the master
                                             // toggle on; no-op otherwise.
                                             TokiHooks.installIfEnabled(application, packageName, userId)
+                                            // Runtime patch files (LainPatch):
+                                            // only guests with enabled patches
+                                            // pay any cost; requires Virtual
+                                            // Root opt-in for the app.
+                                            RuntimePatchEngine.installIfEnabled(application, packageName, userId)
                                         }
                                     } catch (e: Exception) {
                                         Log.e(

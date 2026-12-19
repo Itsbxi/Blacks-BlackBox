@@ -40,6 +40,24 @@
     </string-array>
     <string name="app_virtual_root_enable">Enable Virtual Root</string>
     <string name="app_virtual_root_disable">Disable Virtual Root</string>
+    <string name="app_patch_files">Patch Files</string>
+    <string name="patch_title">Patches for %1$s</string>
+    <string name="patch_explanation">Add an APK Editor patch pack (.zip with patch.txt) or a plain patch.txt you already have. Patches are applied inside this app at launch, GameGuardian-style — the APK file is never rebuilt or re-signed. Disable or delete a patch and restart the app to revert it.</string>
+    <string name="patch_virtual_root_on">Virtual Root: enabled (required for patches)</string>
+    <string name="patch_virtual_root_off">Virtual Root: disabled — adding a patch will enable it for this app</string>
+    <string name="patch_add">Add patch file</string>
+    <string name="patch_none">No patches yet for this app.</string>
+    <string name="patch_imported">Patch \'%1$s\' added (%2$d rules). Restart the app to apply.</string>
+    <string name="patch_import_failed">Could not add patch: %1$s</string>
+    <string name="patch_rule_count">%1$d rules</string>
+    <string name="patch_unsupported_count">%1$d unsupported</string>
+    <string name="patch_error_count">%1$d errors</string>
+    <string name="patch_enabled">Enabled</string>
+    <string name="patch_delete">Delete</string>
+    <string name="patch_delete_confirm">Delete this patch? The app returns to normal on next restart.</string>
+    <string name="patch_restart_hint">Restart the app to apply the change.</string>
+    <string name="patch_last_apply_log">Last apply log</string>
+    <string name="patch_no_log_yet">Nothing yet — launch the app once with a patch enabled.</string>
     <string name="module_import">Import module APK</string>
     <string name="module_importing">Validating and installing module…</string>
     <string name="module_scope">Configure module scope</string>
