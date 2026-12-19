@@ -388,7 +388,16 @@ public final class LainPatch {
 
     private static MethodSig findMethodSig(String smali) {
         if (smali == null) return null;
-        Matcher matcher = METHOD_PATTERN.matcher(smali);
+        // Regex MATCH patterns escape the signature: \( \) \s etc.
+        String normalized = smali.replace("\\(", "(")
+                .replace("\\)", ")")
+                .replace("\\s+", " ")
+                .replace("\\s", " ")
+                .replace("[\\s\\S]*?", "\n")
+                .replace("[\\s\\S]*", "\n")
+                .replace(".*?", "\n")
+                .replace(".*", "\n");
+        Matcher matcher = METHOD_PATTERN.matcher(normalized);
         if (!matcher.find()) return null;
         MethodSig sig = new MethodSig();
         sig.name = matcher.group(1);

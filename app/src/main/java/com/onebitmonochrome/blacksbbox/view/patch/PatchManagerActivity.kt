@@ -158,6 +158,21 @@ class PatchManagerActivity : BaseActivity() {
         if (info.description.isNotEmpty()) {
             row.addView(textView(info.description, 13f, bottomPad = 4))
         }
+        // Preview what will / will not apply, without launching the app.
+        try {
+            val parsed = PatchStore.loadPatch(info)
+            for (rule in parsed.rules) {
+                row.addView(textView("✓ " + rule.describe(), 12f, bottomPad = 2))
+            }
+            for (unsupported in parsed.unsupported) {
+                row.addView(textView("⚠ $unsupported", 12f, bottomPad = 2))
+            }
+            for (error in parsed.errors) {
+                row.addView(textView("✗ $error", 12f, bottomPad = 2))
+            }
+        } catch (t: Exception) {
+            row.addView(textView("✗ ${t.message}", 12f, bottomPad = 2))
+        }
 
         val actions = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
