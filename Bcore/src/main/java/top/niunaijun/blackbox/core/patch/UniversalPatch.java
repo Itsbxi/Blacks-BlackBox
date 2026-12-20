@@ -64,13 +64,22 @@ public final class UniversalPatch {
     public static final Definition BLOCK_VIBRATION = new Definition(
             "block_vibration", "Block Vibration",
             "Silence vibrator calls from this app.");
+    public static final Definition BLOCK_UPDATE_PROMPTS = new Definition(
+            "block_update_prompts", "Block Update Prompts",
+            "Stop Play in-app update flows and common update-checker "
+                    + "libraries from nagging you to update this app.");
+    public static final Definition DISABLE_HAPTIC = new Definition(
+            "disable_haptic_feedback", "Disable Haptic Feedback",
+            "Stop taps and long-presses in this app from buzzing. "
+                    + "Use Block Vibration for the motor itself.");
     public static final Definition KEEP_SCREEN_ON = new Definition(
             "keep_screen_on", "Keep Screen On",
             "Keep the display awake while this app is in front.");
 
     public static final List<Definition> CATALOG = Arrays.asList(
             REMOVE_ADS, REMOVE_TRACKING, ALLOW_SCREENSHOTS,
-            BLOCK_VIBRATION, KEEP_SCREEN_ON);
+            BLOCK_VIBRATION, BLOCK_UPDATE_PROMPTS, DISABLE_HAPTIC,
+            KEEP_SCREEN_ON);
 
     private UniversalPatch() {
     }
@@ -103,6 +112,14 @@ public final class UniversalPatch {
             if (definition == BLOCK_VIBRATION) {
                 return hookTargets(xposed, application.getClassLoader(),
                         VIBRATION_TARGETS);
+            }
+            if (definition == BLOCK_UPDATE_PROMPTS) {
+                return hookTargets(xposed, application.getClassLoader(),
+                        UPDATE_PROMPT_TARGETS);
+            }
+            if (definition == DISABLE_HAPTIC) {
+                return hookTargets(xposed, application.getClassLoader(),
+                        HAPTIC_TARGETS);
             }
             if (definition == KEEP_SCREEN_ON) {
                 return installKeepScreenOn(application);
@@ -226,6 +243,42 @@ public final class UniversalPatch {
     private static final Target[] VIBRATION_TARGETS = {
             new Target("android.os.Vibrator", "vibrate"),
             new Target("android.os.VibratorManager", "vibrate"),
+    };
+
+    // Only the flow-starting calls are nopped. The info/task calls
+    // (getAppUpdateInfo etc.) return objects, so the safe-return
+    // filter in hookTargets skips them and the guest never gets a
+    // null Task to dereference; an app that checks first simply
+    // never gets to show the prompt. Listener registration is left
+    // alone for the same reason.
+    private static final Target[] UPDATE_PROMPT_TARGETS = {
+            // Google Play in-app updates (interface + known impl name;
+            // absent classes are skipped silently)
+            new Target("com.google.android.play.core.appupdate.AppUpdateManager",
+                    "startUpdateFlow", "startUpdateFlowForResult",
+                    "completeUpdate"),
+            new Target("com.google.android.play.core.appupdate.internal.AppUpdateManagerImpl",
+                    "startUpdateFlow", "startUpdateFlowForResult",
+                    "completeUpdate"),
+            // AppUpdater (javiersantos)
+            new Target("com.github.javiersantos.appupdater.AppUpdater",
+                    "start"),
+            new Target("com.github.javiersantos.appupdater.AppUpdaterUtils",
+                    "start"),
+            // Siren
+            new Target("com.github.jknair.siren.Siren",
+                    "checkVersion", "checkVersionByType"),
+            // React Native CodePush (checkForUpdate returns a Promise
+            // and is filtered out; sync() is the prompt entry point)
+            new Target("com.microsoft.codepush.react.CodePush",
+                    "sync", "checkForUpdate"),
+    };
+
+    // View.performHapticFeedback(int[, int]) returns boolean; nopping
+    // it reports "no haptic performed", which callers already handle
+    // (devices without a vibrator behave the same way).
+    private static final Target[] HAPTIC_TARGETS = {
+            new Target("android.view.View", "performHapticFeedback"),
     };
 
     private static String hookTargets(ModuleXposedInterface xposed,

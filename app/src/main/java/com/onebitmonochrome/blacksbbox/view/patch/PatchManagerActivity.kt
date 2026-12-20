@@ -3,9 +3,11 @@ package com.onebitmonochrome.blacksbbox.view.patch
 import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
+import android.graphics.Typeface
 import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
+import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.CheckBox
@@ -17,6 +19,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.lifecycle.lifecycleScope
 import com.onebitmonochrome.blacksbbox.R
 import com.onebitmonochrome.blacksbbox.view.base.BaseActivity
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -33,6 +36,11 @@ import top.niunaijun.blackbox.core.xposed.VirtualRootManager
  * guest process at launch — the APK file is never rebuilt or
  * re-signed. Adding a patch enables Virtual Root for the app, which
  * the patch engine requires.
+ *
+ * All disk/Binder work (patch list, rule previews, logs, universal
+ * toggles, Virtual Root state) runs on [Dispatchers.IO]; the main
+ * thread only builds views from the loaded snapshot. A generation
+ * counter drops stale loads when refreshes overlap.
  */
 class PatchManagerActivity : BaseActivity() {
 
@@ -40,6 +48,24 @@ class PatchManagerActivity : BaseActivity() {
     private var packageName: String = ""
     private var appName: String = ""
     private lateinit var container: LinearLayout
+    private lateinit var scrollView: ScrollView
+
+    /** Incremented per refresh; only the newest load may render. */
+    private var refreshGeneration = 0
+
+    /** One patch file plus its pre-rendered rule preview lines. */
+    private class LoadedPatch(
+        val info: PatchStore.PatchInfo,
+        val previewLines: List<String>
+    )
+
+    /** Everything [render] needs, loaded off the main thread. */
+    private class RefreshData(
+        val rootEnabled: Boolean,
+        val universalEnabled: Set<String>,
+        val patches: List<LoadedPatch>,
+        val log: String
+    )
 
     private val importPatch = registerForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -49,21 +75,27 @@ class PatchManagerActivity : BaseActivity() {
             try {
                 val info = withContext(Dispatchers.IO) {
                     val name = queryDisplayName(uri) ?: "patch.txt"
-                    contentResolver.openInputStream(uri)?.use { input ->
+                    val imported = contentResolver.openInputStream(uri)?.use { input ->
                         PatchStore.importPatch(input, name, userId, packageName)
                     } ?: throw IllegalStateException("Unable to open the selected file")
+                    // Patches ride on the Virtual Root opt-in.
+                    // (Binder IPC: keep it off the main thread too.)
+                    if (!VirtualRootManager.isEnabledSafe(userId, packageName)) {
+                        VirtualRootManager.setEnabled(userId, packageName, true)
+                    }
+                    imported
                 }
-                // Patches ride on the Virtual Root opt-in.
-                if (!VirtualRootManager.isEnabledSafe(userId, packageName)) {
-                    VirtualRootManager.setEnabled(userId, packageName, true)
-                }
+                if (isFinishing || isDestroyed) return@launch
                 Toast.makeText(
                     this@PatchManagerActivity,
                     getString(R.string.patch_imported, info.name, info.ruleCount),
                     Toast.LENGTH_LONG
                 ).show()
                 refresh()
+            } catch (t: CancellationException) {
+                throw t
             } catch (t: Exception) {
+                if (isFinishing || isDestroyed) return@launch
                 Toast.makeText(
                     this@PatchManagerActivity,
                     getString(R.string.patch_import_failed, t.message ?: ""),
@@ -85,36 +117,133 @@ class PatchManagerActivity : BaseActivity() {
             val pad = dp(20)
             setPadding(pad, pad, pad, pad)
         }
-        setContentView(ScrollView(this).apply { addView(container) })
+        scrollView = ScrollView(this).apply { addView(container) }
+        setContentView(scrollView)
         refresh()
     }
 
     private fun refresh() {
-        container.removeAllViews()
+        val generation = ++refreshGeneration
+        if (container.childCount == 0) {
+            // First load only: later refreshes keep the current UI on
+            // screen until the new snapshot is ready (no flicker, no
+            // scroll jump while toggling).
+            container.addView(textView(
+                getString(R.string.patch_explanation), 14f, bottomPad = 12
+            ))
+            container.addView(textView("Loading…", 14f))
+        }
+        lifecycleScope.launch {
+            val data = try {
+                withContext(Dispatchers.IO) { loadRefreshData() }
+            } catch (t: CancellationException) {
+                throw t
+            } catch (t: Exception) {
+                if (generation == refreshGeneration &&
+                    !isFinishing && !isDestroyed
+                ) {
+                    renderLoadError(t)
+                }
+                return@launch
+            }
+            if (generation != refreshGeneration || isFinishing || isDestroyed) {
+                return@launch
+            }
+            render(data)
+        }
+    }
 
+    /** Runs on Dispatchers.IO. No view access here. */
+    private fun loadRefreshData(): RefreshData {
+        val rootEnabled = VirtualRootManager.isEnabledSafe(userId, packageName)
+        val universalEnabled =
+            PatchStore.enabledUniversalPatches(userId, packageName).toSet()
+        val patches = PatchStore.list(userId, packageName).map { info ->
+            LoadedPatch(info, previewLines(info))
+        }
+        val overlayLog = PatchStore.readOverlayLog(userId, packageName)
+        val applyLog = PatchStore.readApplyLog(userId, packageName)
+        // Apply log already embeds the overlay log; showing both
+        // duplicated everything.
+        val combined = when {
+            applyLog.contains("dex overlay") -> applyLog
+            overlayLog.isNotEmpty() && applyLog.isNotEmpty() ->
+                overlayLog + "\n\n" + applyLog
+            else -> overlayLog + applyLog
+        }
+        // Cap what the TextView must lay out on the main thread; the
+        // tail is the part that matters after a launch.
+        val log = if (combined.length > MAX_LOG_CHARS) {
+            "…(earlier log truncated)…\n" +
+                combined.substring(combined.length - MAX_LOG_CHARS)
+        } else {
+            combined
+        }
+        return RefreshData(rootEnabled, universalEnabled, patches, log)
+    }
+
+    /** Runs on Dispatchers.IO: reads and parses the patch file. */
+    private fun previewLines(info: PatchStore.PatchInfo): List<String> {
+        return try {
+            val parsed = PatchStore.loadPatch(info)
+            val lines = ArrayList<String>(
+                parsed.rules.size + parsed.unsupported.size + parsed.errors.size
+            )
+            for (rule in parsed.rules) lines.add("✓ " + rule.describe())
+            for (unsupported in parsed.unsupported) lines.add("⚠ $unsupported")
+            for (error in parsed.errors) lines.add("✗ $error")
+            lines
+        } catch (t: Exception) {
+            listOf("✗ ${t.message}")
+        }
+    }
+
+    private fun renderLoadError(t: Exception) {
+        container.removeAllViews()
         container.addView(textView(
             getString(R.string.patch_explanation), 14f, bottomPad = 12
         ))
+        container.addView(textView(
+            "Could not load patches: ${t.message ?: t.javaClass.simpleName}",
+            14f, bottomPad = 12
+        ))
+        container.addView(Button(this).apply {
+            text = "Retry"
+            setOnClickListener { refresh() }
+        })
+    }
 
-        val rootEnabled = VirtualRootManager.isEnabledSafe(userId, packageName)
+    /** Main thread only; builds views from the loaded snapshot. */
+    private fun render(data: RefreshData) {
+        val scrollY = scrollView.scrollY
+        container.removeAllViews()
+
+        container.addView(textView(
+            getString(R.string.patch_explanation), 14f, bottomPad = 8
+        ))
+
+        val enabledFiles = data.patches.count { it.info.enabled }
+        container.addView(textView(
+            "${data.universalEnabled.size} universal patch(es) on · " +
+                "${data.patches.size} patch file(s), $enabledFiles enabled",
+            13f, bottomPad = 4, bold = true
+        ))
         container.addView(textView(
             getString(
-                if (rootEnabled) R.string.patch_virtual_root_on
+                if (data.rootEnabled) R.string.patch_virtual_root_on
                 else R.string.patch_virtual_root_off
-            ), 14f, bottomPad = 12
+            ), 14f, bottomPad = 4
         ))
 
         // Universal Patch tool: built-in patches, one tap each.
-        container.addView(textView("Universal Patches", 18f, topPad = 8, bottomPad = 4))
-        val universalEnabled =
-            PatchStore.enabledUniversalPatches(userId, packageName).toSet()
+        container.addView(sectionHeader("Universal Patches"))
         for (definition in UniversalPatch.CATALOG) {
             container.addView(
-                universalRow(definition, definition.id in universalEnabled)
+                universalRow(definition, definition.id in data.universalEnabled)
             )
         }
 
-        container.addView(textView("Patch Files", 18f, topPad = 20, bottomPad = 4))
+        container.addView(sectionHeader("Patch Files"))
         container.addView(Button(this).apply {
             text = getString(R.string.patch_add)
             setOnClickListener {
@@ -122,17 +251,16 @@ class PatchManagerActivity : BaseActivity() {
             }
         })
 
-        val patches = PatchStore.list(userId, packageName)
-        if (patches.isEmpty()) {
+        if (data.patches.isEmpty()) {
             container.addView(textView(
                 getString(R.string.patch_none), 14f, topPad = 16
             ))
         }
-        for (info in patches) {
-            container.addView(patchRow(info))
+        for (loaded in data.patches) {
+            container.addView(patchRow(loaded))
         }
 
-        if (patches.any { it.enabled }) {
+        if (data.patches.any { it.info.enabled }) {
             container.addView(Button(this).apply {
                 text = "Build overlay now (test, no launch)"
                 setOnClickListener {
@@ -162,24 +290,42 @@ class PatchManagerActivity : BaseActivity() {
             })
         }
 
-        val overlayLog = PatchStore.readOverlayLog(userId, packageName)
-        val applyLog = PatchStore.readApplyLog(userId, packageName)
-        // Apply log already embeds the overlay log; showing both
-        // duplicated everything.
-        val log = when {
-            applyLog.contains("dex overlay") -> applyLog
-            overlayLog.isNotEmpty() && applyLog.isNotEmpty() ->
-                overlayLog + "\n\n" + applyLog
-            else -> overlayLog + applyLog
+        container.addView(sectionHeader(getString(R.string.patch_last_apply_log)))
+        container.addView(textView(
+            if (data.log.isEmpty()) {
+                getString(R.string.patch_no_log_yet)
+            } else {
+                data.log
+            },
+            12f, monospace = data.log.isNotEmpty()
+        ).apply {
+            if (data.log.isNotEmpty()) {
+                setBackgroundColor(LOG_BACKGROUND)
+                val pad = dp(8)
+                setPadding(pad, pad, pad, pad)
+            }
+        })
+
+        // Toggling a patch rebuilds the screen; keep the reader where
+        // they were instead of jumping back to the top.
+        if (scrollY > 0) {
+            container.post { scrollView.scrollTo(0, scrollY) }
         }
-        container.addView(textView(
-            getString(R.string.patch_last_apply_log), 16f,
-            topPad = 24, bottomPad = 8
-        ))
-        container.addView(textView(
-            if (log.isEmpty()) getString(R.string.patch_no_log_yet) else log,
-            12f
-        ))
+    }
+
+    private fun sectionHeader(title: String): LinearLayout {
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(20), 0, dp(6))
+        }
+        header.addView(textView(title, 18f, bottomPad = 4, bold = true))
+        header.addView(View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(1)
+            )
+            setBackgroundColor(DIVIDER_COLOR)
+        })
+        return header
     }
 
     private fun universalRow(
@@ -194,39 +340,55 @@ class PatchManagerActivity : BaseActivity() {
             text = definition.title
             textSize = 16f
             isChecked = enabled
-            setOnCheckedChangeListener { _, checked ->
+            setOnCheckedChangeListener { button, checked ->
+                // One write at a time per toggle; refresh() rebuilds
+                // the row with the persisted state either way.
+                button.isEnabled = false
                 lifecycleScope.launch {
                     try {
                         withContext(Dispatchers.IO) {
                             PatchStore.setUniversalEnabled(
                                 userId, packageName, definition.id, checked
                             )
+                            if (checked && !VirtualRootManager
+                                    .isEnabledSafe(userId, packageName)
+                            ) {
+                                VirtualRootManager.setEnabled(
+                                    userId, packageName, true
+                                )
+                            }
                         }
-                        if (checked && !VirtualRootManager.isEnabledSafe(userId, packageName)) {
-                            VirtualRootManager.setEnabled(userId, packageName, true)
+                        if (!isFinishing && !isDestroyed) {
+                            Toast.makeText(
+                                this@PatchManagerActivity,
+                                R.string.patch_restart_hint,
+                                Toast.LENGTH_SHORT
+                            ).show()
                         }
-                        Toast.makeText(
-                            this@PatchManagerActivity,
-                            R.string.patch_restart_hint,
-                            Toast.LENGTH_SHORT
-                        ).show()
                         refresh()
+                    } catch (t: CancellationException) {
+                        throw t
                     } catch (t: Exception) {
-                        Toast.makeText(
-                            this@PatchManagerActivity,
-                            t.message ?: "Failed",
-                            Toast.LENGTH_LONG
-                        ).show()
+                        if (!isFinishing && !isDestroyed) {
+                            Toast.makeText(
+                                this@PatchManagerActivity,
+                                t.message ?: "Failed",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
                         refresh()
                     }
                 }
             }
         })
-        row.addView(textView(definition.description, 13f, bottomPad = 4))
+        row.addView(textView(
+            definition.description, 13f, bottomPad = 4, startPad = 36
+        ))
         return row
     }
 
-    private fun patchRow(info: PatchStore.PatchInfo): LinearLayout {
+    private fun patchRow(loaded: LoadedPatch): LinearLayout {
+        val info = loaded.info
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(0, dp(14), 0, dp(6))
@@ -249,25 +411,15 @@ class PatchManagerActivity : BaseActivity() {
                 )
             }
         }
-        row.addView(textView(info.name, 16f))
+        row.addView(textView(info.name, 16f, bold = true))
         row.addView(textView(subtitle, 13f, bottomPad = 4))
         if (info.description.isNotEmpty()) {
             row.addView(textView(info.description, 13f, bottomPad = 4))
         }
-        // Preview what will / will not apply, without launching the app.
-        try {
-            val parsed = PatchStore.loadPatch(info)
-            for (rule in parsed.rules) {
-                row.addView(textView("✓ " + rule.describe(), 12f, bottomPad = 2))
-            }
-            for (unsupported in parsed.unsupported) {
-                row.addView(textView("⚠ $unsupported", 12f, bottomPad = 2))
-            }
-            for (error in parsed.errors) {
-                row.addView(textView("✗ $error", 12f, bottomPad = 2))
-            }
-        } catch (t: Exception) {
-            row.addView(textView("✗ ${t.message}", 12f, bottomPad = 2))
+        // Preview what will / will not apply, without launching the
+        // app. Lines were parsed off the main thread in refresh().
+        for (line in loaded.previewLines) {
+            row.addView(textView(line, 12f, bottomPad = 2, startPad = 8))
         }
 
         val actions = LinearLayout(this).apply {
@@ -276,26 +428,39 @@ class PatchManagerActivity : BaseActivity() {
         actions.addView(CheckBox(this).apply {
             text = getString(R.string.patch_enabled)
             isChecked = info.enabled
-            setOnCheckedChangeListener { _, checked ->
+            setOnCheckedChangeListener { button, checked ->
+                button.isEnabled = false
                 lifecycleScope.launch {
                     try {
                         withContext(Dispatchers.IO) {
                             PatchStore.setEnabled(userId, packageName, info.id, checked)
+                            if (checked && !VirtualRootManager
+                                    .isEnabledSafe(userId, packageName)
+                            ) {
+                                VirtualRootManager.setEnabled(
+                                    userId, packageName, true
+                                )
+                            }
                         }
-                        if (checked && !VirtualRootManager.isEnabledSafe(userId, packageName)) {
-                            VirtualRootManager.setEnabled(userId, packageName, true)
+                        if (!isFinishing && !isDestroyed) {
+                            Toast.makeText(
+                                this@PatchManagerActivity,
+                                R.string.patch_restart_hint,
+                                Toast.LENGTH_SHORT
+                            ).show()
                         }
-                        Toast.makeText(
-                            this@PatchManagerActivity,
-                            R.string.patch_restart_hint,
-                            Toast.LENGTH_SHORT
-                        ).show()
+                        // Refresh so the summary / overlay button match.
+                        refresh()
+                    } catch (t: CancellationException) {
+                        throw t
                     } catch (t: Exception) {
-                        Toast.makeText(
-                            this@PatchManagerActivity,
-                            t.message ?: "Failed",
-                            Toast.LENGTH_LONG
-                        ).show()
+                        if (!isFinishing && !isDestroyed) {
+                            Toast.makeText(
+                                this@PatchManagerActivity,
+                                t.message ?: "Failed",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
                         refresh()
                     }
                 }
@@ -327,12 +492,17 @@ class PatchManagerActivity : BaseActivity() {
         text: String,
         size: Float,
         topPad: Int = 0,
-        bottomPad: Int = 0
+        bottomPad: Int = 0,
+        startPad: Int = 0,
+        bold: Boolean = false,
+        monospace: Boolean = false
     ): TextView {
         return TextView(this).apply {
             this.text = text
             textSize = size
-            setPadding(0, dp(topPad), 0, dp(bottomPad))
+            if (bold) setTypeface(typeface, Typeface.BOLD)
+            if (monospace) typeface = Typeface.MONOSPACE
+            setPadding(dp(startPad), dp(topPad), 0, dp(bottomPad))
             setTextIsSelectable(true)
         }
     }
@@ -354,6 +524,13 @@ class PatchManagerActivity : BaseActivity() {
         private const val EXTRA_USER_ID = "userID"
         private const val EXTRA_PACKAGE = "packageName"
         private const val EXTRA_APP_NAME = "appName"
+
+        /** Display cap for the apply/overlay log (tail kept). */
+        private const val MAX_LOG_CHARS = 64 * 1024
+
+        // Translucent neutrals that read on light and dark themes.
+        private const val DIVIDER_COLOR = 0x40808080
+        private const val LOG_BACKGROUND = 0x14000000
 
         fun start(context: Context, userId: Int, packageName: String, appName: String?) {
             context.startActivity(Intent(context, PatchManagerActivity::class.java).apply {
