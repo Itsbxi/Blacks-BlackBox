@@ -11,6 +11,7 @@ import top.niunaijun.blackbox.core.xposed.VirtualRootManager
 import top.niunaijun.blackbox.core.shizuku.VirtualShizuku
 import top.niunaijun.blackbox.core.xposed.VirtualXposedService
 import top.niunaijun.blackbox.core.toki.TokiHooks
+import top.niunaijun.blackbox.core.patch.DexOverlayBuilder
 import top.niunaijun.blackbox.core.patch.RuntimePatchEngine
 import top.niunaijun.blackbox.app.configuration.AppLifecycleCallback
 import top.niunaijun.blackbox.app.configuration.ClientConfiguration
@@ -226,6 +227,19 @@ class BlackBoxLoader {
                                         )
                                         if (packageName != null && application != null) {
                                             ModuleManager.onApplicationCreated(application, packageName, userId)
+                                        }
+                                        // Guest Application.onCreate
+                                        // completed: clear the LainPatch
+                                        // overlay crash-loop counter.
+                                        // Isolated + cheap (one file
+                                        // check) since this runs for
+                                        // every guest, patched or not.
+                                        try {
+                                            if (packageName != null) {
+                                                DexOverlayBuilder.markGuestStarted(userId, packageName)
+                                            }
+                                        } catch (t: Throwable) {
+                                            Log.e(TAG, "Overlay crash-guard clear failed for $packageName", t)
                                         }
                                         RockerManager.init(application, userId)
                                     } catch (e: Exception) {

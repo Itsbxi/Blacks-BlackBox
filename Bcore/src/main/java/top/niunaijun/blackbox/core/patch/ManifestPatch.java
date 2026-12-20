@@ -47,8 +47,14 @@ public final class ManifestPatch {
 
     public static final class ParsedActivity {
         public String name = "";
+        /** {@code android:targetActivity} of an activity-alias. */
+        public String targetActivity = "";
+        /** True when declared as {@code <activity-alias>}. */
+        public boolean alias;
         public boolean exported;
         public boolean hasExported;
+        public boolean enabled = true;
+        public boolean hasEnabled;
         public String label = "";
         public String theme = "";
         public final List<String> actions = new ArrayList<>();
@@ -291,11 +297,11 @@ public final class ManifestPatch {
     // ---- Activity extraction from text XML -------------------------------
 
     private static final Pattern ACTIVITY = Pattern.compile(
-            "<activity(?:-alias)?\\b([^>]*?)(/>|>(.*?)</activity(?:-alias)?>)",
+            "<(activity(?:-alias)?)\\b([^>]*?)(/>|>(.*?)</\\1>)",
             Pattern.DOTALL);
     private static final Pattern ATTR = Pattern.compile(
-            "(?:android:)?(name|exported|label|theme|targetActivity)"
-                    + "\\s*=\\s*\"([^\"]*)\"");
+            "(?:android:)?(name|exported|enabled|label|theme"
+                    + "|targetActivity)\\s*=\\s*\"([^\"]*)\"");
     private static final Pattern ACTION = Pattern.compile(
             "<action\\b[^>]*?(?:android:)?name\\s*=\\s*\"([^\"]*)\"");
     private static final Pattern CATEGORY = Pattern.compile(
@@ -312,28 +318,47 @@ public final class ManifestPatch {
         Matcher m = ACTIVITY.matcher(xml);
         while (m.find()) {
             ParsedActivity activity = new ParsedActivity();
-            String attrs = m.group(1);
-            String body = m.group(3) == null ? "" : m.group(3);
+            activity.alias = "activity-alias".equals(m.group(1));
+            String attrs = m.group(2);
+            String body = m.group(4) == null ? "" : m.group(4);
             Matcher a = ATTR.matcher(attrs);
             while (a.find()) {
                 String key = a.group(1);
                 String value = a.group(2);
                 switch (key) {
                     case "name":
+                        activity.name = value;
+                        break;
                     case "targetActivity":
-                        if (activity.name.isEmpty()) activity.name = value;
+                        // An alias's own name and the activity it
+                        // points at are different components; keep
+                        // them separate instead of conflating them.
+                        activity.targetActivity = value;
                         break;
                     case "exported":
                         activity.exported = "true".equals(value);
                         activity.hasExported = true;
+                        break;
+                    case "enabled":
+                        activity.enabled = "true".equals(value);
+                        activity.hasEnabled = true;
                         break;
                     case "label": activity.label = value; break;
                     case "theme": activity.theme = value; break;
                     default: break;
                 }
             }
-            if (activity.name.isEmpty()) continue;
+            if (activity.name.isEmpty()) {
+                // Invalid alias with no android:name; fall back to
+                // the target so old patches keep working.
+                if (activity.targetActivity.isEmpty()) continue;
+                activity.name = activity.targetActivity;
+            }
             activity.name = qualify(activity.name, packageName);
+            if (!activity.targetActivity.isEmpty()) {
+                activity.targetActivity = qualify(
+                        activity.targetActivity, packageName);
+            }
             Matcher actions = ACTION.matcher(body);
             while (actions.find()) activity.actions.add(actions.group(1));
             Matcher categories = CATEGORY.matcher(body);
@@ -376,10 +401,34 @@ public final class ManifestPatch {
 
     // ---- Persist + apply --------------------------------------------------
 
+    private static boolean exportedChanged(ParsedActivity before,
+                                           ParsedActivity a) {
+        return before != null && (before.hasExported != a.hasExported
+                || (a.hasExported && before.exported != a.exported));
+    }
+
+    private static boolean enabledChanged(ParsedActivity before,
+                                          ParsedActivity a) {
+        return before != null && (before.hasEnabled != a.hasEnabled
+                || (a.hasEnabled && before.enabled != a.enabled));
+    }
+
+    private static boolean labelChanged(ParsedActivity before,
+                                        ParsedActivity a) {
+        return before != null && !before.label.equals(a.label);
+    }
+
+    private static boolean filterChanged(ParsedActivity before,
+                                         ParsedActivity a) {
+        return before != null && (!before.actions.equals(a.actions)
+                || !before.categories.equals(a.categories));
+    }
+
     /**
      * Diff original vs patched manifest text; store added, changed
-     * (meta-data / launcher / intent-filter) and removed activities.
-     * Returns a human-readable multi-line summary for the log.
+     * (meta-data incl. deletions / launcher / intent-filter /
+     * exported / enabled / label / activity-alias) and removed
+     * activities. Returns a human-readable summary for the log.
      */
     public static String storeDiff(File appDir, String packageName,
                                    String originalXml, String patchedXml) {
@@ -410,11 +459,16 @@ public final class ManifestPatch {
                     && (!before.metaData.equals(a.metaData)
                     || !before.metaResourceKeys.equals(
                             a.metaResourceKeys));
-            boolean filterChanged = before != null
-                    && (!before.actions.equals(a.actions)
-                    || !before.categories.equals(a.categories));
+            boolean filterChanged = filterChanged(before, a);
+            boolean exportedChanged = exportedChanged(before, a);
+            boolean enabledChanged = enabledChanged(before, a);
+            boolean labelChanged = labelChanged(before, a);
+            boolean aliasChanged = before != null
+                    && (before.alias != a.alias
+                    || !before.targetActivity.equals(a.targetActivity));
             if (isNew || launcherGained || launcherLost || metaChanged
-                    || filterChanged) {
+                    || filterChanged || exportedChanged || enabledChanged
+                    || labelChanged || aliasChanged) {
                 changed.add(a);
             }
             if (launcherGained) launcher = a.name;
@@ -436,10 +490,30 @@ public final class ManifestPatch {
             ParsedActivity before = original.get(a.name);
             String prefix = "activity." + i + ".";
             props.setProperty(prefix + "name", a.name);
+            // Alias identity: presence of "alias" also tells apply
+            // this file knows about aliases (old files do not, and
+            // must not have targetActivity touched).
+            props.setProperty(prefix + "alias",
+                    Boolean.toString(a.alias));
+            props.setProperty(prefix + "targetActivity",
+                    a.targetActivity);
             props.setProperty(prefix + "exported",
                     Boolean.toString(a.hasExported ? a.exported
                             : a.isLauncher()));
+            // The *Changed flags gate applying to an existing
+            // activity; absent in old files, where they default to
+            // false and existing activities stay untouched.
+            props.setProperty(prefix + "exportedChanged",
+                    Boolean.toString(exportedChanged(before, a)));
+            props.setProperty(prefix + "enabled",
+                    Boolean.toString(!a.hasEnabled || a.enabled));
+            props.setProperty(prefix + "enabledChanged",
+                    Boolean.toString(enabledChanged(before, a)));
             props.setProperty(prefix + "label", a.label);
+            props.setProperty(prefix + "labelChanged",
+                    Boolean.toString(labelChanged(before, a)));
+            props.setProperty(prefix + "filterChanged",
+                    Boolean.toString(filterChanged(before, a)));
             props.setProperty(prefix + "actions",
                     String.join(",", a.actions));
             props.setProperty(prefix + "categories",
@@ -470,6 +544,21 @@ public final class ManifestPatch {
             }
             props.setProperty(prefix + "meta.count",
                     Integer.toString(metaIndex));
+            // Tombstones: meta-data keys the patch deleted. Without
+            // these, merging only added/changed values would leave
+            // the guest's original value in place forever.
+            int metaRemovedIndex = 0;
+            if (before != null) {
+                for (String key : before.metaData.keySet()) {
+                    if (!a.metaData.containsKey(key)) {
+                        props.setProperty(prefix + "metaRemoved."
+                                + metaRemovedIndex + ".name", key);
+                        metaRemovedIndex++;
+                    }
+                }
+            }
+            props.setProperty(prefix + "metaRemoved.count",
+                    Integer.toString(metaRemovedIndex));
         }
         props.setProperty("removed.count",
                 Integer.toString(removed.size()));
@@ -503,6 +592,41 @@ public final class ManifestPatch {
                     lines.add("manifest: meta-data " + entry.getKey()
                             + "=" + entry.getValue() + " on " + a.name);
                 }
+            }
+            if (before != null) {
+                for (String key : before.metaData.keySet()) {
+                    if (!a.metaData.containsKey(key)) {
+                        lines.add("manifest: meta-data " + key
+                                + " removed from " + a.name);
+                    }
+                }
+                if (a.alias && !before.alias) {
+                    lines.add("manifest: activity-alias " + a.name
+                            + " -> " + a.targetActivity);
+                }
+                if (exportedChanged(before, a)) {
+                    lines.add("manifest: exported="
+                            + (a.hasExported ? a.exported
+                                    : a.isLauncher())
+                            + " on " + a.name);
+                }
+                if (enabledChanged(before, a)) {
+                    lines.add("manifest: enabled="
+                            + (!a.hasEnabled || a.enabled)
+                            + " on " + a.name);
+                }
+                if (labelChanged(before, a)) {
+                    lines.add("manifest: label=" + a.label
+                            + " on " + a.name);
+                }
+                if (filterChanged(before, a)) {
+                    lines.add("manifest: intent-filter changed on "
+                            + a.name + " actions=" + a.actions
+                            + " categories=" + a.categories);
+                }
+            } else if (a.alias) {
+                lines.add("manifest: activity-alias added: " + a.name
+                        + " -> " + a.targetActivity);
             }
         }
         for (ParsedActivity a : removed) {
@@ -548,7 +672,8 @@ public final class ManifestPatch {
             Iterator<BPackage.Activity> it = pkg.activities.iterator();
             while (it.hasNext()) {
                 BPackage.Activity a = it.next();
-                if (matchesActivityName(a, removedNames, pkg.packageName)) {
+                if (matchesExactActivityName(a, removedNames,
+                        pkg.packageName)) {
                     it.remove();
                     changed = true;
                 }
@@ -561,13 +686,22 @@ public final class ManifestPatch {
             if (name.isEmpty()) continue;
             BPackage.Activity existing = null;
             for (BPackage.Activity a : pkg.activities) {
-                if (matchesActivityName(a,
+                // Exact component name only: an alias entry must
+                // match the alias, never its targetActivity (and a
+                // target entry must not match an alias pointing at
+                // it), or the wrong component gets mutated/removed.
+                if (matchesExactActivityName(a,
                         java.util.Collections.singleton(name),
                         pkg.packageName)) {
                     existing = a;
                     break;
                 }
             }
+            boolean aliasKnown = props.containsKey(prefix + "alias");
+            boolean alias = Boolean.parseBoolean(props.getProperty(
+                    prefix + "alias", "false"));
+            String targetActivity = props.getProperty(
+                    prefix + "targetActivity", "");
             List<String> actions = split(props.getProperty(
                     prefix + "actions", ""));
             List<String> categories = split(props.getProperty(
@@ -576,17 +710,19 @@ public final class ManifestPatch {
             if (activity == null) {
                 ActivityInfo info = new ActivityInfo();
                 info.name = name;
+                if (alias && !targetActivity.isEmpty()) {
+                    info.targetActivity = targetActivity;
+                }
                 info.packageName = pkg.packageName;
                 info.exported = Boolean.parseBoolean(props.getProperty(
                         prefix + "exported", "true"));
-                info.enabled = true;
+                info.enabled = Boolean.parseBoolean(props.getProperty(
+                        prefix + "enabled", "true"));
                 info.applicationInfo = pkg.applicationInfo;
                 info.processName = pkg.applicationInfo != null
                         ? pkg.applicationInfo.processName : pkg.packageName;
-                String label = props.getProperty(prefix + "label", "");
-                if (!label.isEmpty() && !label.startsWith("@")) {
-                    info.nonLocalizedLabel = label;
-                }
+                applyLabel(info, props.getProperty(
+                        prefix + "label", ""));
                 activity = new BPackage.Activity(name, info);
                 activity.owner = pkg;
                 activity.intents = new ArrayList<>();
@@ -604,20 +740,120 @@ public final class ManifestPatch {
                 }
                 pkg.activities.add(0, activity);
                 changed = true;
-            } else if (name.equals(launcher)
-                    && !hasLauncherIntent(existing)) {
-                IntentFilter filter = new IntentFilter(
-                        Intent.ACTION_MAIN);
-                filter.addCategory(Intent.CATEGORY_LAUNCHER);
-                filter.setPriority(1000);
-                BPackage.ActivityIntentInfo intentInfo =
-                        new BPackage.ActivityIntentInfo(filter);
-                intentInfo.activity = existing;
-                if (existing.intents == null) {
-                    existing.intents = new ArrayList<>();
+            } else {
+                // Existing activity: apply only what the patch
+                // actually changed. The *Changed flags are absent
+                // in old properties files and default to false, so
+                // old diffs keep their previous behaviour exactly.
+                if (existing.info != null) {
+                    if (aliasKnown) {
+                        String wantedTarget = alias
+                                && !targetActivity.isEmpty()
+                                ? targetActivity : null;
+                        if (wantedTarget == null
+                                ? existing.info.targetActivity != null
+                                : !wantedTarget.equals(
+                                        existing.info.targetActivity)) {
+                            existing.info.targetActivity = wantedTarget;
+                            changed = true;
+                        }
+                    }
+                    if (Boolean.parseBoolean(props.getProperty(
+                            prefix + "exportedChanged", "false"))) {
+                        boolean exported = Boolean.parseBoolean(
+                                props.getProperty(prefix + "exported",
+                                        "true"));
+                        if (existing.info.exported != exported) {
+                            existing.info.exported = exported;
+                            changed = true;
+                        }
+                    }
+                    if (Boolean.parseBoolean(props.getProperty(
+                            prefix + "enabledChanged", "false"))) {
+                        boolean enabled = Boolean.parseBoolean(
+                                props.getProperty(prefix + "enabled",
+                                        "true"));
+                        if (existing.info.enabled != enabled) {
+                            existing.info.enabled = enabled;
+                            changed = true;
+                        }
+                    }
+                    if (Boolean.parseBoolean(props.getProperty(
+                            prefix + "labelChanged", "false"))
+                            && applyLabel(existing.info,
+                                    props.getProperty(
+                                            prefix + "label", ""))) {
+                        changed = true;
+                    }
                 }
-                existing.intents.add(intentInfo);
-                changed = true;
+                if (Boolean.parseBoolean(props.getProperty(
+                        prefix + "filterChanged", "false"))) {
+                    // Rebuild from the stored actions/categories.
+                    // (Parsing aggregates all of an activity's
+                    // intent-filters into one list, so this is a
+                    // single rebuilt filter; an empty list means
+                    // the patch removed every filter.)
+                    ArrayList<BPackage.ActivityIntentInfo> intents =
+                            new ArrayList<>();
+                    if (!actions.isEmpty() || !categories.isEmpty()) {
+                        IntentFilter filter = new IntentFilter();
+                        for (String action : actions) {
+                            filter.addAction(action);
+                        }
+                        for (String category : categories) {
+                            filter.addCategory(category);
+                        }
+                        if (name.equals(launcher)) {
+                            filter.setPriority(1000);
+                        }
+                        BPackage.ActivityIntentInfo intentInfo =
+                                new BPackage.ActivityIntentInfo(filter);
+                        intentInfo.activity = existing;
+                        intents.add(intentInfo);
+                    }
+                    existing.intents = intents;
+                    changed = true;
+                }
+                if (name.equals(launcher)
+                        && !hasLauncherIntent(existing)) {
+                    IntentFilter filter = new IntentFilter(
+                            Intent.ACTION_MAIN);
+                    filter.addCategory(Intent.CATEGORY_LAUNCHER);
+                    filter.setPriority(1000);
+                    BPackage.ActivityIntentInfo intentInfo =
+                            new BPackage.ActivityIntentInfo(filter);
+                    intentInfo.activity = existing;
+                    if (existing.intents == null) {
+                        existing.intents = new ArrayList<>();
+                    }
+                    existing.intents.add(intentInfo);
+                    changed = true;
+                }
+            }
+
+            // Meta-data tombstones: keys the patch deleted must be
+            // removed from the guest's Bundle, not just left at
+            // their original values. Absent in old files (count 0).
+            int metaRemovedCount = parseIntProp(props,
+                    prefix + "metaRemoved.count");
+            if (metaRemovedCount > 0) {
+                if (activity.metaData == null && activity.info != null) {
+                    activity.metaData = activity.info.metaData;
+                }
+                if (activity.metaData != null) {
+                    for (int m = 0; m < metaRemovedCount; m++) {
+                        String key = props.getProperty(prefix
+                                + "metaRemoved." + m + ".name", "");
+                        if (!key.isEmpty()
+                                && activity.metaData.containsKey(key)) {
+                            activity.metaData.remove(key);
+                            changed = true;
+                        }
+                    }
+                    if (activity.info != null) {
+                        activity.info.metaData = activity.metaData;
+                    }
+                }
             }
 
             // Meta-data the patch added/changed on this activity.
@@ -698,19 +934,59 @@ public final class ManifestPatch {
         }
     }
 
-    private static boolean matchesActivityName(BPackage.Activity a,
-                                               Set<String> names,
-                                               String packageName) {
-        if (names.contains(a.className)) return true;
-        if (a.info != null) {
+    /**
+     * Match a component by its own name only. Deliberately does NOT
+     * match {@code info.targetActivity}: an activity-alias and its
+     * target are distinct components, and matching through the
+     * target would mutate/remove the wrong one.
+     */
+    private static boolean matchesExactActivityName(BPackage.Activity a,
+                                                    Set<String> names,
+                                                    String packageName) {
+        if (a.className != null && names.contains(a.className)) {
+            return true;
+        }
+        if (a.className != null && packageName != null
+                && names.contains(qualify(a.className, packageName))) {
+            return true;
+        }
+        if (a.info != null && a.info.name != null) {
             if (names.contains(a.info.name)) return true;
-            String target = a.info.targetActivity;
-            if (target != null && !target.isEmpty()
-                    && names.contains(qualify(target, packageName))) {
+            if (packageName != null && names.contains(
+                    qualify(a.info.name, packageName))) {
                 return true;
             }
         }
         return false;
+    }
+
+    /**
+     * Apply a manifest label to ActivityInfo. Returns true if
+     * anything changed. A {@code @7f...} reference from the decoded
+     * manifest becomes labelRes; an unresolvable {@code @string/...}
+     * reference leaves the existing label alone.
+     */
+    private static boolean applyLabel(ActivityInfo info, String label) {
+        if (info == null) return false;
+        String value = label == null ? "" : label;
+        if (value.startsWith("@")) {
+            Integer id = parseResourceId(value);
+            if (id == null) return false;
+            boolean changed = info.labelRes != id
+                    || info.nonLocalizedLabel != null;
+            info.labelRes = id;
+            info.nonLocalizedLabel = null;
+            return changed;
+        }
+        CharSequence wanted = value.isEmpty() ? null : value;
+        boolean changed = info.labelRes != 0
+                || (wanted == null
+                        ? info.nonLocalizedLabel != null
+                        : !value.equals(String.valueOf(
+                                info.nonLocalizedLabel)));
+        info.labelRes = 0;
+        info.nonLocalizedLabel = wanted;
+        return changed;
     }
 
     /**

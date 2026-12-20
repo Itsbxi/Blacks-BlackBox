@@ -33,6 +33,26 @@ public final class RuntimePatchEngine {
     private static final String MODULE_ID = "lainbox.patch.builtin";
     private static final AtomicBoolean INSTALLED = new AtomicBoolean(false);
     private static final long FREEZE_INTERVAL_MS = 500L;
+    /** Drop a freeze after this many consecutive failures
+     *  (~30 s at the freeze interval) instead of retrying a dead
+     *  field forever. */
+    private static final int FREEZE_MAX_CONSECUTIVE_FAILURES = 60;
+    private static final List<FreezeTask> FREEZE_TASKS = new ArrayList<>();
+    private static final AtomicBoolean FREEZE_THREAD_RUNNING =
+            new AtomicBoolean(false);
+
+    private static final class FreezeTask {
+        final Field field;
+        final Object value;
+        final String describe;
+        int consecutiveFailures;
+
+        FreezeTask(Field field, Object value, String describe) {
+            this.field = field;
+            this.value = value;
+            this.describe = describe;
+        }
+    }
 
     private RuntimePatchEngine() {
     }
@@ -91,7 +111,7 @@ public final class RuntimePatchEngine {
                     scheduleUniversalRetry(definition, application, xposed);
                 }
             }
-            List<Runnable> freezes = new ArrayList<>();
+            List<FreezeTask> freezes = new ArrayList<>();
             int applied = 0;
             int failed = 0;
             for (PatchStore.PatchInfo info : enabled) {
@@ -134,10 +154,12 @@ public final class RuntimePatchEngine {
                 }
             }
             if (!freezes.isEmpty()) {
-                startFreezeThread(freezes);
+                boolean started = startFreezeThread(freezes);
                 report.add("Freeze thread: " + freezes.size()
                         + " field(s) re-applied every "
-                        + FREEZE_INTERVAL_MS + " ms");
+                        + FREEZE_INTERVAL_MS + " ms"
+                        + (started ? ""
+                                : " (merged into running thread)"));
             }
             report.add("Done: " + applied + " applied, " + failed + " failed");
             finish(userId, packageName, report);
@@ -198,7 +220,7 @@ public final class RuntimePatchEngine {
     private static void applyRule(LainPatch.Rule rule, Application application,
                                   java.io.File patchDir, ClassLoader loader,
                                   ModuleXposedInterface xposed,
-                                  List<Runnable> freezes) throws Exception {
+                                  List<FreezeTask> freezes) throws Exception {
         if (rule.kind == LainPatch.Kind.ADD_DEX) {
             java.io.File dex = findPatchFile(patchDir, rule.memberName);
             injectDex(application, loader, dex);
@@ -339,13 +361,8 @@ public final class RuntimePatchEngine {
                         field.getType());
                 field.set(null, value);
                 if (rule.kind == LainPatch.Kind.FREEZE) {
-                    freezes.add(() -> {
-                        try {
-                            field.set(null, value);
-                        } catch (Throwable ignored) {
-                            // Guest may reset class state; keep trying.
-                        }
-                    });
+                    freezes.add(new FreezeTask(field, value,
+                            rule.describe()));
                 }
                 break;
             }
@@ -584,24 +601,72 @@ public final class RuntimePatchEngine {
         }
     }
 
-    private static void startFreezeThread(final List<Runnable> freezes) {
+    /**
+     * Single daemon freeze thread for the whole process. Extra
+     * freezes merge into the shared list instead of spawning more
+     * threads; a freeze that keeps failing is dropped after
+     * FREEZE_MAX_CONSECUTIVE_FAILURES consecutive failures, and the
+     * thread exits once no freezes remain. Returns true if this
+     * call started the thread.
+     */
+    private static boolean startFreezeThread(List<FreezeTask> freezes) {
+        synchronized (FREEZE_TASKS) {
+            FREEZE_TASKS.addAll(freezes);
+            if (!FREEZE_THREAD_RUNNING.compareAndSet(false, true)) {
+                return false;
+            }
+        }
         Thread thread = new Thread(() -> {
             while (true) {
                 try {
                     Thread.sleep(FREEZE_INTERVAL_MS);
                 } catch (InterruptedException e) {
+                    synchronized (FREEZE_TASKS) {
+                        FREEZE_THREAD_RUNNING.set(false);
+                    }
                     return;
                 }
-                for (Runnable freeze : freezes) {
+                List<FreezeTask> snapshot;
+                synchronized (FREEZE_TASKS) {
+                    snapshot = new ArrayList<>(FREEZE_TASKS);
+                }
+                List<FreezeTask> dropped = new ArrayList<>();
+                for (FreezeTask task : snapshot) {
                     try {
-                        freeze.run();
-                    } catch (Throwable ignored) {
+                        task.field.set(null, task.value);
+                        task.consecutiveFailures = 0;
+                    } catch (Throwable t) {
+                        // Guest may reset class state; keep trying
+                        // for a while, then give up on this field.
+                        task.consecutiveFailures++;
+                        if (task.consecutiveFailures
+                                >= FREEZE_MAX_CONSECUTIVE_FAILURES) {
+                            dropped.add(task);
+                            Log.w(TAG, "Freeze dropped after "
+                                    + task.consecutiveFailures
+                                    + " consecutive failures: "
+                                    + task.describe + " ("
+                                    + t.getClass().getSimpleName()
+                                    + ": " + t.getMessage() + ")");
+                        }
+                    }
+                }
+                synchronized (FREEZE_TASKS) {
+                    FREEZE_TASKS.removeAll(dropped);
+                    if (FREEZE_TASKS.isEmpty()) {
+                        // Clear the guard under the same lock that
+                        // startFreezeThread adds under, so a freeze
+                        // added concurrently cannot be orphaned
+                        // with no thread running.
+                        FREEZE_THREAD_RUNNING.set(false);
+                        return;
                     }
                 }
             }
         }, "LainPatchFreeze");
         thread.setDaemon(true);
         thread.start();
+        return true;
     }
 
     private static Class<?> resolveClass(String name, ClassLoader loader)

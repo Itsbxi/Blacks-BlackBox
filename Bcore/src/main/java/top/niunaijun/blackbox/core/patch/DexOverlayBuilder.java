@@ -10,8 +10,12 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.RandomAccessFile;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.nio.channels.FileChannel;
+import java.nio.channels.FileLock;
+import java.nio.channels.OverlappingFileLockException;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.ArrayList;
@@ -74,7 +78,16 @@ public final class DexOverlayBuilder {
      * before manifest meta-data/removal support) are rebuilt instead
      * of silently reused.
      */
-    static final int ENGINE_VERSION = 7;
+    static final int ENGINE_VERSION = 8;
+
+    /** Serialises overlay work within this process; the file lock
+     *  below serialises it across guest/UI processes. */
+    private static final Object OVERLAY_LOCK = new Object();
+    private static final long LOCK_WAIT_APPLY_MS = 30000L;
+    private static final long LOCK_WAIT_BUILD_ONLY_MS = 180000L;
+    private static final String ATTEMPTS_FILE = "overlay-apply-attempts";
+    private static final int MAX_APPLY_ATTEMPTS = 3;
+    private static final long ATTEMPT_WINDOW_MS = 5L * 60L * 1000L;
 
     private DexOverlayBuilder() {
     }
@@ -137,64 +150,24 @@ public final class DexOverlayBuilder {
             File appDir = PatchStore.appDir(userId, packageName);
             String cacheKey = cacheKey(info, patches);
             File cacheDir = new File(appDir, "overlay-" + cacheKey);
-            File marker = new File(cacheDir, "done.marker");
-            File building = new File(cacheDir, "building.marker");
-            // A cache built without its manifest diff (or with the
-            // diff since deleted) must not be reused: the virtual
-            // package manager would never see the manifest changes.
-            // A completed build (build-summary.txt present) with no
-            // diff file legitimately produced no manifest changes;
-            // only pre-summary caches can be missing a real diff.
-            boolean manifestDiffMissing = marker.isFile()
-                    && hasManifestSteps(patches)
-                    && !new File(cacheDir, "build-summary.txt").isFile()
-                    && !new File(cacheDir, ManifestPatch.FILE_NAME).isFile()
-                    && !new File(appDir, ManifestPatch.FILE_NAME).isFile();
-            if (marker.isFile() && !manifestDiffMissing) {
-                report.add("Overlay cache hit: " + cacheDir.getName()
-                        + " (engine v" + ENGINE_VERSION + ")");
-                restoreManifestDiff(appDir, cacheDir, report);
-                File summary = new File(cacheDir, "build-summary.txt");
-                if (summary.isFile()) {
-                    for (String line : readText(summary).split("\n")) {
-                        if (!line.trim().isEmpty()) {
-                            report.add("  [cached] " + line.trim());
-                        }
-                    }
-                }
-            } else if (building.isFile() && apply
-                    && !manifestDiffMissing) {
-                // A previous launch died mid-build (OOM/crash). Do not
-                // loop crashing the guest: launch unpatched and say so.
-                // "Build overlay now" in Patch Files clears this.
-                report.add("SKIPPED overlay: previous build crashed;"
-                        + " launching unpatched. Use Build overlay now"
-                        + " in Patch Files to retry with a visible log.");
-                finish(userId, packageName, report);
-                return;
-            } else {
-                report.add("Overlay fresh build: " + cacheDir.getName()
-                        + " (engine v" + ENGINE_VERSION + ")"
-                        + (manifestDiffMissing
-                        ? ", manifest diff was missing" : ""));
-                cacheDir.mkdirs();
-                writeText(building, "building");
+            // Several guest processes (main, :push, ...) plus the UI
+            // "Build overlay now" can reach here at once and would
+            // otherwise build/evict the same cache concurrently.
+            // OVERLAY_LOCK serialises this process (and prevents a
+            // same-JVM OverlappingFileLockException deadlock); the
+            // file lock serialises across processes. The wait is
+            // bounded: a guest must not hang forever behind another
+            // process's build.
+            synchronized (OVERLAY_LOCK) {
+                OverlayLock lock = acquireOverlayLock(appDir, cacheDir,
+                        patches, apply, report);
                 try {
-                    build(info, appDir, cacheDir, patches, report, packageName);
-                    writeText(marker, "ok");
+                    runCacheBuildApply(info, packageName, userId,
+                            guestClassLoader, context, apply, patches,
+                            appDir, cacheDir, lock.held, report);
                 } finally {
-                    // Only a process death mid-build should leave the
-                    // marker (crash-loop guard); a caught exception
-                    // must not disable the overlay forever.
-                    building.delete();
+                    lock.release();
                 }
-                evictOldCaches(appDir, cacheDir);
-            }
-            if (apply) {
-                applyOutputs(cacheDir, guestClassLoader, context, report);
-            } else {
-                report.add("Overlay built only (not applied);"
-                        + " launch the app to use it.");
             }
         } catch (Throwable t) {
             Log.e(TAG, "Patch script failed for " + packageName, t);
@@ -202,6 +175,268 @@ public final class DexOverlayBuilder {
                     + ": " + t.getMessage());
         }
         finish(userId, packageName, report);
+    }
+
+    /** Held overlay file lock; {@code held=false} means another
+     *  process still had it after the bounded wait (or locking is
+     *  unavailable), so only a completed cache may be used. */
+    private static final class OverlayLock {
+        boolean held;
+        RandomAccessFile file;
+        FileLock lock;
+
+        void release() {
+            try {
+                if (lock != null) lock.release();
+            } catch (Throwable ignored) {
+            }
+            try {
+                if (file != null) file.close();
+            } catch (Throwable ignored) {
+            }
+            lock = null;
+            file = null;
+            held = false;
+        }
+    }
+
+    private static OverlayLock acquireOverlayLock(File appDir,
+                                                  File cacheDir,
+                                                  List<PatchSteps> patches,
+                                                  boolean apply,
+                                                  List<String> report) {
+        OverlayLock result = new OverlayLock();
+        try {
+            appDir.mkdirs();
+            result.file = new RandomAccessFile(
+                    new File(appDir, "overlay.lock"), "rw");
+            FileChannel channel = result.file.getChannel();
+            long deadline = System.currentTimeMillis()
+                    + (apply ? LOCK_WAIT_APPLY_MS
+                            : LOCK_WAIT_BUILD_ONLY_MS);
+            while (true) {
+                try {
+                    result.lock = channel.tryLock();
+                } catch (OverlappingFileLockException e) {
+                    // Same JVM already holds it (re-entrant call);
+                    // treat as held elsewhere, never deadlock.
+                    result.lock = null;
+                }
+                if (result.lock != null) {
+                    result.held = true;
+                    return result;
+                }
+                // Another process is building. If it finishes the
+                // cache while we wait, that completed cache is safe
+                // to use read-only without the lock.
+                if (cacheReady(appDir, cacheDir, patches)) {
+                    report.add("Overlay lock held by another process;"
+                            + " using its completed cache");
+                    result.release();
+                    return result;
+                }
+                if (System.currentTimeMillis() >= deadline) {
+                    report.add("Overlay lock still held by another"
+                            + " process after bounded wait");
+                    result.release();
+                    return result;
+                }
+                try {
+                    Thread.sleep(250L);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    report.add("Overlay lock wait interrupted");
+                    result.release();
+                    return result;
+                }
+            }
+        } catch (Throwable t) {
+            // Locking itself failed (filesystem etc.): proceed
+            // without it rather than never patching. held stays
+            // true so the normal cache/build path runs.
+            report.add("Overlay lock unavailable (" + t.getMessage()
+                    + "); proceeding without lock");
+            result.release();
+            result.held = true;
+            return result;
+        }
+    }
+
+    private static boolean manifestDiffMissing(File appDir, File cacheDir,
+                                               List<PatchSteps> patches) {
+        // A cache built without its manifest diff (or with the diff
+        // since deleted) must not be reused: the virtual package
+        // manager would never see the manifest changes. A completed
+        // build (build-summary.txt present) with no diff file
+        // legitimately produced no manifest changes; only
+        // pre-summary caches can be missing a real diff.
+        return new File(cacheDir, "done.marker").isFile()
+                && hasManifestSteps(patches)
+                && !new File(cacheDir, "build-summary.txt").isFile()
+                && !new File(cacheDir, ManifestPatch.FILE_NAME).isFile()
+                && !new File(appDir, ManifestPatch.FILE_NAME).isFile();
+    }
+
+    /** Completed cache that is not mid-rebuild; safe to read
+     *  without holding the overlay lock. */
+    private static boolean cacheReady(File appDir, File cacheDir,
+                                      List<PatchSteps> patches) {
+        return new File(cacheDir, "done.marker").isFile()
+                && !new File(cacheDir, "building.marker").isFile()
+                && !manifestDiffMissing(appDir, cacheDir, patches);
+    }
+
+    private static void runCacheBuildApply(ApplicationInfo info,
+                                           String packageName, int userId,
+                                           ClassLoader guestClassLoader,
+                                           Context context, boolean apply,
+                                           List<PatchSteps> patches,
+                                           File appDir, File cacheDir,
+                                           boolean lockHeld,
+                                           List<String> report)
+            throws Exception {
+        File marker = new File(cacheDir, "done.marker");
+        File building = new File(cacheDir, "building.marker");
+        boolean diffMissing = manifestDiffMissing(appDir, cacheDir,
+                patches);
+        if (!lockHeld && !cacheReady(appDir, cacheDir, patches)) {
+            // Another process is still building and there is no
+            // completed cache to fall back on. Never build the same
+            // cache concurrently.
+            if (apply) {
+                report.add("SKIPPED overlay: another process is"
+                        + " building it; launching unpatched this"
+                        + " time. Relaunch once the build finishes.");
+            } else {
+                report.add("Overlay build already running in another"
+                        + " process; proceeding without rebuilding."
+                        + " Check the log again shortly.");
+            }
+            return;
+        }
+        if (marker.isFile() && !diffMissing) {
+            report.add("Overlay cache hit: " + cacheDir.getName()
+                    + " (engine v" + ENGINE_VERSION + ")");
+            restoreManifestDiff(appDir, cacheDir, report);
+            File summary = new File(cacheDir, "build-summary.txt");
+            if (summary.isFile()) {
+                for (String line : readText(summary).split("\n")) {
+                    if (!line.trim().isEmpty()) {
+                        report.add("  [cached] " + line.trim());
+                    }
+                }
+            }
+        } else if (building.isFile() && apply && !diffMissing) {
+            // A previous launch died mid-build (OOM/crash). Do not
+            // loop crashing the guest: launch unpatched and say so.
+            // "Build overlay now" in Patch Files clears this.
+            report.add("SKIPPED overlay: previous build crashed;"
+                    + " launching unpatched. Use Build overlay now"
+                    + " in Patch Files to retry with a visible log.");
+            return;
+        } else {
+            report.add("Overlay fresh build: " + cacheDir.getName()
+                    + " (engine v" + ENGINE_VERSION + ")"
+                    + (diffMissing ? ", manifest diff was missing" : ""));
+            cacheDir.mkdirs();
+            writeText(building, "building");
+            try {
+                build(info, appDir, cacheDir, patches, report,
+                        packageName);
+                writeText(marker, "ok");
+            } finally {
+                // Only a process death mid-build should leave the
+                // marker (crash-loop guard); a caught exception
+                // must not disable the overlay forever.
+                building.delete();
+            }
+            evictOldCaches(appDir, cacheDir);
+        }
+        if (apply) {
+            if (recordApplyAttempt(appDir, cacheDir, report)) {
+                applyOutputs(cacheDir, guestClassLoader, context,
+                        report);
+            }
+        } else {
+            // An explicit rebuild is the user's reset button for
+            // the crash-loop guard.
+            new File(appDir, ATTEMPTS_FILE).delete();
+            report.add("Overlay built only (not applied);"
+                    + " launch the app to use it.");
+        }
+    }
+
+    /**
+     * Crash-loop guard for a bad cached overlay: count apply
+     * attempts that never reached guest Application.onCreate
+     * (markGuestStarted clears the counter). After
+     * MAX_APPLY_ATTEMPTS unsuccessful attempts inside the window,
+     * skip the overlay for this launch and reset the counter, so
+     * the next launch retries instead of the overlay being
+     * permanently disabled. Returns true to apply.
+     */
+    private static boolean recordApplyAttempt(File appDir, File cacheDir,
+                                              List<String> report) {
+        File attemptsFile = new File(appDir, ATTEMPTS_FILE);
+        long now = System.currentTimeMillis();
+        long firstAttempt = now;
+        int attempts = 0;
+        try {
+            if (attemptsFile.isFile()) {
+                String[] lines = readText(attemptsFile).split("\n");
+                if (lines.length >= 3
+                        && cacheDir.getName().equals(lines[0].trim())) {
+                    firstAttempt = Long.parseLong(lines[1].trim());
+                    attempts = Integer.parseInt(lines[2].trim());
+                    if (now - firstAttempt > ATTEMPT_WINDOW_MS
+                            || firstAttempt > now) {
+                        firstAttempt = now;
+                        attempts = 0;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+            firstAttempt = now;
+            attempts = 0;
+        }
+        if (attempts >= MAX_APPLY_ATTEMPTS) {
+            attemptsFile.delete();
+            report.add("SKIPPED overlay: crash-loop guard - "
+                    + attempts + " launch(es) with cache "
+                    + cacheDir.getName() + " never reached guest"
+                    + " Application.onCreate within 5 minutes."
+                    + " Launching without overlay dex/assets this"
+                    + " time (manifest diff may still apply);"
+                    + " counter reset, next launch retries the"
+                    + " overlay. Use Build overlay now or fix/remove"
+                    + " the patch if it keeps crashing.");
+            Log.w(TAG, "Overlay crash-loop guard tripped for "
+                    + cacheDir.getName());
+            return false;
+        }
+        try {
+            writeText(attemptsFile, cacheDir.getName() + "\n"
+                    + firstAttempt + "\n" + (attempts + 1) + "\n");
+        } catch (Throwable t) {
+            report.add("Overlay apply-attempt counter not written: "
+                    + t.getMessage());
+        }
+        return true;
+    }
+
+    /**
+     * Guest Application.onCreate completed: the overlay (if any)
+     * did not crash startup, so clear the crash-loop counter.
+     * Called for every guest; keep it to one cheap file check.
+     */
+    public static void markGuestStarted(int userId, String packageName) {
+        try {
+            if (packageName == null) return;
+            File attempts = new File(PatchStore.appDir(userId,
+                    packageName), ATTEMPTS_FILE);
+            if (attempts.isFile()) attempts.delete();
+        } catch (Throwable ignored) {
+        }
     }
 
     /** Keep only the current overlay cache; old keys hold full
