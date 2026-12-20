@@ -153,6 +153,7 @@ public final class LainPatch {
     public String author = "";
     public String description = "";
     public String version = "";
+    public int minEngineVer = 0;
     /** Raw [PACKAGE] value: a package, "*", or comma-separated list. */
     public String targetPackage = "";
     public final List<Rule> rules = new ArrayList<>();
@@ -315,6 +316,18 @@ public final class LainPatch {
                 break;
             case "VERSION":
                 version = value;
+                break;
+            case "MIN_ENGINE_VER":
+                try {
+                    minEngineVer = Integer.parseInt(
+                            value.split("\\s+")[0]);
+                    if (minEngineVer > 2) {
+                        unsupported.add("[MIN_ENGINE_VER] " + minEngineVer
+                                + " is newer than the known APK Editor "
+                                + "engine (2); rules may not all apply");
+                    }
+                } catch (NumberFormatException ignored) {
+                }
                 break;
             default:
                 break;

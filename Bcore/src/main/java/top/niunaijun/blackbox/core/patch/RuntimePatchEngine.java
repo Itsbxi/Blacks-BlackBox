@@ -86,6 +86,10 @@ public final class RuntimePatchEngine {
                         definition, application, xposed);
                 report.add("Universal patch '" + definition.title
                         + "': " + result);
+                if (definition == UniversalPatch.REMOVE_ADS
+                        || definition == UniversalPatch.REMOVE_TRACKING) {
+                    scheduleUniversalRetry(definition, application, xposed);
+                }
             }
             List<Runnable> freezes = new ArrayList<>();
             int applied = 0;
@@ -140,6 +144,38 @@ public final class RuntimePatchEngine {
         } catch (Throwable t) {
             Log.e(TAG, "RuntimePatchEngine failed for " + packageName, t);
         }
+    }
+
+    /**
+     * Ad/tracking SDKs in split or dynamically delivered dexes may not
+     * exist yet at beforeApplicationOnCreate. Re-attempt a few times;
+     * re-hooking the same id replaces the registration, so retries
+     * cannot stack duplicate hooks.
+     */
+    private static void scheduleUniversalRetry(
+            final UniversalPatch.Definition definition,
+            final Application application,
+            final ModuleXposedInterface xposed) {
+        if (xposed == null) return;
+        Thread thread = new Thread(() -> {
+            long[] delays = {5000L, 10000L, 15000L};
+            for (long delay : delays) {
+                try {
+                    Thread.sleep(delay);
+                } catch (InterruptedException e) {
+                    return;
+                }
+                try {
+                    String result = UniversalPatch.install(
+                            definition, application, xposed);
+                    Log.i(TAG, "Universal patch '" + definition.title
+                            + "' retry: " + result);
+                } catch (Throwable ignored) {
+                }
+            }
+        }, "LainPatchUniversalRetry");
+        thread.setDaemon(true);
+        thread.start();
     }
 
     private static void finish(int userId, String packageName,

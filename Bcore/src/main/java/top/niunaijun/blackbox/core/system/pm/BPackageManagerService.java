@@ -81,9 +81,28 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
                     ? file.lastModified() + ":" + file.length() : "";
             String key = userId + ":" + packageName;
             synchronized (mPackages) {
-                if (stamp.equals(mManifestPatchApplied.get(key))) return;
+                String previous = mManifestPatchApplied.get(key);
+                if (stamp.equals(previous)) return;
                 BPackageSettings ps = mPackages.get(packageName);
                 if (ps == null || ps.pkg == null) return;
+                if (previous != null && !previous.isEmpty()) {
+                    // A diff was applied before and has now changed or
+                    // been removed (patch disabled/deleted). Mutations
+                    // are irreversible on the live BPackage, so reload
+                    // the pristine package from disk first; otherwise
+                    // removed activities / added launchers would stick
+                    // until host restart.
+                    mComponentResolver.removeAllComponents(ps.pkg);
+                    mSettings.scanPackage(packageName);
+                    ps = mPackages.get(packageName);
+                    if (ps == null || ps.pkg == null) {
+                        mManifestPatchApplied.put(key, stamp);
+                        return;
+                    }
+                    if (stamp.isEmpty()) {
+                        mComponentResolver.addAllComponents(ps.pkg);
+                    }
+                }
                 if (!stamp.isEmpty()) {
                     java.util.Properties props = ManifestPatch.load(
                             PatchStore.appDir(userId, packageName));

@@ -106,8 +106,12 @@ class PatchManagerActivity : BaseActivity() {
 
         // Universal Patch tool: built-in patches, one tap each.
         container.addView(textView("Universal Patches", 18f, topPad = 8, bottomPad = 4))
+        val universalEnabled =
+            PatchStore.enabledUniversalPatches(userId, packageName).toSet()
         for (definition in UniversalPatch.CATALOG) {
-            container.addView(universalRow(definition))
+            container.addView(
+                universalRow(definition, definition.id in universalEnabled)
+            )
         }
 
         container.addView(textView("Patch Files", 18f, topPad = 20, bottomPad = 4))
@@ -178,7 +182,10 @@ class PatchManagerActivity : BaseActivity() {
         ))
     }
 
-    private fun universalRow(definition: UniversalPatch.Definition): LinearLayout {
+    private fun universalRow(
+        definition: UniversalPatch.Definition,
+        enabled: Boolean
+    ): LinearLayout {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(0, dp(8), 0, dp(2))
@@ -186,7 +193,7 @@ class PatchManagerActivity : BaseActivity() {
         row.addView(CheckBox(this).apply {
             text = definition.title
             textSize = 16f
-            isChecked = PatchStore.isUniversalEnabled(userId, packageName, definition.id)
+            isChecked = enabled
             setOnCheckedChangeListener { _, checked ->
                 lifecycleScope.launch {
                     try {

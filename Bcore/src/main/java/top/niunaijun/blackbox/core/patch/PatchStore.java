@@ -162,10 +162,20 @@ public final class PatchStore {
             try (ZipInputStream zip = new ZipInputStream(
                     new ByteArrayInputStream(all))) {
                 ZipEntry entry;
+                long totalUncompressed = 0;
+                int entryCount = 0;
                 while ((entry = zip.getNextEntry()) != null) {
                     if (entry.isDirectory()) continue;
+                    if (++entryCount > 512) {
+                        throw new IOException("Patch pack has too many files");
+                    }
                     String entryName = entry.getName().replace('\\', '/');
                     byte[] bytes = readAll(zip, MAX_PACK_BYTES);
+                    totalUncompressed += bytes.length;
+                    if (totalUncompressed > MAX_PACK_BYTES) {
+                        throw new IOException(
+                                "Patch pack is too large when unpacked");
+                    }
                     String base = entryName.substring(
                             entryName.lastIndexOf('/') + 1);
                     if (base.equalsIgnoreCase("patch.txt")
@@ -210,6 +220,13 @@ public final class PatchStore {
 
         String displayName = !parsed.name.isEmpty() ? parsed.name
                 : stripExtension(sourceName == null ? "patch" : sourceName);
+        // Re-importing the same patch replaces it instead of stacking
+        // duplicate enabled copies that double-apply.
+        for (PatchInfo existing : list(userId, packageName)) {
+            if (existing.name.equals(displayName)) {
+                deleteRecursively(existing.dir);
+            }
+        }
         String id = sanitize(displayName).toLowerCase(Locale.ROOT)
                 + "-" + Long.toString(System.currentTimeMillis(), 36);
         File dir = new File(appDir(userId, packageName), id);

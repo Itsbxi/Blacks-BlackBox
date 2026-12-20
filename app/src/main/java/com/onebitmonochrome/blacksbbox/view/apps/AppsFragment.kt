@@ -151,15 +151,6 @@ class AppsFragment : Fragment() {
                         } else if (dy < -12) {
                             (activity as? MainActivity)?.setFabExtended(true)
                         }
-                        if (Math.abs(dy) > 100) {
-                            
-                            
-                            
-                            if (MemoryManager.isMemoryCritical()) {
-                                Log.w(TAG, "Memory critical during fast scrolling, forcing GC")
-                                MemoryManager.forceGarbageCollectionIfNeeded()
-                            }
-                        }
                     } catch (e: Exception) {
                         Log.e(TAG, "Error in scroll: ${e.message}")
                     }
