@@ -53,7 +53,7 @@ public final class RuntimePatchEngine {
             if (!INSTALLED.compareAndSet(false, true)) return;
 
             List<String> report = new ArrayList<>();
-            report.add("Patch apply for " + packageName
+            report.add("[" + new java.util.Date() + "] Patch apply for " + packageName
                     + " (user " + userId + "), " + enabled.size()
                     + " patch file(s), " + universal.size()
                     + " universal patch(es) enabled");
@@ -189,7 +189,7 @@ public final class RuntimePatchEngine {
                         -1, null, rule.sourceLine);
                 final Method target = resolveMethod(swapClass, swapRef, loader);
                 xposed.hook(source)
-                        .setId("lainpatch_callswap_" + rule.memberName)
+                        .setId("lainpatch_callswap_" + rule.className + "#" + rule.memberName + rule.descriptor)
                         .intercept(chain -> {
                             Object thisObject = chain.getThisObject();
                             Object receiver = Modifier.isStatic(
@@ -239,7 +239,7 @@ public final class RuntimePatchEngine {
                 final java.util.concurrent.atomic.AtomicBoolean logged =
                         new java.util.concurrent.atomic.AtomicBoolean(false);
                 xposed.hook(method)
-                        .setId("lainpatch_starthook_" + rule.memberName)
+                        .setId("lainpatch_starthook_" + rule.className + "#" + rule.memberName + rule.descriptor)
                         .intercept(chain -> {
                             if (logged.compareAndSet(false, true)) {
                                 Log.i(TAG, "Start hook fired: "
@@ -266,7 +266,7 @@ public final class RuntimePatchEngine {
                         : convertValue(rule.valueText, method.getReturnType());
                 xposed.hook(method)
                         .setId("lainpatch_" + rule.className + "#"
-                                + rule.memberName)
+                                + rule.memberName + rule.descriptor)
                         .intercept(chain -> value);
                 break;
             }
@@ -283,7 +283,7 @@ public final class RuntimePatchEngine {
                 final Object value = convertValue(rule.valueText, params[index]);
                 xposed.hook(method)
                         .setId("lainpatch_arg_" + rule.className + "#"
-                                + rule.memberName)
+                                + rule.memberName + rule.descriptor)
                         .intercept(chain -> {
                             Object[] args = chain.getArgs().toArray();
                             if (index < args.length) args[index] = value;
@@ -498,7 +498,7 @@ public final class RuntimePatchEngine {
                     }
                     method.setAccessible(true);
                     xposed.hook(method)
-                            .setId("lainpatch_keyswap_prefs_" + getter)
+                            .setId("lainpatch_keyswap_prefs_" + getter + "_" + from + ">" + to)
                             .intercept(chain -> {
                                 Object[] args = chain.getArgs().toArray();
                                 if (args.length > 0 && from.equals(args[0])) {
@@ -522,7 +522,7 @@ public final class RuntimePatchEngine {
                 }
                 method.setAccessible(true);
                 xposed.hook(method)
-                        .setId("lainpatch_keyswap_map_" + name)
+                        .setId("lainpatch_keyswap_map_" + name + "_" + from + ">" + to)
                         .intercept(chain -> {
                             Object[] args = chain.getArgs().toArray();
                             if (args.length > 0 && from.equals(args[0])) {

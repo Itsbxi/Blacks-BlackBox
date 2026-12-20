@@ -69,7 +69,10 @@ public final class PatchStore {
 
     private static String sanitize(String value) {
         if (value == null || value.isEmpty()) return "_";
-        return value.replaceAll("[^A-Za-z0-9._-]", "_");
+        String cleaned = value.replaceAll("[^A-Za-z0-9._-]", "_");
+        // Never let "." / ".." traverse out of the patch store.
+        if (cleaned.equals(".") || cleaned.equals("..")) return "_";
+        return cleaned;
     }
 
     public static List<PatchInfo> list(int userId, String packageName) {
@@ -316,20 +319,26 @@ public final class PatchStore {
     }
 
     public static String readOverlayLog(int userId, String packageName) {
-        File logFile = new File(appDir(userId, packageName), "overlay.log");
-        if (!logFile.isFile()) return "";
-        try (InputStream in = new FileInputStream(logFile)) {
-            return new String(readAll(in, 256 * 1024), StandardCharsets.UTF_8);
-        } catch (IOException e) {
-            return "";
-        }
+        return readLogTail(new File(appDir(userId, packageName), "overlay.log"));
     }
 
     public static String readApplyLog(int userId, String packageName) {
-        File logFile = new File(appDir(userId, packageName), "apply.log");
+        return readLogTail(new File(appDir(userId, packageName), "apply.log"));
+    }
+
+    /** Last 256 KB of a log; a huge log must not read back as empty. */
+    private static String readLogTail(File logFile) {
         if (!logFile.isFile()) return "";
-        try (InputStream in = new FileInputStream(logFile)) {
-            return new String(readAll(in, 256 * 1024), StandardCharsets.UTF_8);
+        try (java.io.RandomAccessFile raf =
+                     new java.io.RandomAccessFile(logFile, "r")) {
+            long length = raf.length();
+            int cap = 256 * 1024;
+            long start = Math.max(0, length - cap);
+            raf.seek(start);
+            byte[] bytes = new byte[(int) (length - start)];
+            raf.readFully(bytes);
+            String text = new String(bytes, StandardCharsets.UTF_8);
+            return start > 0 ? "...(log truncated)...\n" + text : text;
         } catch (IOException e) {
             return "";
         }

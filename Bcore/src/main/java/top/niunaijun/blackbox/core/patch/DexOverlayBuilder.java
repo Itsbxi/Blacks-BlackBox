@@ -74,7 +74,7 @@ public final class DexOverlayBuilder {
      * before manifest meta-data/removal support) are rebuilt instead
      * of silently reused.
      */
-    static final int ENGINE_VERSION = 6;
+    static final int ENGINE_VERSION = 7;
 
     private DexOverlayBuilder() {
     }
@@ -119,7 +119,7 @@ public final class DexOverlayBuilder {
             }
             if (patches.isEmpty()) return;
 
-            report.add("LainPatch script for " + packageName + " (user "
+            report.add("[" + new java.util.Date() + "] LainPatch script for " + packageName + " (user "
                     + userId + "): " + stepCount + " step(s) from "
                     + patches.size() + " patch(es), engine v"
                     + ENGINE_VERSION);
@@ -142,8 +142,12 @@ public final class DexOverlayBuilder {
             // A cache built without its manifest diff (or with the
             // diff since deleted) must not be reused: the virtual
             // package manager would never see the manifest changes.
+            // A completed build (build-summary.txt present) with no
+            // diff file legitimately produced no manifest changes;
+            // only pre-summary caches can be missing a real diff.
             boolean manifestDiffMissing = marker.isFile()
                     && hasManifestSteps(patches)
+                    && !new File(cacheDir, "build-summary.txt").isFile()
                     && !new File(cacheDir, ManifestPatch.FILE_NAME).isFile()
                     && !new File(appDir, ManifestPatch.FILE_NAME).isFile();
             if (marker.isFile() && !manifestDiffMissing) {
@@ -175,9 +179,16 @@ public final class DexOverlayBuilder {
                         ? ", manifest diff was missing" : ""));
                 cacheDir.mkdirs();
                 writeText(building, "building");
-                build(info, appDir, cacheDir, patches, report, packageName);
-                writeText(marker, "ok");
-                building.delete();
+                try {
+                    build(info, appDir, cacheDir, patches, report, packageName);
+                    writeText(marker, "ok");
+                } finally {
+                    // Only a process death mid-build should leave the
+                    // marker (crash-loop guard); a caught exception
+                    // must not disable the overlay forever.
+                    building.delete();
+                }
+                evictOldCaches(appDir, cacheDir);
             }
             if (apply) {
                 applyOutputs(cacheDir, guestClassLoader, context, report);
@@ -191,6 +202,31 @@ public final class DexOverlayBuilder {
                     + ": " + t.getMessage());
         }
         finish(userId, packageName, report);
+    }
+
+    /** Keep only the current overlay cache; old keys hold full
+     *  baksmali output and would grow storage without bound. */
+    private static void evictOldCaches(File appDir, File keep) {
+        try {
+            File[] children = appDir.listFiles();
+            if (children == null) return;
+            for (File child : children) {
+                if (child.isDirectory()
+                        && child.getName().startsWith("overlay-")
+                        && !child.getName().equals(keep.getName())) {
+                    deleteRecursively(child);
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void deleteRecursively(File file) {
+        File[] children = file.listFiles();
+        if (children != null) {
+            for (File child : children) deleteRecursively(child);
+        }
+        file.delete();
     }
 
     private static boolean hasManifestSteps(List<PatchSteps> patches) {
@@ -440,6 +476,7 @@ public final class DexOverlayBuilder {
             }
             LainPatch.Step step = steps.get(pc);
             int next = pc + 1;
+            try {
             switch (step.type) {
                 case "DUMMY":
                     break;
@@ -488,6 +525,13 @@ public final class DexOverlayBuilder {
                 default:
                     work.report.add("  unknown step " + step.describe());
                     break;
+            }
+            } catch (Throwable stepFailure) {
+                // One bad step (e.g. invalid regex) must not kill
+                // the whole script or leave the crash-loop marker.
+                work.report.add("  step FAILED: " + step.describe()
+                        + " (" + stepFailure.getClass().getSimpleName()
+                        + ": " + stepFailure.getMessage() + ")");
             }
             pc = next;
         }
@@ -873,6 +917,7 @@ public final class DexOverlayBuilder {
     static boolean targetMatchesClass(String target, String classPath) {
         String path = normalizeTarget(target);
         if (path.isEmpty()) return false;
+        if (path.equals("smali")) return true; // whole-dex target
         if (path.contains("*")) {
             String prefix = path.substring(0, path.indexOf('*'));
             return classPath.startsWith(prefix);

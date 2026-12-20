@@ -250,7 +250,9 @@ public final class UniversalPatch {
                     final Method hookedMethod = method;
                     xposed.hook(method)
                             .setId("lainbox_universal_"
-                                    + target.className + "#" + method.getName())
+                                    + target.className + "#" + method.getName()
+                                    + java.util.Arrays.toString(
+                                            method.getParameterTypes()))
                             .intercept(chain -> {
                                 // Collection toggles must be forced
                                 // off, not merely nopped (nopping keeps

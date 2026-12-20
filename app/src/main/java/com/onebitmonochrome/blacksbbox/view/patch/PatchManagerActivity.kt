@@ -160,8 +160,14 @@ class PatchManagerActivity : BaseActivity() {
 
         val overlayLog = PatchStore.readOverlayLog(userId, packageName)
         val applyLog = PatchStore.readApplyLog(userId, packageName)
-        val log = listOf(overlayLog, applyLog)
-            .filter { it.isNotEmpty() }.joinToString("\n\n")
+        // Apply log already embeds the overlay log; showing both
+        // duplicated everything.
+        val log = when {
+            applyLog.contains("dex overlay") -> applyLog
+            overlayLog.isNotEmpty() && applyLog.isNotEmpty() ->
+                overlayLog + "\n\n" + applyLog
+            else -> overlayLog + applyLog
+        }
         container.addView(textView(
             getString(R.string.patch_last_apply_log), 16f,
             topPad = 24, bottomPad = 8

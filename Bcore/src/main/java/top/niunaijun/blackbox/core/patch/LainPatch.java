@@ -177,6 +177,9 @@ public final class LainPatch {
     public static LainPatch parse(String text) {
         LainPatch patch = new LainPatch();
         if (text == null) return patch;
+        // A UTF-8 BOM would hide the first [SECTION] header and
+        // silently drop [PACKAGE] targeting.
+        if (text.startsWith("\uFEFF")) text = text.substring(1);
         String section = "";
         StringBuilder meta = new StringBuilder();
         Map<String, String> block = null;
