@@ -188,12 +188,20 @@ public final class PatchStore {
             patchText = new String(all, StandardCharsets.UTF_8);
         }
 
+        if (patchText.trim().isEmpty()) {
+            throw new IOException("Patch file is empty");
+        }
+        if (patchText.indexOf('\0') >= 0) {
+            throw new IOException("File is not a patch pack or patch.txt "
+                    + "(binary content)");
+        }
         LainPatch parsed = LainPatch.parse(patchText);
         if (!parsed.targetsPackage(packageName)) {
             throw new IOException("Patch targets " + parsed.targetPackage
                     + ", not " + packageName);
         }
-        if (parsed.rules.isEmpty() && parsed.unsupported.isEmpty()) {
+        if (parsed.rules.isEmpty() && parsed.steps.isEmpty()
+                && parsed.unsupported.isEmpty()) {
             throw new IOException("No patch rules found in the file");
         }
 
@@ -368,6 +376,60 @@ public final class PatchStore {
     private static void writeBytes(File file, byte[] bytes) throws IOException {
         try (FileOutputStream out = new FileOutputStream(file)) {
             out.write(bytes);
+        }
+    }
+
+    // ---- Universal Patch tool toggles (built-in catalog) ----
+
+    private static File universalFile(int userId, String packageName) {
+        return new File(appDir(userId, packageName), "universal.properties");
+    }
+
+    private static Properties loadUniversal(int userId, String packageName) {
+        Properties props = new Properties();
+        File file = universalFile(userId, packageName);
+        if (file.isFile()) {
+            try (InputStream in = new FileInputStream(file)) {
+                props.load(in);
+            } catch (IOException e) {
+                Log.w(TAG, "Unreadable universal patch toggles " + file, e);
+            }
+        }
+        return props;
+    }
+
+    public static boolean isUniversalEnabled(int userId, String packageName,
+                                             String patchId) {
+        return Boolean.parseBoolean(
+                loadUniversal(userId, packageName).getProperty(patchId, "false"));
+    }
+
+    /** Enabled universal patch ids for this app, in catalog order. */
+    public static List<String> enabledUniversalPatches(int userId,
+                                                       String packageName) {
+        Properties props = loadUniversal(userId, packageName);
+        List<String> enabled = new ArrayList<>();
+        for (String id : UniversalPatch.catalogIds()) {
+            if (Boolean.parseBoolean(props.getProperty(id, "false"))) {
+                enabled.add(id);
+            }
+        }
+        return enabled;
+    }
+
+    public static void setUniversalEnabled(int userId, String packageName,
+                                           String patchId, boolean enabled)
+            throws IOException {
+        if (UniversalPatch.byId(patchId) == null) {
+            throw new IOException("Unknown universal patch: " + patchId);
+        }
+        Properties props = loadUniversal(userId, packageName);
+        props.setProperty(patchId, String.valueOf(enabled));
+        File file = universalFile(userId, packageName);
+        File parent = file.getParentFile();
+        if (parent != null) parent.mkdirs();
+        try (FileOutputStream out = new FileOutputStream(file)) {
+            props.store(out, "LainBox universal patches");
         }
     }
 

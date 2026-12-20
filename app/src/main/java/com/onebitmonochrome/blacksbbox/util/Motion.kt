@@ -27,8 +27,15 @@ object Motion {
     const val DURATION_MEDIUM = 320L
     const val DURATION_LONG = 450L
 
+    // Cached: this is called on every touch event / bind, and a
+    // Settings.Global read is a ContentResolver IPC each time.
+    @Volatile private var cachedEnabled: Boolean = true
+    @Volatile private var cachedAtMs: Long = 0L
+
     fun animationsEnabled(context: Context): Boolean {
-        return try {
+        val now = android.os.SystemClock.uptimeMillis()
+        if (now - cachedAtMs < 5000L) return cachedEnabled
+        val enabled = try {
             Settings.Global.getFloat(
                 context.contentResolver,
                 Settings.Global.ANIMATOR_DURATION_SCALE,
@@ -37,6 +44,9 @@ object Motion {
         } catch (_: Exception) {
             true
         }
+        cachedEnabled = enabled
+        cachedAtMs = now
+        return enabled
     }
 
     /** Fade + rise + settle-in scale, M3 "fade through"-style entrance. */

@@ -184,17 +184,31 @@ class BlackBoxLoader {
                                             // Built-in Toki features: only
                                             // TikTok guests with the master
                                             // toggle on; no-op otherwise.
-                                            TokiHooks.installIfEnabled(application, packageName, userId)
-                                            // Runtime patch files (LainPatch):
-                                            // only guests with enabled patches
+                                            // Isolated: a Toki failure must
+                                            // never skip patching, and a
+                                            // patch failure must never
+                                            // break Toki or guest startup.
+                                            try {
+                                                TokiHooks.installIfEnabled(application, packageName, userId)
+                                            } catch (t: Throwable) {
+                                                Log.e(TAG, "Toki install failed for $packageName", t)
+                                            }
+                                            // Patch tool (universal patches
+                                            // + runtime patch files): only
+                                            // guests with something enabled
                                             // pay any cost; requires Virtual
                                             // Root opt-in for the app.
-                                            RuntimePatchEngine.installIfEnabled(application, packageName, userId)
+                                            try {
+                                                RuntimePatchEngine.installIfEnabled(application, packageName, userId)
+                                            } catch (t: Throwable) {
+                                                Log.e(TAG, "Patch install failed for $packageName", t)
+                                            }
                                         }
-                                    } catch (e: Exception) {
+                                    } catch (e: Throwable) {
                                         Log.e(
                                                 TAG,
-                                                "Error in beforeApplicationOnCreate: ${e.message}"
+                                                "Error in beforeApplicationOnCreate: ${e.message}",
+                                                e
                                         )
                                     }
                                 }

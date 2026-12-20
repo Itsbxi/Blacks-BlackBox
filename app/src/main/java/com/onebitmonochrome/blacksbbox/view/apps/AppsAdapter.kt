@@ -16,7 +16,7 @@ import android.graphics.Canvas
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.ColorDrawable
 import android.graphics.Color
-import android.view.ViewTreeObserver
+import android.util.LruCache
 import androidx.recyclerview.widget.RecyclerView
 
 
@@ -27,6 +27,9 @@ class AppsAdapter : RVHolderFactory() {
         private const val TAG = "AppsAdapter"
         private const val MAX_ICON_SIZE = 96 
         private val DEFAULT_ICON_COLOR = Color.parseColor("#CCCCCC")
+        // Scaled icons cached per package: scaling a bitmap on every
+        // RecyclerView bind (main thread) was a scroll-jank hotspot.
+        val iconCache = LruCache<String, Drawable>(128)
     }
 
     override fun createViewHolder(parent: ViewGroup?, viewType: Int, item: Any): RVHolder<out Any> {
@@ -49,15 +52,6 @@ class AppsAdapter : RVHolderFactory() {
                 itemView.installPressScale()
                 binding.icon.scaleType = ImageView.ScaleType.CENTER_CROP
                 
-                
-                itemView.viewTreeObserver.addOnPreDrawListener(object : ViewTreeObserver.OnPreDrawListener {
-                    override fun onPreDraw(): Boolean {
-                        if (isAttached) {
-                            itemView.viewTreeObserver.removeOnPreDrawListener(this)
-                        }
-                        return true
-                    }
-                })
             } catch (e: Exception) {
                 Log.e(TAG, "Error initializing ViewHolder: ${e.message}")
             }
@@ -96,8 +90,10 @@ class AppsAdapter : RVHolderFactory() {
         private fun setIconSafely(icon: Drawable?, packageName: String) {
             try {
                 if (icon != null) {
-                    
-                    val optimizedIcon = optimizeIcon(icon)
+                    val optimizedIcon = iconCache.get(packageName)
+                        ?: optimizeIcon(icon).also {
+                            iconCache.put(packageName, it)
+                        }
                     binding.icon.setImageDrawable(optimizedIcon)
                     currentIcon = optimizedIcon
                 } else {

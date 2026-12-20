@@ -38,6 +38,31 @@ android {
         }
     }
 
+    // Fixed DEBUG signing key (base64 PKCS12 in src/main/signing/),
+    // decoded at configure time. CI previously generated a fresh debug
+    // key per run, so no build could install over another and every
+    // update meant uninstalling first - wiping clones, Toki settings
+    // and patch data. This is a public debug key only (password
+    // "android", like every Android debug keystore); never use it for
+    // a release/distribution build.
+    signingConfigs {
+        debug {
+            def keystoreFile = layout.buildDirectory
+                    .file("lainbox-debug.p12").get().asFile
+            if (!keystoreFile.isFile()) {
+                keystoreFile.parentFile.mkdirs()
+                def encoded = file("src/main/signing/lainbox-debug.p12.b64")
+                        .text.replaceAll("\\s", "")
+                keystoreFile.bytes = encoded.decodeBase64()
+            }
+            storeFile keystoreFile
+            storeType "PKCS12"
+            storePassword "android"
+            keyAlias "androiddebugkey"
+            keyPassword "android"
+        }
+    }
+
     buildTypes {
         release {
             signingConfig signingConfigs.debug

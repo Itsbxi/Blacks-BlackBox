@@ -4,7 +4,7 @@ Branch: `feat/lainpatch-runtime` (merge into `main` when the feature is finished
 
 ## What it does
 
-Long-press a cloned app → **Patch Files** → **Add patch file**. Pick any
+Long-press a cloned app → **Patch**. The **Universal Patches** section has built-in one-tap patches that work on any app (Remove Ads, Remove Tracking, Allow Screenshots, Block Vibration, Keep Screen On); the apply log reports how many SDK hooks actually landed. Below that, **Patch Files** → **Add patch file**. Pick any
 patch file you already have:
 
 - an APK Editor patch pack (`.zip` containing `patch.txt` + resource files), or
@@ -136,3 +136,12 @@ extracted with zip-slip protection.
    instead of reusing a stale overlay.
 4. Not yet device-tested; CI build + on-device test with a real patch
    pack are required before merging to `main`.
+
+
+## Signing (debug builds)
+
+Debug builds use a fixed, public debug keystore
+(`app/src/main/signing/lainbox-debug.p12.b64`, password `android`), so
+CI builds install over each other and keep clones/settings. Switching
+to it from an older CI build needs one last uninstall (which wipes
+clones/settings). Never use this key for a release build.

@@ -40,9 +40,9 @@
     </string-array>
     <string name="app_virtual_root_enable">Enable Virtual Root</string>
     <string name="app_virtual_root_disable">Disable Virtual Root</string>
-    <string name="app_patch_files">Patch Files</string>
-    <string name="patch_title">Patches for %1$s</string>
-    <string name="patch_explanation">Add an APK Editor patch pack (.zip with patch.txt) or a plain patch.txt you already have. Patches are applied inside this app at launch, GameGuardian-style — the APK file is never rebuilt or re-signed. Disable or delete a patch and restart the app to revert it.</string>
+    <string name="app_patch_files">Patch</string>
+    <string name="patch_title">Patch — %1$s</string>
+    <string name="patch_explanation">Universal patches work on any app with one tap. Patch files are APK Editor packs (.zip with patch.txt) or plain patch.txt you already have. Everything applies inside this app at launch, GameGuardian-style — the APK file is never rebuilt or re-signed. Turn a patch off and restart the app to revert it.</string>
     <string name="patch_virtual_root_on">Virtual Root: enabled (required for patches)</string>
     <string name="patch_virtual_root_off">Virtual Root: disabled — adding a patch will enable it for this app</string>
     <string name="patch_add">Add patch file</string>

@@ -47,13 +47,16 @@ public final class RuntimePatchEngine {
             for (PatchStore.PatchInfo info : patches) {
                 if (info.enabled) enabled.add(info);
             }
-            if (enabled.isEmpty()) return;
+            List<String> universal =
+                    PatchStore.enabledUniversalPatches(userId, packageName);
+            if (enabled.isEmpty() && universal.isEmpty()) return;
             if (!INSTALLED.compareAndSet(false, true)) return;
 
             List<String> report = new ArrayList<>();
-            report.add("LainPatch apply for " + packageName
+            report.add("Patch apply for " + packageName
                     + " (user " + userId + "), " + enabled.size()
-                    + " patch(es) enabled");
+                    + " patch file(s), " + universal.size()
+                    + " universal patch(es) enabled");
 
             if (!VirtualRootManager.isEnabledSafe(userId, packageName)) {
                 report.add("SKIPPED: Virtual Root is not enabled for this "
@@ -75,6 +78,15 @@ public final class RuntimePatchEngine {
                     : null;
 
             ClassLoader loader = application.getClassLoader();
+            for (String universalId : universal) {
+                UniversalPatch.Definition definition =
+                        UniversalPatch.byId(universalId);
+                if (definition == null) continue;
+                String result = UniversalPatch.install(
+                        definition, application, xposed);
+                report.add("Universal patch '" + definition.title
+                        + "': " + result);
+            }
             List<Runnable> freezes = new ArrayList<>();
             int applied = 0;
             int failed = 0;

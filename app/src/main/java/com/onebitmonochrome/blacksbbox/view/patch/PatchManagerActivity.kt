@@ -22,6 +22,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import top.niunaijun.blackbox.core.patch.DexOverlayBuilder
 import top.niunaijun.blackbox.core.patch.PatchStore
+import top.niunaijun.blackbox.core.patch.UniversalPatch
 import top.niunaijun.blackbox.core.xposed.VirtualRootManager
 
 /**
@@ -103,6 +104,13 @@ class PatchManagerActivity : BaseActivity() {
             ), 14f, bottomPad = 12
         ))
 
+        // Universal Patch tool: built-in patches, one tap each.
+        container.addView(textView("Universal Patches", 18f, topPad = 8, bottomPad = 4))
+        for (definition in UniversalPatch.CATALOG) {
+            container.addView(universalRow(definition))
+        }
+
+        container.addView(textView("Patch Files", 18f, topPad = 20, bottomPad = 4))
         container.addView(Button(this).apply {
             text = getString(R.string.patch_add)
             setOnClickListener {
@@ -162,6 +170,47 @@ class PatchManagerActivity : BaseActivity() {
             if (log.isEmpty()) getString(R.string.patch_no_log_yet) else log,
             12f
         ))
+    }
+
+    private fun universalRow(definition: UniversalPatch.Definition): LinearLayout {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(8), 0, dp(2))
+        }
+        row.addView(CheckBox(this).apply {
+            text = definition.title
+            textSize = 16f
+            isChecked = PatchStore.isUniversalEnabled(userId, packageName, definition.id)
+            setOnCheckedChangeListener { _, checked ->
+                lifecycleScope.launch {
+                    try {
+                        withContext(Dispatchers.IO) {
+                            PatchStore.setUniversalEnabled(
+                                userId, packageName, definition.id, checked
+                            )
+                        }
+                        if (checked && !VirtualRootManager.isEnabledSafe(userId, packageName)) {
+                            VirtualRootManager.setEnabled(userId, packageName, true)
+                        }
+                        Toast.makeText(
+                            this@PatchManagerActivity,
+                            R.string.patch_restart_hint,
+                            Toast.LENGTH_SHORT
+                        ).show()
+                        refresh()
+                    } catch (t: Exception) {
+                        Toast.makeText(
+                            this@PatchManagerActivity,
+                            t.message ?: "Failed",
+                            Toast.LENGTH_LONG
+                        ).show()
+                        refresh()
+                    }
+                }
+            }
+        })
+        row.addView(textView(definition.description, 13f, bottomPad = 4))
+        return row
     }
 
     private fun patchRow(info: PatchStore.PatchInfo): LinearLayout {

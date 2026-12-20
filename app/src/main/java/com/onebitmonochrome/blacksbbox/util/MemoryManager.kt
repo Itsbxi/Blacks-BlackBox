@@ -64,8 +64,9 @@ object MemoryManager {
                         TAG,
                         "Memory usage critical (${getMemoryUsagePercentage()}%), forcing garbage collection"
                 )
-                System.gc()
-                Thread.sleep(100) 
+                // Never force GC: explicit GC on UI paths is a
+                // classic source of scroll jank; ART collects on
+                // its own schedule far more cheaply.
                 true
             } else {
                 false
@@ -85,15 +86,9 @@ object MemoryManager {
                 Log.d(TAG, "Memory usage high (${memoryUsage}%), optimizing for RecyclerView")
 
                 
-                System.gc()
-
-                
-                try {
-                    val runtime = Runtime.getRuntime()
-                    runtime.gc()
-                } catch (e: Exception) {
-                    Log.w(TAG, "Could not force runtime GC: ${e.message}")
-                }
+                // Deliberately no System.gc() here: this runs on
+                // scroll-idle on the main thread and forced GC was
+                // causing visible hitches.
             }
         } catch (e: Exception) {
             Log.e(TAG, "Error optimizing memory: ${e.message}")

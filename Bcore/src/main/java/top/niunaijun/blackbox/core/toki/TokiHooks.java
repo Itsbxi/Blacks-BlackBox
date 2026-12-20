@@ -52,7 +52,23 @@ public final class TokiHooks {
     public static void installIfEnabled(Application application, String packageName, int userId) {
         try {
             if (application == null || !TokiSettings.isTikTokPackage(packageName)) return;
-            if (!TokiSettings.isMasterEnabled(userId)) return;
+            if (!TokiSettings.isMasterEnabled(userId)) {
+                // Not silent: a fresh install (new signing key forces
+                // uninstall) wipes Toki settings, and "Toki stopped
+                // working" then looks like a code regression. Leave a
+                // visible trace naming the actual cause.
+                Log.w(TAG, "Toki master toggle is OFF for user " + userId
+                        + " - no features installed. If LainBox was "
+                        + "reinstalled, Toki settings were reset; "
+                        + "re-enable Toki master + features.");
+                try {
+                    ModuleManager.appendLog("Toki: master toggle OFF for user "
+                            + userId + " (settings reset by reinstall? "
+                            + "re-enable in Toki screen)");
+                } catch (Throwable ignored) {
+                }
+                return;
+            }
             if (!INSTALLED.compareAndSet(false, true)) return;
             reportUserId = userId;
             REPORT.clear();
