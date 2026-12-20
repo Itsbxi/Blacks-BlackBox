@@ -306,17 +306,20 @@ class SettingFragment : PreferenceFragmentCompat() {
         sendLogsPreference?.setOnPreferenceClickListener {
             it.isEnabled = false
             toast(R.string.share_logs_preparing)
+            val appContext = requireContext().applicationContext
             Thread {
                 try {
-                    val logFile = buildShareableLogFile()
+                    val logFile = buildShareableLogFile(appContext)
                     activity?.runOnUiThread {
                         sendLogsPreference.isEnabled = true
-                        shareLogFile(logFile)
+                        // Fragment may be detached by now; sharing
+                        // via requireContext() would crash.
+                        if (isAdded) shareLogFile(logFile)
                     }
                 } catch (_: Exception) {
                     activity?.runOnUiThread {
                         sendLogsPreference.isEnabled = true
-                        toast(R.string.share_logs_failed)
+                        if (isAdded) toast(R.string.share_logs_failed)
                     }
                 }
             }.start()
@@ -354,8 +357,7 @@ class SettingFragment : PreferenceFragmentCompat() {
         }
     }
 
-    private fun buildShareableLogFile(): File {
-        val context = requireContext()
+    private fun buildShareableLogFile(context: android.content.Context): File {
         val outDir = File(context.cacheDir, "shared_logs")
         if (!outDir.exists()) {
             outDir.mkdirs()
@@ -380,6 +382,7 @@ class SettingFragment : PreferenceFragmentCompat() {
                     fos.write(buffer, 0, len)
                 }
             }
+            process.waitFor()
         }
         return outFile
     }

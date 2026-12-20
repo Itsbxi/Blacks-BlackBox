@@ -527,8 +527,9 @@ class AppsRepository {
             val savedSortList = AppManager.mRemarkSharedPreferences.getString("AppList$userID", "")
 
             val sortList = linkedSetOf<String>()
-            if (savedSortList != null) {
-                sortList.addAll(savedSortList.split(","))
+            if (!savedSortList.isNullOrEmpty()) {
+                // "".split(",") is [""]: don't persist an empty entry.
+                sortList.addAll(savedSortList.split(",").filter { it.isNotEmpty() })
             }
 
             if (isAdd) {

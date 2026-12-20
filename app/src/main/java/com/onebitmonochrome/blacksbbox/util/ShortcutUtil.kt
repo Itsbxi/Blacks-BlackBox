@@ -40,7 +40,16 @@ object ShortcutUtil {
                             .setIntent(intent)
                             .setShortLabel(input)
                             .setLongLabel(input)
-                            .setIcon(IconCompat.createWithBitmap(info.icon!!.toBitmap()))
+                            // icon is nullable (icon loading is
+                            // skipped under memory pressure); the
+                            // old !! crashed shortcut creation then.
+                            .setIcon(
+                                info.icon?.let {
+                                    IconCompat.createWithBitmap(it.toBitmap())
+                                } ?: IconCompat.createWithResource(
+                                    context, R.mipmap.lainbox_ic_launcher
+                                )
+                            )
                             .build()
 
                     ShortcutManagerCompat.requestPinShortcut(context, shortcutInfo, null)

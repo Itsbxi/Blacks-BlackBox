@@ -44,8 +44,9 @@ class AppsAdapter : RVHolderFactory() {
 
     class AppsVH(itemView: View) : RVHolder<AppInfo>(itemView) {
         val binding = ItemAppBinding.bind(itemView)
-        private var currentIcon: Drawable? = null
-        private var isAttached = false
+        // One placeholder per holder instead of a fresh ColorDrawable
+        // on every bind of an icon-less app.
+        private val defaultIcon: Drawable = ColorDrawable(DEFAULT_ICON_COLOR)
 
         init {
             try {
@@ -61,25 +62,33 @@ class AppsAdapter : RVHolderFactory() {
             try {
                 
                 setIconSafely(item.icon, item.packageName)
-                
-                
-                binding.name.text = item.name ?: "Unknown App"
-                
-                
-                if (item.isXpModule) {
-                    binding.cornerLabel.visibility = View.VISIBLE
-                } else {
-                    binding.cornerLabel.visibility = View.INVISIBLE
+
+                // Assigning text/visibility unconditionally forces a
+                // relayout pass even when a recycled holder already
+                // shows the same values.
+                val name = item.name ?: "Unknown App"
+                if (binding.name.text?.equals(name) != true) {
+                    binding.name.text = name
                 }
-                
-                
-                // Recycled holders must not keep a press/entrance transform.
-                itemView.animate().cancel()
-                itemView.scaleX = 1f
-                itemView.scaleY = 1f
-                itemView.alpha = 1f
-                itemView.translationY = 0f
-                isAttached = true
+                val cornerVisibility =
+                    if (item.isXpModule) View.VISIBLE else View.INVISIBLE
+                if (binding.cornerLabel.visibility != cornerVisibility) {
+                    binding.cornerLabel.visibility = cornerVisibility
+                }
+
+                // Recycled holders must not keep a press/entrance
+                // transform. itemView.animate() allocates a
+                // ViewPropertyAnimator, so only touch it when a
+                // transform is actually in flight.
+                if (itemView.scaleX != 1f || itemView.scaleY != 1f ||
+                    itemView.alpha != 1f || itemView.translationY != 0f
+                ) {
+                    itemView.animate().cancel()
+                    itemView.scaleX = 1f
+                    itemView.scaleY = 1f
+                    itemView.alpha = 1f
+                    itemView.translationY = 0f
+                }
                 
             } catch (e: Exception) {
                 Log.e(TAG, "Error setting content for ${item.packageName}: ${e.message}")
@@ -94,17 +103,15 @@ class AppsAdapter : RVHolderFactory() {
                         ?: optimizeIcon(icon).also {
                             iconCache.put(packageName, it)
                         }
-                    binding.icon.setImageDrawable(optimizedIcon)
-                    currentIcon = optimizedIcon
-                } else {
-                    
-                    binding.icon.setImageDrawable(createDefaultIcon())
-                    currentIcon = null
+                    if (binding.icon.drawable !== optimizedIcon) {
+                        binding.icon.setImageDrawable(optimizedIcon)
+                    }
+                } else if (binding.icon.drawable !== defaultIcon) {
+                    binding.icon.setImageDrawable(defaultIcon)
                 }
             } catch (e: Exception) {
                 Log.w(TAG, "Failed to set icon for $packageName: ${e.message}")
-                binding.icon.setImageDrawable(createDefaultIcon())
-                currentIcon = null
+                binding.icon.setImageDrawable(defaultIcon)
             }
         }
 
@@ -131,18 +138,9 @@ class AppsAdapter : RVHolderFactory() {
             }
         }
 
-        private fun createDefaultIcon(): Drawable {
-            return try {
-                ColorDrawable(DEFAULT_ICON_COLOR)
-            } catch (e: Exception) {
-                Log.w(TAG, "Error creating default icon: ${e.message}")
-                ColorDrawable(Color.GRAY)
-            }
-        }
-
         private fun setSafeDefaults() {
             try {
-                binding.icon.setImageDrawable(createDefaultIcon())
+                binding.icon.setImageDrawable(defaultIcon)
                 binding.name.text = "Unknown App"
                 binding.cornerLabel.visibility = View.INVISIBLE
             } catch (e: Exception) {
@@ -154,11 +152,12 @@ class AppsAdapter : RVHolderFactory() {
     
     class FallbackAppsVH(itemView: View) : RVHolder<AppInfo>(itemView) {
         val binding = ItemAppBinding.bind(itemView)
+        private val defaultIcon: Drawable = ColorDrawable(DEFAULT_ICON_COLOR)
 
         override fun setContent(item: AppInfo, isSelected: Boolean, payload: Any?) {
             try {
                 
-                binding.icon.setImageDrawable(ColorDrawable(DEFAULT_ICON_COLOR))
+                binding.icon.setImageDrawable(defaultIcon)
                 binding.name.text = item.name ?: "Unknown App"
                 binding.cornerLabel.visibility = View.INVISIBLE
             } catch (e: Exception) {

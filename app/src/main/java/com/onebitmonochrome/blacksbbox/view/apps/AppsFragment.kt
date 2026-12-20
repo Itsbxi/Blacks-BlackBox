@@ -61,6 +61,25 @@ class AppsFragment : Fragment() {
     private var appActionsSheet: BottomSheetDialog? = null
     private var gridEntrancePlayed = false
 
+    // Registered at most once while services are still starting;
+    // removed in onDestroyView. (Registering on every onStart used
+    // to stack callbacks and, once services were up, the callback
+    // ran synchronously on top of the explicit refresh below, so
+    // every onStart loaded the app list twice.)
+    private var serviceCallbackPending = false
+    private val serviceAvailableCallback = Runnable {
+        serviceCallbackPending = false
+        Log.d(TAG, "Services became available, refreshing app list")
+        if (this::viewModel.isInitialized) {
+            viewModel.getInstalledAppsWithRetry(userID)
+        }
+    }
+    // Last FAB states pushed to MainActivity, so scroll/touch events
+    // only cross over when the state actually changes (each call
+    // restarts a FAB animation).
+    private var lastFabExtended: Boolean? = null
+    private var lastFabShown: Boolean? = null
+
     companion object {
         private const val TAG = "AppsFragment"
         
@@ -146,10 +165,14 @@ class AppsFragment : Fragment() {
                     try {
                         super.onScrolled(recyclerView, dx, dy)
                         
-                        if (dy > 12) {
-                            (activity as? MainActivity)?.setFabExtended(false)
-                        } else if (dy < -12) {
-                            (activity as? MainActivity)?.setFabExtended(true)
+                        val extended = when {
+                            dy > 12 -> false
+                            dy < -12 -> true
+                            else -> null
+                        }
+                        if (extended != null && extended != lastFabExtended) {
+                            lastFabExtended = extended
+                            (activity as? MainActivity)?.setFabExtended(extended)
                         }
                     } catch (e: Exception) {
                         Log.e(TAG, "Error in scroll: ${e.message}")
@@ -201,25 +224,32 @@ class AppsFragment : Fragment() {
     override fun onStart() {
         try {
             super.onStart()
-            
-            
-            try {
-                BlackBoxCore.get().addServiceAvailableCallback {
-                    Log.d(TAG, "Services became available, refreshing app list")
-                    
-                    viewModel.getInstalledAppsWithRetry(userID)
+
+            var callbackRefreshed = false
+            if (!serviceCallbackPending) {
+                try {
+                    serviceCallbackPending = true
+                    // Runs synchronously if services are already up;
+                    // that run already refreshed, so skip the
+                    // duplicate explicit refresh in that case. If it
+                    // queued instead, pending stays true and later
+                    // onStarts must not register another copy.
+                    BlackBoxCore.get()
+                        .addServiceAvailableCallback(serviceAvailableCallback)
+                    callbackRefreshed = !serviceCallbackPending
+                } catch (e: Exception) {
+                    serviceCallbackPending = false
+                    Log.e(TAG, "Error registering service available callback: ${e.message}")
                 }
-            } catch (e: Exception) {
-                Log.e(TAG, "Error registering service available callback: ${e.message}")
             }
-            
-            viewModel.getInstalledAppsWithRetry(userID)
+            if (!callbackRefreshed) {
+                viewModel.getInstalledAppsWithRetry(userID)
+            }
         } catch (e: Exception) {
             Log.e(TAG, "Error in onStart: ${e.message}")
         }
     }
 
-    
     private fun interceptTouch() {
         try {
             val point = Point()
@@ -259,8 +289,14 @@ class AppsFragment : Fragment() {
                             
                             if (isMove(point, e)) {
                                 isScrolling = true
-                                appActionsSheet?.dismiss()
-                                popupMenu?.dismiss()
+                                if (appActionsSheet != null) {
+                                    appActionsSheet?.dismiss()
+                                    appActionsSheet = null
+                                }
+                                if (popupMenu != null) {
+                                    popupMenu?.dismiss()
+                                    popupMenu = null
+                                }
                             }
                             
                             
@@ -300,8 +336,13 @@ class AppsFragment : Fragment() {
             val yU = y - e.rawY
 
             if (abs(yU) > min) {
+                // This runs per MOVE event; only notify on change or
+                // the FAB animation restarts on every event.
+                val show = yU < 0
+                if (show == lastFabShown) return
+                lastFabShown = show
                 try {
-                    (requireActivity() as? MainActivity)?.showFloatButton(yU < 0)
+                    (requireActivity() as? MainActivity)?.showFloatButton(show)
                 } catch (e: Exception) {
                     Log.e(TAG, "Error showing/hiding float button: ${e.message}")
                 }
@@ -536,7 +577,9 @@ class AppsFragment : Fragment() {
     private fun initData() {
         try {
             viewBinding.stateView.showLoading()
-            viewModel.getInstalledApps(userID)
+            // No load here: onStart() refreshes immediately after
+            // onViewCreated, and loading in both places fetched the
+            // whole list (icons included) twice at startup.
             viewModel.appsLiveData.observe(viewLifecycleOwner) {
                 try {
                     if (it != null) {
@@ -602,6 +645,14 @@ class AppsFragment : Fragment() {
 
     override fun onDestroyView() {
         try {
+            if (serviceCallbackPending) {
+                serviceCallbackPending = false
+                try {
+                    BlackBoxCore.get()
+                        .removeServiceAvailableCallback(serviceAvailableCallback)
+                } catch (_: Exception) {
+                }
+            }
             appActionsSheet?.dismiss()
             appActionsSheet = null
             popupMenu?.dismiss()

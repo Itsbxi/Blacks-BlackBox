@@ -10,7 +10,9 @@ var toastImpl:Toast? = null
 
 fun Context.toast(msg:String){
     toastImpl?.cancel()
-    toastImpl = Toast.makeText(this,msg,Toast.LENGTH_SHORT)
+    // applicationContext: toastImpl is static, so an Activity context
+    // here would leak that activity until the next toast.
+    toastImpl = Toast.makeText(applicationContext,msg,Toast.LENGTH_SHORT)
     toastImpl?.show()
 }
 

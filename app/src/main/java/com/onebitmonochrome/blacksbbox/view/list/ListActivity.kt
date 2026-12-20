@@ -55,6 +55,7 @@ class ListActivity : BaseActivity() {
                     }
 
                     override fun onQueryTextCleared(): Boolean {
+                        filterApp("")
                         return true
                     }
 
@@ -152,13 +153,10 @@ class ListActivity : BaseActivity() {
         return true
     }
 
-    override fun onStop() {
-        super.onStop()
-        viewModel.loadingLiveData.postValue(true)
-        viewModel.loadingLiveData.removeObservers(this)
-        viewModel.appsLiveData.postValue(null)
-        viewModel.appsLiveData.removeObservers(this)
-    }
+    // No onStop observer teardown: removing observers there left a
+    // dead list when the user returned from the background (onStart
+    // without onCreate never re-registered them). Observers bound to
+    // this activity are removed by the lifecycle automatically.
 
     companion object {
         fun start(context: Context) {
