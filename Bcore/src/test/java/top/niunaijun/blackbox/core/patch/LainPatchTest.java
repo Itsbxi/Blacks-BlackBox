@@ -214,6 +214,36 @@ public class LainPatchTest {
     }
 
     @Test
+    public void anchorGroupsHandleAlternation() {
+        // Each branch becomes its own AND-group (OR of groups),
+        // instead of scanning every class.
+        LainPatch.Step step = manifestStep(
+                "const-string v0, \"premium_unlocked\""
+                + "|invoke-virtual .*->showAds\\(",
+                "", true);
+        java.util.List<java.util.List<String>> groups =
+                DexOverlayBuilder.anchorGroups(step);
+        assertTrue(groups.size() == 2);
+        assertTrue(groups.get(0).contains("premium_unlocked"));
+        assertTrue(groups.get(1).contains("showAds"));
+        // Inner alternation group crossed with outside anchors.
+        step = manifestStep(
+                "\\.method .* (onCreate|onResume)"
+                + "\\(Landroid/os/Bundle;\)V",
+                "", true);
+        groups = DexOverlayBuilder.anchorGroups(step);
+        assertTrue(groups.size() == 2);
+        assertTrue(groups.get(0).contains(".method"));
+        assertTrue(groups.get(0).contains("onCreate"));
+        assertTrue(groups.get(1).contains("onResume"));
+        // Generic opcode-only pattern still prefilters.
+        step = manifestStep("invoke-virtual \\{.*\\}", "", true);
+        groups = DexOverlayBuilder.anchorGroups(step);
+        assertTrue(groups.size() == 1);
+        assertTrue(groups.get(0).contains("invoke-"));
+    }
+
+    @Test
     public void storeDiffRecordsMetaLauncherRemovalAndRemoved()
             throws Exception {
         String original = "<manifest>\n    <application>\n"

@@ -12,6 +12,8 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.RandomAccessFile;
+import java.io.StringWriter;
+import java.io.Writer;
 import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
 import java.nio.channels.OverlappingFileLockException;
@@ -27,6 +29,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Callable;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -94,7 +97,7 @@ public final class DexOverlayBuilder {
      * before manifest meta-data/removal support) are rebuilt instead
      * of silently reused.
      */
-    static final int ENGINE_VERSION = 12;
+    static final int ENGINE_VERSION = 13;
 
     /** Serialises overlay work within this process; the file lock
      *  below serialises it across guest/UI processes. */
@@ -910,7 +913,7 @@ public final class DexOverlayBuilder {
         // path + lazily built search text, so wildcard steps
         // prefilter without disassembling 16k classes to files.
         Map<String, ClassDef> classDefsByPath;
-        Map<String, String> classIndexText = new HashMap<>();
+        Map<String, String> classIndexText = new ConcurrentHashMap<>();
         Set<String> disassembledClasses = new LinkedHashSet<>();
     }
 
@@ -932,11 +935,13 @@ public final class DexOverlayBuilder {
      *  estimate (steps + dex classes + scan files), monotonic. */
     private static void progressAdd(Work work, double units,
                                     String phase) {
+        synchronized (work) {
         work.progressDoneUnits += units;
         int percent = percentFor(work.progressDoneUnits,
                 work.progressTotalUnits, work.progressLastPercent);
         work.progressLastPercent = percent;
         setProgress(percent, percent, 0L, phase, "building");
+        }
     }
 
     /** Start a long segment (disassembly/assembly/scan) whose
@@ -1335,6 +1340,13 @@ public final class DexOverlayBuilder {
                 labels.put(steps.get(i).name, i);
             }
         }
+        Set<String> gotoTargets = new LinkedHashSet<>();
+        for (LainPatch.Step candidate : steps) {
+            if (candidate.gotoName != null
+                    && !candidate.gotoName.isEmpty()) {
+                gotoTargets.add(candidate.gotoName.trim());
+            }
+        }
         int pc = 0;
         int executed = 0;
         while (pc >= 0 && pc < steps.size()) {
@@ -1350,6 +1362,42 @@ public final class DexOverlayBuilder {
                     + "/" + steps.size() + ": " + step.describe());
             int next = pc + 1;
             try {
+            // Batch consecutive smali MATCH_REPLACE /
+            // LAUNCHER_ACTIVITIES steps into one in-memory pass
+            // over the union of candidates (disassemble once,
+            // apply all steps per class in order). A step that
+            // is a GOTO target starts a new batch so jumps land
+            // exactly where the script says.
+            if (isBatchableSmaliStep(work, step)) {
+                List<LainPatch.Step> batchSteps = new ArrayList<>();
+                batchSteps.add(step);
+                int look = pc + 1;
+                while (look < steps.size()) {
+                    LainPatch.Step following = steps.get(look);
+                    if (!following.name.isEmpty()
+                            && gotoTargets.contains(
+                                    following.name.trim())) {
+                        break;
+                    }
+                    if (!isBatchableSmaliStep(work, following)) {
+                        break;
+                    }
+                    batchSteps.add(following);
+                    look++;
+                }
+                if (batchSteps.size() > 1) {
+                    progress(work, "  batching " + batchSteps.size()
+                            + " consecutive smali step(s) into one"
+                            + " in-memory scan");
+                    executeSmaliBatch(work, batchSteps);
+                    executed += batchSteps.size() - 1;
+                    progressAdd(work, 10.0 * batchSteps.size(),
+                            "Steps " + (pc + 1) + "-" + look + "/"
+                            + steps.size() + " done");
+                    pc = look;
+                    continue;
+                }
+            }
             switch (step.type) {
                 case "DUMMY":
                     break;
@@ -1412,6 +1460,18 @@ public final class DexOverlayBuilder {
                     + steps.size() + " done");
             pc = next;
         }
+    }
+
+    private static boolean isBatchableSmaliStep(Work work,
+                                                LainPatch.Step step) {
+        if ("LAUNCHER_ACTIVITIES".equals(step.type)
+                || "ACTIVITIES".equals(step.type)) {
+            return true;
+        }
+        if (!"MATCH_REPLACE".equals(step.type)) return false;
+        String target = substitute(work, step.target).trim()
+                .split("\n")[0].trim();
+        return target.replace('\\', '/').contains("smali");
     }
 
     private static String substitute(Work work, String text) {
@@ -1523,20 +1583,8 @@ public final class DexOverlayBuilder {
      */
     private static void launcherActivities(Work work, LainPatch.Step step)
             throws Exception {
-        LainPatch.Step effective = copyStep(step);
-        effective.match = substitute(work, step.match);
-        effective.replace = substitute(work, step.replace);
-        long started = System.currentTimeMillis();
-        List<File> files = candidateFiles(work, "smali", effective,
-                true);
-        int[] counts = applyToFiles(work, files, effective);
-        work.report.add("  " + step.describe() + ": " + counts[0]
-                + " replacement(s) in " + files.size()
-                + " activity candidate(s), "
-                + (System.currentTimeMillis() - started) + "ms"
-                + (counts[1] > 0 ? ", regex timed out on "
-                        + counts[1] + " file(s)" : "")
-                + (counts[0] == 0 ? "  <-- NO MATCH" : ""));
+        executeSmaliBatch(work,
+                java.util.Collections.singletonList(step));
     }
 
     private static boolean isActivityClass(String smali) {
@@ -1560,17 +1608,8 @@ public final class DexOverlayBuilder {
         effective.match = substitute(work, step.match);
         effective.replace = substitute(work, step.replace);
         if (target.replace('\\', '/').contains("smali")) {
-            long started = System.currentTimeMillis();
-            List<File> files = candidateFiles(work, target, effective,
-                    false);
-            int[] counts = applyToFiles(work, files, effective);
-            work.report.add("  " + step.describe() + ": " + counts[0]
-                    + " replacement(s), " + files.size()
-                    + " candidate file(s), "
-                    + (System.currentTimeMillis() - started) + "ms"
-                    + (counts[1] > 0 ? ", regex timed out on "
-                            + counts[1] + " file(s)" : "")
-                    + (counts[0] == 0 ? "  <-- NO MATCH" : ""));
+            executeSmaliBatch(work,
+                    java.util.Collections.singletonList(step));
             return;
         }
         if (target.contains("AndroidManifest")) {
@@ -1852,6 +1891,10 @@ public final class DexOverlayBuilder {
         String cached = work.classIndexText.get(path);
         if (cached != null) return cached;
         StringBuilder text = new StringBuilder(1024);
+        // Directive markers guaranteed in baksmali output with our
+        // options, so generic patterns (.method, .field, ...)
+        // still prefilter instead of scanning every class.
+        text.append(".class\n.super\n");
         text.append(classDef.getType()).append('\n');
         if (classDef.getSuperclass() != null) {
             text.append(classDef.getSuperclass()).append('\n');
@@ -1865,6 +1908,7 @@ public final class DexOverlayBuilder {
         List<Field> fields = new ArrayList<>();
         for (Field f : classDef.getStaticFields()) fields.add(f);
         for (Field f : classDef.getInstanceFields()) fields.add(f);
+        if (!fields.isEmpty()) text.append(".field\n");
         for (Field field : fields) {
             text.append(field.getName()).append(' ')
                     .append(field.getType()).append('\n');
@@ -1882,7 +1926,12 @@ public final class DexOverlayBuilder {
         for (Method m : classDef.getDirectMethods()) methods.add(m);
         for (Method m : classDef.getVirtualMethods()) methods.add(m);
         Set<String> opcodes = new LinkedHashSet<>();
+        if (!methods.isEmpty()) text.append(".method\n");
         for (Method method : methods) {
+            if (method.getImplementation() != null
+                    && text.indexOf(".locals") < 0) {
+                text.append(".locals\n");
+            }
             text.append(method.getName()).append('(');
             for (MethodParameter param : method.getParameters()) {
                 text.append(param.getType());
@@ -1940,54 +1989,268 @@ public final class DexOverlayBuilder {
                     "enum", "param", "prologue", "line", "source"));
 
     /**
-     * Required literal anchors for a MATCH: quoted strings, type
-     * descriptors, ->member names, and called/declared method
-     * names. Empty list = cannot prefilter safely (alternation,
-     * generic pattern) -> all target classes are candidates.
-     * Conservative: an anchor must occur verbatim in the class
-     * index text for the regex/literal to possibly match.
+     * Required literal anchors as DNF: a list of AND-groups, a
+     * class is a candidate if ANY group is fully present in its
+     * index text. Alternation branches become separate groups
+     * (foo|bar -> [[foo],[bar]]) instead of giving up and
+     * scanning all 16k classes. Empty list = no safe prefilter
+     * (some branch can match with no literal anchor).
+     * Conservative: every anchor in a group must occur verbatim
+     * in the class index text for that branch to possibly match.
      */
-    static List<String> requiredAnchors(LainPatch.Step step) {
-        List<String> anchors = new ArrayList<>();
-        if (step == null || step.match == null) return anchors;
-        String match = step.match;
+    static List<List<String>> anchorGroups(LainPatch.Step step) {
+        List<List<String>> none = new ArrayList<>();
+        if (step == null || step.match == null
+                || step.match.isEmpty()) return none;
         if (!step.regex) {
-            String longest = "";
-            for (String token : match.split("[^A-Za-z0-9_$/.-]+")) {
-                if (token.length() > longest.length()
-                        && !ANCHOR_STOPWORDS.contains(
-                                token.toLowerCase(
-                                        java.util.Locale.ROOT))) {
-                    longest = token;
+            List<String> tokens = new ArrayList<>();
+            for (String token : step.match
+                    .split("[^A-Za-z0-9_$/.-]+")) {
+                if (token.length() >= 4 && !ANCHOR_STOPWORDS.contains(
+                        token.toLowerCase(java.util.Locale.ROOT))
+                        && !tokens.contains(token)) {
+                    tokens.add(token);
                 }
             }
-            if (longest.length() >= 4) anchors.add(longest);
-            return anchors;
+            tokens.sort((a, b) -> b.length() - a.length());
+            if (tokens.isEmpty()) return none;
+            List<List<String>> groups = new ArrayList<>();
+            groups.add(new ArrayList<>(
+                    tokens.subList(0, Math.min(3, tokens.size()))));
+            return groups;
         }
-        if (match.contains("|")) return anchors;
+        return dnfGroups(step.match, 0);
+    }
+
+    /** Back-compat: first anchor group, or empty if none. */
+    static List<String> requiredAnchors(LainPatch.Step step) {
+        List<List<String>> groups = anchorGroups(step);
+        return groups.isEmpty() ? new ArrayList<>() : groups.get(0);
+    }
+
+    private static List<List<String>> dnfGroups(String pattern,
+                                                int depth) {
+        List<List<String>> none = new ArrayList<>();
+        if (depth > 4) return none;
+        List<List<String>> result = new ArrayList<>();
+        for (String branch : splitTopLevel(pattern)) {
+            List<List<String>> branchGroups =
+                    branchAnchorGroups(branch, depth);
+            if (branchGroups.isEmpty()) return none;
+            result.addAll(branchGroups);
+            if (result.size() > 24) return none;
+        }
+        return result;
+    }
+
+    /** Split on top-level '|' (not in groups/classes/escapes). */
+    private static List<String> splitTopLevel(String pattern) {
+        List<String> parts = new ArrayList<>();
+        int depth = 0;
+        boolean inClass = false;
+        int start = 0;
+        for (int i = 0; i < pattern.length(); i++) {
+            char c = pattern.charAt(i);
+            if (c == '\\') { i++; continue; }
+            if (inClass) {
+                if (c == ']') inClass = false;
+                continue;
+            }
+            if (c == '[') inClass = true;
+            else if (c == '(') depth++;
+            else if (c == ')') depth--;
+            else if (c == '|' && depth == 0) {
+                parts.add(pattern.substring(start, i));
+                start = i + 1;
+            }
+        }
+        parts.add(pattern.substring(start));
+        return parts;
+    }
+
+    private static List<List<String>> branchAnchorGroups(
+            String branch, int depth) {
+        List<List<String>> none = new ArrayList<>();
+        StringBuilder outside = new StringBuilder();
+        List<List<List<String>>> factors = new ArrayList<>();
+        int i = 0;
+        while (i < branch.length()) {
+            char c = branch.charAt(i);
+            if (c == '\\' && i + 1 < branch.length()) {
+                outside.append(branch, i, i + 2);
+                i += 2;
+                continue;
+            }
+            if (c == '[') {
+                int end = branch.indexOf(']', i);
+                if (end < 0) end = branch.length() - 1;
+                outside.append(' ');
+                i = end + 1;
+                continue;
+            }
+            if (c != '(') {
+                outside.append(c);
+                i++;
+                continue;
+            }
+            int end = matchingParen(branch, i);
+            if (end < 0) return none;
+            String content = branch.substring(i + 1, end);
+            boolean negative = content.startsWith("?!");
+            boolean lookaround = negative
+                    || content.startsWith("?=")
+                    || content.startsWith("?<=")
+                    || content.startsWith("?<!");
+            if (content.startsWith("?<=")) content = content.substring(3);
+            else if (content.startsWith("?<!")) content = content.substring(3);
+            else if (content.startsWith("?:")
+                    || content.startsWith("?=")
+                    || content.startsWith("?!")) {
+                content = content.substring(2);
+            } else if (content.startsWith("?<")) {
+                int gt = content.indexOf('>');
+                if (gt > 0) content = content.substring(gt + 1);
+            } else if (content.startsWith("?")) {
+                int colon = content.indexOf(':');
+                if (colon > 0) content = content.substring(colon + 1);
+                else content = ""; // (?flags) only
+            }
+            boolean optional = false;
+            if (end + 1 < branch.length()) {
+                char q = branch.charAt(end + 1);
+                if (q == '?' || q == '*') optional = true;
+                if (q == '{' && branch.startsWith("{0", end + 1)) {
+                    optional = true;
+                }
+            }
+            if (!optional && !negative && !content.isEmpty()) {
+                List<List<String>> sub = dnfGroups(content, depth + 1);
+                if (!sub.isEmpty()) factors.add(sub);
+                // Empty sub = group can match anchor-free; it
+                // simply contributes no required anchors.
+            }
+            outside.append(' ');
+            i = end + 1;
+            if (lookaround) {
+                // Lookaround anchors are required somewhere in
+                // the class text, already added as a factor.
+            }
+        }
+        List<String> base = extractAnchors(outside.toString());
+        List<List<String>> result = new ArrayList<>();
+        result.add(base);
+        for (List<List<String>> factor : factors) {
+            List<List<String>> crossed = new ArrayList<>();
+            for (List<String> group : result) {
+                for (List<String> alt : factor) {
+                    List<String> merged = new ArrayList<>(group);
+                    for (String anchor : alt) {
+                        if (!merged.contains(anchor)) {
+                            merged.add(anchor);
+                        }
+                    }
+                    crossed.add(merged);
+                    if (crossed.size() > 24) return none;
+                }
+            }
+            result = crossed;
+        }
+        for (List<String> group : result) {
+            if (group.isEmpty()) return none;
+            group.sort((a, b) -> b.length() - a.length());
+            while (group.size() > 8) group.remove(group.size() - 1);
+        }
+        return result;
+    }
+
+    private static int matchingParen(String text, int open) {
+        int depth = 0;
+        boolean inClass = false;
+        for (int i = open; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c == '\\') { i++; continue; }
+            if (inClass) {
+                if (c == ']') inClass = false;
+                continue;
+            }
+            if (c == '[') inClass = true;
+            else if (c == '(') depth++;
+            else if (c == ')' && --depth == 0) return i;
+        }
+        return -1;
+    }
+
+    private static final String[] OPCODE_ANCHORS = {
+            ".method", ".field", ".class", ".super", ".locals",
+            "const-string", "invoke-", "move-result", "new-instance",
+            "check-cast", "instance-of", "return", "iget", "iput",
+            "sget", "sput", "goto", "if-", "const/", "filled-new-array",
+            "throw", "monitor-", "array-length", "packed-switch",
+            "sparse-switch"};
+
+    /** Anchors from group-free pattern text. */
+    private static List<String> extractAnchors(String text) {
+        List<String> anchors = new ArrayList<>();
         Matcher quoted = Pattern.compile("\"([^\"]{3,})\"")
-                .matcher(match);
+                .matcher(text);
         while (quoted.find()) addAnchor(anchors, quoted.group(1));
         Matcher types = Pattern.compile("L[A-Za-z0-9_$/]+;")
-                .matcher(match);
+                .matcher(text);
         while (types.find()) addAnchor(anchors, types.group());
         Matcher members = Pattern.compile(
-                "->([A-Za-z_$][A-Za-z0-9_$]*)").matcher(match);
+                "->([A-Za-z_$][A-Za-z0-9_$]*)").matcher(text);
         while (members.find()) addAnchor(anchors, members.group(1));
         Matcher calls = Pattern.compile(
                 "([A-Za-z_$][A-Za-z0-9_$]{2,})\\\\s*\\\\(")
-                .matcher(match);
+                .matcher(text);
         while (calls.find()) addAnchor(anchors, calls.group(1));
-        if (anchors.isEmpty()) {
-            String anchor = literalAnchor(step);
-            // Generic opcode/directive anchors (.method, invoke-)
-            // match nearly every class: useless as prefilter, and
-            // index text may not contain the directive form.
-            if (anchor != null && anchor.length() >= 6
-                    && !anchor.startsWith(".")
-                    && !anchor.endsWith("-")) {
-                anchors.add(anchor);
+        String unescaped = text.replace("\\.", ".")
+                .replace("\\/", "/");
+        for (String opcode : OPCODE_ANCHORS) {
+            if (unescaped.contains(opcode)
+                    && !anchors.contains(opcode)) {
+                // Index text holds dexlib opcode names
+                // (const-4), smali text const/4: map the slash.
+                anchors.add(opcode.equals("const/")
+                        ? "const-" : opcode);
             }
+        }
+        // Longest plain tokens (single-token literal runs only;
+        // multi-word runs may not appear verbatim in index text).
+        String cleaned = unescaped
+                .replaceAll("\\\\[dwsDWSbB]", " ")
+                .replaceAll("\\\\(.)", "$1");
+        List<String> tokens = new ArrayList<>();
+        Matcher tokenMatcher = Pattern.compile(
+                "[A-Za-z][A-Za-z0-9_$/.-]{5,}").matcher(cleaned);
+        while (tokenMatcher.find()) {
+            String token = tokenMatcher.group();
+            int after = tokenMatcher.end();
+            if (after < cleaned.length()
+                    && (cleaned.charAt(after) == '?'
+                    || cleaned.charAt(after) == '*')) {
+                token = token.substring(0, token.length() - 1);
+            }
+            // A '.' in the regex may match any char (com.example
+            // vs com/example): anchor only its longest segment.
+            if (token.contains(".")) {
+                String longest = "";
+                for (String segment : token.split("\\.")) {
+                    if (segment.length() > longest.length()) {
+                        longest = segment;
+                    }
+                }
+                token = longest;
+            }
+            if (token.length() >= 6 && !ANCHOR_STOPWORDS.contains(
+                    token.toLowerCase(java.util.Locale.ROOT))
+                    && !tokens.contains(token)) {
+                tokens.add(token);
+            }
+        }
+        tokens.sort((a, b) -> b.length() - a.length());
+        for (int i = 0; i < Math.min(2, tokens.size()); i++) {
+            addAnchor(anchors, tokens.get(i));
         }
         return anchors;
     }
@@ -2001,25 +2264,49 @@ public final class DexOverlayBuilder {
         if (!anchors.contains(anchor)) anchors.add(anchor);
     }
 
+    private static int scanThreads() {
+        return Math.max(2, Math.min(8,
+                Runtime.getRuntime().availableProcessors()));
+    }
+
+    private static BaksmaliOptions baksmaliOptions() {
+        BaksmaliOptions options = new BaksmaliOptions();
+        options.deodex = false;
+        options.implicitReferences = false;
+        options.parameterRegisters = true;
+        options.localsDirective = true;
+        options.sequentialLabels = true;
+        options.debugInfo = false;
+        options.codeOffsets = false;
+        options.accessorComments = false;
+        options.registerInfo = 0;
+        options.inlineResolver = null;
+        return options;
+    }
+
+    private static final class CandidateSelection {
+        List<String> paths = new ArrayList<>();
+        int targetClasses;
+        List<List<String>> groups = new ArrayList<>();
+        long prefilterMs;
+    }
+
     /**
-     * Candidate smali files for a target+step: prefilter target
-     * classes by anchors (and activity superclass when asked),
-     * disassemble only candidates not already cached/modified.
+     * Candidate classes for a target+step: parallel prefilter by
+     * anchor DNF groups against the dexlib2 index (no
+     * disassembly). Logs exactly why candidates=all when it
+     * happens (no safe anchor vs anchors too common).
      */
-    private static List<File> candidateFiles(Work work, String target,
-                                             LainPatch.Step effective,
-                                             boolean activitiesOnly)
-            throws Exception {
+    private static CandidateSelection candidatePaths(Work work,
+            String target, LainPatch.Step effective,
+            boolean activitiesOnly) throws Exception {
         long started = System.currentTimeMillis();
         Map<String, ClassDef> index = classIndex(work);
-        List<String> anchors = requiredAnchors(effective);
-        List<String> candidatePaths = new ArrayList<>();
-        int targetClasses = 0;
-        int scanned = 0;
+        CandidateSelection selection = new CandidateSelection();
+        selection.groups = anchorGroups(effective);
+        List<Map.Entry<String, ClassDef>> targets = new ArrayList<>();
         for (Map.Entry<String, ClassDef> entry : index.entrySet()) {
-            checkAborted(work.deadlineMs);
-            String path = entry.getKey();
-            if (!targetMatchesClass(target, path)) continue;
+            if (!targetMatchesClass(target, entry.getKey())) continue;
             if (activitiesOnly) {
                 String superclass = entry.getValue().getSuperclass();
                 if (superclass == null
@@ -2027,51 +2314,115 @@ public final class DexOverlayBuilder {
                     continue;
                 }
             }
-            targetClasses++;
-            if (++scanned % 2000 == 0) {
-                progressAdd(work, 2000, "Prefiltering classes "
-                        + scanned + "/" + index.size());
+            targets.add(entry);
+        }
+        selection.targetClasses = targets.size();
+        if (selection.groups.isEmpty()) {
+            for (Map.Entry<String, ClassDef> entry : targets) {
+                selection.paths.add(entry.getKey());
             }
-            File file = new File(work.smaliRoot, path + ".smali");
-            if (work.modifiedSmali.containsKey(file)) {
-                candidatePaths.add(path);
-                continue;
-            }
-            if (!anchors.isEmpty()) {
-                String text = classIndexText(work, path,
-                        entry.getValue());
-                boolean all = true;
-                for (String anchor : anchors) {
-                    if (!text.contains(anchor)) {
-                        all = false;
-                        break;
+            progressAdd(work, targets.size(), "Prefilter complete");
+        } else {
+            // Parallel: building index text walks every
+            // instruction; single-threaded that alone took
+            // minutes on 16k classes.
+            ExecutorService pool =
+                    Executors.newWorkStealingPool(scanThreads());
+            AtomicInteger scanned = new AtomicInteger();
+            try {
+                List<Future<Boolean>> futures = new ArrayList<>();
+                for (Map.Entry<String, ClassDef> entry : targets) {
+                    futures.add(pool.submit(
+                            new Callable<Boolean>() {
+                        @Override public Boolean call() {
+                            try {
+                                Process.setThreadPriority(
+                                        Process.THREAD_PRIORITY_DEFAULT);
+                            } catch (Throwable ignored) {
+                            }
+                            int n = scanned.incrementAndGet();
+                            if (n % 500 == 0) {
+                                progressAdd(work, 500,
+                                        "Prefiltering classes " + n
+                                        + "/" + targets.size());
+                            }
+                            String path = entry.getKey();
+                            File file = new File(work.smaliRoot,
+                                    path + ".smali");
+                            if (work.modifiedSmali.containsKey(file)) {
+                                return true;
+                            }
+                            String text = classIndexText(work, path,
+                                    entry.getValue());
+                            for (List<String> group
+                                    : selection.groups) {
+                                boolean all = true;
+                                for (String anchor : group) {
+                                    if (!text.contains(anchor)) {
+                                        all = false;
+                                        break;
+                                    }
+                                }
+                                if (all) return true;
+                            }
+                            return false;
+                        }
+                    }));
+                }
+                for (int i = 0; i < targets.size(); i++) {
+                    checkAborted(work.deadlineMs);
+                    if (futures.get(i).get()) {
+                        selection.paths.add(targets.get(i).getKey());
                     }
                 }
-                if (!all) continue;
+                progressAdd(work, targets.size() % 500,
+                        "Prefilter complete");
+            } finally {
+                pool.shutdownNow();
             }
-            candidatePaths.add(path);
         }
-        progressAdd(work, scanned % 2000, "Prefilter complete");
-        long prefilterMs = System.currentTimeMillis() - started;
-        disassembleCandidates(work, candidatePaths);
+        selection.prefilterMs = System.currentTimeMillis() - started;
+        String why;
+        if (selection.groups.isEmpty()) {
+            why = " (NO safe anchor: generic/alternation branch"
+                    + " without literal, full in-memory scan)";
+        } else if (selection.paths.size()
+                >= selection.targetClasses
+                && selection.targetClasses > 0) {
+            why = " (anchors too common: " + selection.groups + ")";
+        } else {
+            why = " anchors=" + selection.groups;
+        }
+        progress(work, "  candidates " + selection.paths.size()
+                + "/" + selection.targetClasses + " class(es)" + why
+                + ", prefilter " + selection.prefilterMs + "ms");
+        return selection;
+    }
+
+    /**
+     * Candidate smali files (legacy file path for
+     * findFirstMatch/targetContent): prefilter, then disassemble
+     * only candidates not already cached/modified.
+     */
+    private static List<File> candidateFiles(Work work, String target,
+                                             LainPatch.Step effective,
+                                             boolean activitiesOnly)
+            throws Exception {
+        CandidateSelection selection = candidatePaths(work, target,
+                effective, activitiesOnly);
+        disassembleCandidates(work, selection.paths);
         List<File> files = new ArrayList<>();
-        for (String path : candidatePaths) {
+        for (String path : selection.paths) {
             File file = new File(work.smaliRoot, path + ".smali");
             if (file.isFile() || work.modifiedSmali.containsKey(file)) {
                 if (file.length() > MAX_WILDCARD_SMALI_BYTES
-                        && candidatePaths.size() > 1
+                        && selection.paths.size() > 1
                         && !work.modifiedSmali.containsKey(file)) {
                     continue;
                 }
                 files.add(file);
             }
         }
-        progress(work, "  candidates " + files.size() + "/"
-                + targetClasses + " class(es)"
-                + (anchors.isEmpty() ? " (no safe anchor, full scan)"
-                        : " anchors=" + anchors)
-                + ", prefilter " + prefilterMs + "ms, total "
-                + (System.currentTimeMillis() - started) + "ms");
         return files;
     }
 
@@ -2099,17 +2450,6 @@ public final class DexOverlayBuilder {
         progressSegment(work, todo.size(),
                 Math.max(2000L, todo.size() * 3L),
                 "Disassembling " + todo.size() + " candidates");
-        BaksmaliOptions options = new BaksmaliOptions();
-        options.deodex = false;
-        options.implicitReferences = false;
-        options.parameterRegisters = true;
-        options.localsDirective = true;
-        options.sequentialLabels = true;
-        options.debugInfo = false;
-        options.codeOffsets = false;
-        options.accessorComments = false;
-        options.registerInfo = 0;
-        options.inlineResolver = null;
         final List<ClassDef> classes = todo;
         DexFile filtered = new DexFile() {
             @Override public Set<? extends ClassDef> getClasses() {
@@ -2119,10 +2459,8 @@ public final class DexOverlayBuilder {
                 return Opcodes.forApi(28);
             }
         };
-        int jobs = Math.max(1, Math.min(4,
-                Runtime.getRuntime().availableProcessors() / 2));
         boolean ok = Baksmali.disassembleDexFile(filtered,
-                work.smaliRoot, jobs, options);
+                work.smaliRoot, scanThreads(), baksmaliOptions());
         checkAborted(work.deadlineMs);
         progressAdd(work, todo.size(), "Candidates disassembled");
         work.report.add("  Disassembled " + todo.size()
@@ -2130,10 +2468,316 @@ public final class DexOverlayBuilder {
                 + (System.currentTimeMillis() - started) + "ms");
     }
 
+    // ---- In-memory disassembly (no 16k file write/read) ----
+    // Reflective so a baksmali API change falls back to the file
+    // path instead of breaking compilation/runtime.
+    private static volatile Boolean inMemoryDisassemblyOk;
+    private static java.lang.reflect.Constructor<?> classDefCtor;
+    private static java.lang.reflect.Constructor<?> writerCtor;
+    private static java.lang.reflect.Method classDefWriteTo;
+
+    private static synchronized boolean initInMemoryDisassembly() {
+        if (inMemoryDisassemblyOk != null) {
+            return inMemoryDisassemblyOk;
+        }
+        try {
+            Class<?> cdClass = Class.forName(
+                    "com.android.tools.smali.baksmali.Adaptors"
+                    + ".ClassDefinition");
+            classDefCtor = cdClass.getConstructor(
+                    BaksmaliOptions.class, ClassDef.class);
+            for (java.lang.reflect.Method method
+                    : cdClass.getMethods()) {
+                if (method.getName().equals("writeTo")
+                        && method.getParameterTypes().length == 1) {
+                    classDefWriteTo = method;
+                    break;
+                }
+            }
+            if (classDefWriteTo == null) {
+                throw new NoSuchMethodException("writeTo");
+            }
+            writerCtor = classDefWriteTo.getParameterTypes()[0]
+                    .getConstructor(Writer.class);
+            inMemoryDisassemblyOk = true;
+        } catch (Throwable t) {
+            inMemoryDisassemblyOk = false;
+        }
+        return inMemoryDisassemblyOk;
+    }
+
+    private static String disassembleInMemory(ClassDef classDef,
+            BaksmaliOptions options) throws Exception {
+        Object definition = classDefCtor.newInstance(options, classDef);
+        StringWriter out = new StringWriter(4096);
+        Object writer = writerCtor.newInstance(out);
+        classDefWriteTo.invoke(definition, writer);
+        try {
+            writer.getClass().getMethod("flush").invoke(writer);
+        } catch (Throwable ignored) {
+        }
+        return out.toString();
+    }
+
+    private static final class BatchStep {
+        LainPatch.Step step;
+        LainPatch.Step effective;
+        String target;
+        boolean activitiesOnly;
+        Set<String> candidateSet = new LinkedHashSet<>();
+        int candidateCount;
+        int replacements;
+        int timeouts;
+        Pattern compiled;
+    }
+
+    private static final class BatchResult {
+        File file;
+        String text;
+        int[] counts;
+        int[] timeouts;
+        boolean skippedLarge;
+        boolean failed;
+    }
+
     /**
-     * Apply MATCH_REPLACE to candidate files in parallel (bounded,
-     * background priority), deterministic merge in file order.
-     * Returns {replacements, regexTimeouts}.
+     * One pass over the union of candidate classes for a batch
+     * of consecutive smali MATCH_REPLACE / LAUNCHER_ACTIVITIES
+     * steps: each class is disassembled in memory once (or read
+     * from the shared cache / modified map), all batch steps
+     * apply to it in order, only modified text is kept. No
+     * per-step file write/read, regex precompiled once per step,
+     * work-stealing pool at default priority.
+     */
+    private static void executeSmaliBatch(Work work,
+            List<LainPatch.Step> steps) throws Exception {
+        long batchStarted = System.currentTimeMillis();
+        List<BatchStep> batch = new ArrayList<>();
+        LinkedHashSet<String> union = new LinkedHashSet<>();
+        for (LainPatch.Step step : steps) {
+            BatchStep batchStep = new BatchStep();
+            batchStep.step = step;
+            batchStep.effective = copyStep(step);
+            batchStep.effective.match = substitute(work, step.match);
+            batchStep.effective.replace =
+                    substitute(work, step.replace);
+            batchStep.activitiesOnly =
+                    "LAUNCHER_ACTIVITIES".equals(step.type)
+                    || "ACTIVITIES".equals(step.type);
+            batchStep.target = batchStep.activitiesOnly ? "smali"
+                    : substitute(work, step.target).trim()
+                            .split("\n")[0].trim();
+            batchStep.compiled = compileStepPattern(
+                    batchStep.effective, true);
+            CandidateSelection selection = candidatePaths(work,
+                    batchStep.target, batchStep.effective,
+                    batchStep.activitiesOnly);
+            batchStep.candidateSet.addAll(selection.paths);
+            batchStep.candidateCount = selection.paths.size();
+            union.addAll(selection.paths);
+            batch.add(batchStep);
+        }
+        List<String> paths = new ArrayList<>(union);
+        Map<String, ClassDef> index = classIndex(work);
+
+        // Probe in-memory disassembly on one uncached class;
+        // fall back to the file path if the API is unavailable.
+        boolean useMemory = initInMemoryDisassembly();
+        if (useMemory) {
+            for (String path : paths) {
+                File file = new File(work.smaliRoot, path + ".smali");
+                if (work.modifiedSmali.containsKey(file)
+                        || file.isFile()) continue;
+                try {
+                    String probe = disassembleInMemory(
+                            index.get(path), baksmaliOptions());
+                    if (probe == null || probe.isEmpty()) {
+                        useMemory = false;
+                    }
+                } catch (Throwable t) {
+                    useMemory = false;
+                    work.report.add("  in-memory disassembly"
+                            + " unavailable (" + t.getClass()
+                            .getSimpleName() + "), file fallback");
+                }
+                break;
+            }
+        }
+        if (!useMemory) {
+            for (BatchStep batchStep : batch) {
+                long started = System.currentTimeMillis();
+                List<File> files = candidateFiles(work,
+                        batchStep.target, batchStep.effective,
+                        batchStep.activitiesOnly);
+                int[] counts = applyToFiles(work, files,
+                        batchStep.effective);
+                reportBatchStep(work, batchStep, counts[0], counts[1],
+                        files.size(), started);
+            }
+            return;
+        }
+
+        progressSegment(work, paths.size(),
+                Math.max(2000L, paths.size() * 2L),
+                "Scanning " + paths.size() + " candidate classes ("
+                + batch.size() + " step(s), in-memory)");
+        ExecutorService pool =
+                Executors.newWorkStealingPool(scanThreads());
+        AtomicInteger done = new AtomicInteger();
+        ThreadLocal<BaksmaliOptions> options =
+                new ThreadLocal<BaksmaliOptions>() {
+                    @Override protected BaksmaliOptions initialValue() {
+                        return baksmaliOptions();
+                    }
+                };
+        int skippedLarge = 0;
+        int failed = 0;
+        try {
+            List<Future<BatchResult>> futures = new ArrayList<>();
+            for (String path : paths) {
+                futures.add(pool.submit(new Callable<BatchResult>() {
+                    @Override public BatchResult call() {
+                        try {
+                            Process.setThreadPriority(
+                                    Process.THREAD_PRIORITY_DEFAULT);
+                        } catch (Throwable ignored) {
+                        }
+                        BatchResult result = new BatchResult();
+                        result.file = new File(work.smaliRoot,
+                                path + ".smali");
+                        result.counts = new int[batch.size()];
+                        result.timeouts = new int[batch.size()];
+                        try {
+                            checkAborted(work.deadlineMs);
+                            boolean modified = work.modifiedSmali
+                                    .containsKey(result.file);
+                            String text;
+                            if (modified) {
+                                text = work.modifiedSmali
+                                        .get(result.file);
+                            } else if (result.file.isFile()
+                                    && result.file.length() > 0) {
+                                text = readText(result.file);
+                            } else {
+                                text = disassembleInMemory(
+                                        index.get(path),
+                                        options.get());
+                            }
+                            if (text.length()
+                                    > MAX_WILDCARD_SMALI_BYTES
+                                    && paths.size() > 1
+                                    && !modified) {
+                                result.skippedLarge = true;
+                                return result;
+                            }
+                            boolean changed = false;
+                            for (int i = 0; i < batch.size(); i++) {
+                                BatchStep batchStep = batch.get(i);
+                                if (!batchStep.candidateSet
+                                        .contains(path)) {
+                                    continue;
+                                }
+                                try {
+                                    ApplyResult applied =
+                                            applyMatchReplace(text,
+                                            batchStep.effective, true,
+                                            work.deadlineMs,
+                                            batchStep.compiled);
+                                    if (applied.count > 0) {
+                                        text = applied.text;
+                                        changed = true;
+                                        result.counts[i] =
+                                                applied.count;
+                                    }
+                                } catch (RegexTimeout timeout) {
+                                    result.timeouts[i]++;
+                                }
+                            }
+                            if (changed) result.text = text;
+                        } catch (BuildAborted aborted) {
+                            throw aborted;
+                        } catch (Throwable t) {
+                            result.failed = true;
+                        } finally {
+                            int n = done.incrementAndGet();
+                            if (n % 500 == 0) {
+                                progressAdd(work, 500,
+                                        "Scanning candidates " + n
+                                        + "/" + paths.size());
+                            }
+                        }
+                        return result;
+                    }
+                }));
+            }
+            for (int i = 0; i < paths.size(); i++) {
+                checkAborted(work.deadlineMs);
+                BatchResult result;
+                try {
+                    result = futures.get(i).get();
+                } catch (Exception e) {
+                    if (e.getCause() instanceof BuildAborted) {
+                        throw (BuildAborted) e.getCause();
+                    }
+                    failed++;
+                    continue;
+                }
+                if (result.skippedLarge) skippedLarge++;
+                if (result.failed) failed++;
+                if (result.text != null) {
+                    work.modifiedSmali.put(result.file, result.text);
+                }
+                for (int b = 0; b < batch.size(); b++) {
+                    batch.get(b).replacements += result.counts[b];
+                    batch.get(b).timeouts += result.timeouts[b];
+                }
+            }
+            progressAdd(work, paths.size() % 500,
+                    "Candidate scan complete");
+        } finally {
+            pool.shutdownNow();
+        }
+        if (skippedLarge > 0 || failed > 0) {
+            work.report.add("  scan skipped " + skippedLarge
+                    + " oversized, failed " + failed + " class(es)");
+        }
+        for (BatchStep batchStep : batch) {
+            reportBatchStep(work, batchStep,
+                    batchStep.replacements, batchStep.timeouts,
+                    batchStep.candidateCount, batchStarted);
+        }
+    }
+
+    private static void reportBatchStep(Work work,
+            BatchStep batchStep, int replacements, int timeouts,
+            int candidateCount, long started) {
+        work.report.add("  " + batchStep.step.describe() + ": "
+                + replacements + " replacement(s), "
+                + candidateCount + " candidate class(es), "
+                + (System.currentTimeMillis() - started) + "ms"
+                + (timeouts > 0 ? ", regex timed out on " + timeouts
+                        + " file(s)" : "")
+                + (replacements == 0 ? "  <-- NO MATCH" : ""));
+    }
+
+    /** Precompile a step's pattern once instead of per file. */
+    static Pattern compileStepPattern(LainPatch.Step step,
+                                      boolean dotAll) {
+        try {
+            String match = step.match == null ? "" : step.match;
+            if (match.isEmpty()) return null;
+            return step.regex
+                    ? Pattern.compile(match,
+                            dotAll ? Pattern.DOTALL : 0)
+                    : flexibleLiteralPattern(match);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /**
+     * Apply MATCH_REPLACE to candidate files in parallel
+     * (fallback path). Returns {replacements, regexTimeouts}.
      */
     private static int[] applyToFiles(Work work, List<File> files,
                                       LainPatch.Step effective)
@@ -2142,9 +2786,9 @@ public final class DexOverlayBuilder {
         progressSegment(work, files.size(),
                 Math.max(2000L, files.size() * 2L),
                 "Scanning " + files.size() + " candidate files");
-        int threads = Math.max(1, Math.min(4,
-                Runtime.getRuntime().availableProcessors() / 2));
-        ExecutorService pool = Executors.newFixedThreadPool(threads);
+        Pattern compiled = compileStepPattern(effective, true);
+        ExecutorService pool =
+                Executors.newWorkStealingPool(scanThreads());
         AtomicInteger done = new AtomicInteger();
         try {
             List<Future<ApplyResult>> futures = new ArrayList<>();
@@ -2156,13 +2800,13 @@ public final class DexOverlayBuilder {
                     @Override public ApplyResult call() throws Exception {
                         try {
                             Process.setThreadPriority(
-                                    Process.THREAD_PRIORITY_BACKGROUND);
+                                    Process.THREAD_PRIORITY_DEFAULT);
                         } catch (Throwable ignored) {
                         }
                         String text = content != null ? content
                                 : readText(file);
                         return applyMatchReplace(text, effective,
-                                true, work.deadlineMs);
+                                true, work.deadlineMs, compiled);
                     }
                 }));
             }
@@ -2189,12 +2833,12 @@ public final class DexOverlayBuilder {
                                 + cause.getMessage());
                     }
                 }
-                if (done.incrementAndGet() % 200 == 0) {
-                    progressAdd(work, 200, "Scanning candidates "
+                if (done.incrementAndGet() % 500 == 0) {
+                    progressAdd(work, 500, "Scanning candidates "
                             + done.get() + "/" + files.size());
                 }
             }
-            progressAdd(work, files.size() % 200,
+            progressAdd(work, files.size() % 500,
                     "Candidate scan complete");
             return new int[]{replacements, timeouts};
         } finally {
@@ -2294,6 +2938,15 @@ public final class DexOverlayBuilder {
                                          LainPatch.Step step,
                                          boolean dotAll,
                                          long deadlineMs) {
+        return applyMatchReplace(content, step, dotAll, deadlineMs,
+                null);
+    }
+
+    static ApplyResult applyMatchReplace(String content,
+                                         LainPatch.Step step,
+                                         boolean dotAll,
+                                         long deadlineMs,
+                                         Pattern precompiled) {
         long regexDeadline = Math.min(deadlineMs,
                 System.currentTimeMillis() + REGEX_FILE_TIMEOUT_MS);
         ApplyResult result = new ApplyResult();
@@ -2319,7 +2972,8 @@ public final class DexOverlayBuilder {
             // indented original exactly. Tokens joined by \s+ match
             // any indentation; empty XML elements also match in
             // self-closing or paired form either way round.
-            Matcher matcher = flexibleLiteralPattern(match)
+            Matcher matcher = (precompiled != null ? precompiled
+                    : flexibleLiteralPattern(match))
                     .matcher(new TimedCharSequence(content,
                             regexDeadline));
             StringBuffer buffer = new StringBuffer();
@@ -2335,8 +2989,9 @@ public final class DexOverlayBuilder {
             }
             return result;
         }
-        Matcher matcher = Pattern.compile(match,
-                dotAll ? Pattern.DOTALL : 0).matcher(
+        Matcher matcher = (precompiled != null ? precompiled
+                : Pattern.compile(match,
+                        dotAll ? Pattern.DOTALL : 0)).matcher(
                 new TimedCharSequence(content, regexDeadline));
         StringBuffer buffer = new StringBuffer();
         int count = 0;
