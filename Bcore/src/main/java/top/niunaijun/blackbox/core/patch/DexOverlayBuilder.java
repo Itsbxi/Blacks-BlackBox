@@ -12,8 +12,6 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.RandomAccessFile;
-import java.lang.reflect.Field;
-import java.lang.reflect.Method;
 import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
 import java.nio.channels.OverlappingFileLockException;
@@ -838,7 +836,7 @@ public final class DexOverlayBuilder {
     private static int addAssetPath(Context context, File zip) {
         try {
             Object assets = context.getAssets();
-            Method method = assets.getClass()
+            java.lang.reflect.Method method = assets.getClass()
                     .getMethod("addAssetPath", String.class);
             method.setAccessible(true);
             Object result = method.invoke(assets, zip.getAbsolutePath());
@@ -852,10 +850,10 @@ public final class DexOverlayBuilder {
     private static boolean prependNativeLibraryDir(ClassLoader loader,
                                                    File libDir) {
         try {
-            Field pathListField = findField(loader.getClass(), "pathList");
+            java.lang.reflect.Field pathListField = findField(loader.getClass(), "pathList");
             pathListField.setAccessible(true);
             Object pathList = pathListField.get(loader);
-            Field dirsField = findField(pathList.getClass(),
+            java.lang.reflect.Field dirsField = findField(pathList.getClass(),
                     "nativeLibraryDirectories");
             dirsField.setAccessible(true);
             @SuppressWarnings("unchecked")
@@ -866,10 +864,10 @@ public final class DexOverlayBuilder {
             dirsField.set(pathList, merged);
             // Clear cached native library path elements if present.
             try {
-                Field elementsField = findField(pathList.getClass(),
+                java.lang.reflect.Field elementsField = findField(pathList.getClass(),
                         "nativeLibraryPathElements");
                 elementsField.setAccessible(true);
-                Method make = findMethod(pathList.getClass(),
+                java.lang.reflect.Method make = findMethod(pathList.getClass(),
                         "makePathElements", List.class);
                 make.setAccessible(true);
                 elementsField.set(pathList, make.invoke(pathList, merged));
@@ -2692,7 +2690,7 @@ public final class DexOverlayBuilder {
         }
     }
 
-    private static Field findField(Class<?> clazz, String name)
+    private static java.lang.reflect.Field findField(Class<?> clazz, String name)
             throws NoSuchFieldException {
         Class<?> current = clazz;
         while (current != null) {
@@ -2705,7 +2703,7 @@ public final class DexOverlayBuilder {
         throw new NoSuchFieldException(name);
     }
 
-    private static Method findMethod(Class<?> clazz, String name,
+    private static java.lang.reflect.Method findMethod(Class<?> clazz, String name,
                                      Class<?>... params)
             throws NoSuchMethodException {
         Class<?> current = clazz;
