@@ -3,17 +3,23 @@ package top.niunaijun.blackbox.core.patch;
 import android.app.Activity;
 import android.app.Application;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.util.Log;
+import android.view.View;
 import android.view.Window;
 import android.view.WindowManager;
 
+import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Collections;
 import java.util.Set;
+import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
 
 import io.github.libxposed.api.ModuleXposedInterface;
@@ -30,11 +36,19 @@ import io.github.libxposed.api.ModuleXposedInterface;
  * - Only void/boolean/numeric-returning methods are nopped, so a hook
  *   can never hand the guest a null object it would dereference.
  * - SDK init/initialize/start/configure/connect methods are NEVER
- *   nopped, and neither is any overload taking a listener/callback:
- *   guests commonly gate their splash/startup on the init or load
+ *   nopped: guests commonly gate their splash/startup on the init
  *   callback, so swallowing it hangs the app forever, and ad-view
  *   constructors may throw when their SDK was never initialized.
  *   Let SDKs initialize; block only load/show/log entry points.
+ * - Remove Ads callback overloads (e.g. AdMob InterstitialAd.load
+ *   with an InterstitialAdLoadCallback) are intercepted and failed
+ *   through the guest's own callback, asynchronously on the main
+ *   thread, exactly like a no-fill response: the app continues its
+ *   flow and no ad ever loads. Simply skipping those overloads let
+ *   real ads through; simply nopping them froze splash flows.
+ *   Show calls likewise report dismissal/failure to the stored
+ *   FullScreenContentCallback instead of displaying anything.
+ *   Other patches still never touch callback overloads.
  * - Abstract/interface methods are never hooked (e.g. Vibrator's
  *   abstract vibrate, AppUpdateManager interface): LSPlant hooks on
  *   them are unreliable and can disturb dispatch for every impl.
@@ -140,26 +154,26 @@ public final class UniversalPatch {
         try {
             if (definition == REMOVE_ADS) {
                 return hookTargets(xposed, application.getClassLoader(),
-                        AD_TARGETS);
+                        AD_TARGETS, true);
             }
             if (definition == REMOVE_TRACKING) {
                 return hookTargets(xposed, application.getClassLoader(),
-                        TRACKING_TARGETS);
+                        TRACKING_TARGETS, false);
             }
             if (definition == ALLOW_SCREENSHOTS) {
                 return installAllowScreenshots(xposed);
             }
             if (definition == BLOCK_VIBRATION) {
                 return hookTargets(xposed, application.getClassLoader(),
-                        VIBRATION_TARGETS);
+                        VIBRATION_TARGETS, false);
             }
             if (definition == BLOCK_UPDATE_PROMPTS) {
                 return hookTargets(xposed, application.getClassLoader(),
-                        UPDATE_PROMPT_TARGETS);
+                        UPDATE_PROMPT_TARGETS, false);
             }
             if (definition == DISABLE_HAPTIC) {
                 return hookTargets(xposed, application.getClassLoader(),
-                        HAPTIC_TARGETS);
+                        HAPTIC_TARGETS, false);
             }
             if (definition == KEEP_SCREEN_ON) {
                 return installKeepScreenOn(application);
@@ -185,17 +199,28 @@ public final class UniversalPatch {
     }
 
     private static final Target[] AD_TARGETS = {
-            // Google AdMob
-            new Target("com.google.android.gms.ads.AdView", "loadAd"),
-            new Target("com.google.android.gms.ads.BaseAdView", "loadAd"),
+            // Google AdMob (load/show failed via guest callbacks;
+            // listener setters only record the callback, then proceed)
+            new Target("com.google.android.gms.ads.AdView",
+                    "loadAd", "setAdListener"),
+            new Target("com.google.android.gms.ads.BaseAdView",
+                    "loadAd", "setAdListener"),
+            new Target("com.google.android.gms.ads.AdLoader",
+                    "loadAd", "loadAds"),
             new Target("com.google.android.gms.ads.interstitial.InterstitialAd",
-                    "load", "show"),
+                    "load", "show", "setFullScreenContentCallback"),
             new Target("com.google.android.gms.ads.rewarded.RewardedAd",
-                    "load", "show"),
+                    "load", "show", "setFullScreenContentCallback"),
             new Target("com.google.android.gms.ads.rewardedinterstitial.RewardedInterstitialAd",
-                    "load", "show"),
+                    "load", "show", "setFullScreenContentCallback"),
             new Target("com.google.android.gms.ads.appopen.AppOpenAd",
-                    "load", "show"),
+                    "load", "show", "setFullScreenContentCallback"),
+            new Target("com.google.android.gms.ads.admanager.AdManagerInterstitialAd",
+                    "load", "show", "setFullScreenContentCallback"),
+            new Target("com.google.android.gms.ads.admanager.AdManagerAdView",
+                    "loadAd", "setAdListener"),
+            new Target("com.google.android.gms.ads.nativead.NativeAdView",
+                    "setNativeAd"),
             // Unity Ads / Unity Mediation
             new Target("com.unity3d.ads.UnityAds", "load", "show", "isReady"),
             new Target("com.unity3d.mediation.InterstitialAd", "load", "show"),
@@ -203,9 +228,9 @@ public final class UniversalPatch {
             new Target("com.unity3d.mediation.BannerAd", "load"),
             // AppLovin MAX
             new Target("com.applovin.mediation.ads.MaxInterstitialAd",
-                    "loadAd", "showAd"),
+                    "loadAd", "showAd", "setListener"),
             new Target("com.applovin.mediation.ads.MaxRewardedAd",
-                    "loadAd", "showAd"),
+                    "loadAd", "showAd", "setListener"),
             new Target("com.applovin.mediation.ads.MaxAdView",
                     "loadAd", "startAutoRefresh"),
             new Target("com.applovin.mediation.ads.MaxAppOpenAd",
@@ -217,9 +242,11 @@ public final class UniversalPatch {
                     "isInterstitialReady", "isRewardedVideoAvailable",
                     "loadBanner", "displayBanner"),
             // Meta Audience Network
-            new Target("com.facebook.ads.AdView", "loadAd"),
-            new Target("com.facebook.ads.InterstitialAd", "loadAd", "show"),
-            new Target("com.facebook.ads.RewardedVideoAd", "loadAd", "show"),
+            new Target("com.facebook.ads.AdView", "loadAd", "setAdListener"),
+            new Target("com.facebook.ads.InterstitialAd",
+                    "loadAd", "show", "setAdListener"),
+            new Target("com.facebook.ads.RewardedVideoAd",
+                    "loadAd", "show", "setAdListener"),
             new Target("com.facebook.ads.RewardedInterstitialAd",
                     "loadAd", "show"),
             // Vungle (old + new SDK)
@@ -317,12 +344,14 @@ public final class UniversalPatch {
 
     private static InstallResult hookTargets(ModuleXposedInterface xposed,
                                              ClassLoader loader,
-                                             Target[] targets) {
+                                             Target[] targets,
+                                             boolean failCallbacks) {
         if (xposed == null) {
             return new InstallResult("FAILED: LSPlant unavailable",
                     0, targets.length, 0);
         }
         int hooked = 0;
+        int callbackHooks = 0;
         int classesFound = 0;
         List<String> hookedClasses = new ArrayList<>();
         for (Target target : targets) {
@@ -350,7 +379,10 @@ public final class UniversalPatch {
                 if (NEVER_NOP.contains(method.getName())) continue;
                 if (Modifier.isAbstract(method.getModifiers())) continue;
                 if (!isSafeReturn(method.getReturnType())) continue;
-                if (hasCallbackParam(method)) continue;
+                boolean callback = hasCallbackParam(method);
+                // Only Remove Ads may touch callback overloads, and
+                // only by failing them through the guest callback.
+                if (callback && !failCallbacks) continue;
                 String hookId = "lainbox_universal_"
                         + target.className + "#" + method.getName()
                         + Arrays.toString(method.getParameterTypes());
@@ -358,6 +390,8 @@ public final class UniversalPatch {
                 try {
                     method.setAccessible(true);
                     final Method hookedMethod = method;
+                    final String targetClass = target.className;
+                    final boolean callbackHook = callback;
                     xposed.hook(method)
                             .setId(hookId)
                             .intercept(chain -> {
@@ -371,10 +405,23 @@ public final class UniversalPatch {
                                     args[0] = Boolean.FALSE;
                                     return chain.proceed(args);
                                 }
+                                if (failCallbacks) {
+                                    Object handled = interceptAdCall(
+                                            targetClass, hookedMethod,
+                                            chain.getThisObject(),
+                                            chain.getArgs());
+                                    if (handled != NOT_HANDLED) {
+                                        return handled;
+                                    }
+                                    // Listener setter: recorded above,
+                                    // let the real setter run.
+                                    return chain.proceed();
+                                }
                                 return RuntimePatchEngine
                                         .defaultValue(hookedMethod.getReturnType());
                             });
                     hooked++;
+                    if (callbackHook) callbackHooks++;
                     hookedHere++;
                 } catch (Throwable failure) {
                     HOOKED_IDS.remove(hookId);
@@ -390,7 +437,10 @@ public final class UniversalPatch {
                         + " (" + hookedHere + " method(s))");
             }
         }
-        String summary = hooked + " new hook(s), " + classesFound + "/"
+        String summary = hooked + " new hook(s)"
+                + (callbackHooks > 0
+                        ? " (" + callbackHooks + " callback-fail)" : "")
+                + ", " + classesFound + "/"
                 + targets.length + " SDK class(es) present"
                 + (hookedClasses.isEmpty() ? ""
                         : " [" + String.join(", ", hookedClasses) + "]");
@@ -398,10 +448,298 @@ public final class UniversalPatch {
                 hooked);
     }
 
+    // ---- Remove Ads callback failure --------------------------------
+    // Ad loads are failed through the guest's own callback (like a
+    // no-fill response) instead of being skipped (ads showed) or
+    // nopped silently (splash flows waiting on the callback froze).
+
+    private static final Object NOT_HANDLED = new Object();
+    private static final String BLOCKED_MSG =
+            "Ad blocked by LainBox Remove Ads";
+
+    /** Listener/callback recorded per ad instance by its setter. */
+    private static final java.util.Map<Object, Object> AD_CALLBACKS =
+            Collections.synchronizedMap(new WeakHashMap<>());
+
+    private static volatile Handler mainHandler;
+
+    private static Handler mainHandler() {
+        Handler handler = mainHandler;
+        if (handler == null) {
+            handler = new Handler(Looper.getMainLooper());
+            mainHandler = handler;
+        }
+        return handler;
+    }
+
+    /**
+     * Handle one intercepted ad-SDK call. Returns the value to hand
+     * back to the guest, or NOT_HANDLED for listener setters (the
+     * real setter should still run after recording the callback).
+     */
+    private static Object interceptAdCall(String className, Method method,
+                                          Object thisObject,
+                                          List<Object> args) {
+        String name = method.getName();
+        try {
+            if (isListenerSetter(name)) {
+                Object callback = findCallbackArg(method, args);
+                if (thisObject != null && callback != null) {
+                    AD_CALLBACKS.put(thisObject, callback);
+                }
+                return NOT_HANDLED;
+            }
+            boolean show = name.contains("show") || name.contains("Show")
+                    || name.contains("play") || name.contains("Play")
+                    || name.contains("display") || name.contains("Display");
+            // Banner/native views: hide so no empty ad slot remains.
+            if (thisObject instanceof View) {
+                final View view = (View) thisObject;
+                mainHandler().post(() -> {
+                    try {
+                        view.setVisibility(View.GONE);
+                    } catch (Throwable ignored) {
+                    }
+                });
+            }
+            Object callback = findCallbackArg(method, args);
+            // e.g. RewardedAd.show(activity, earnedRewardListener):
+            // that listener has no failure method, so fall through
+            // to the stored FullScreenContentCallback dismissal.
+            if ((callback == null || !hasFailureMethod(callback, show))
+                    && thisObject != null) {
+                Object stored = AD_CALLBACKS.get(thisObject);
+                if (stored != null) callback = stored;
+            }
+            if (callback != null) {
+                scheduleFailure(callback, show, args);
+            }
+            // No callback to fail: plain nop is safe (nothing waits).
+            return RuntimePatchEngine.defaultValue(method.getReturnType());
+        } catch (Throwable t) {
+            Log.w(TAG, "Remove Ads intercept " + className + "#" + name, t);
+            return RuntimePatchEngine.defaultValue(method.getReturnType());
+        }
+    }
+
+    private static boolean isListenerSetter(String name) {
+        return name.startsWith("set")
+                && (name.contains("Listener") || name.contains("Callback"));
+    }
+
+    /** The listener/callback argument of a call, or null. */
+    private static Object findCallbackArg(Method method, List<Object> args) {
+        Class<?>[] params = method.getParameterTypes();
+        for (int i = 0; i < params.length && i < args.size(); i++) {
+            Object arg = args.get(i);
+            if (arg == null) continue;
+            String paramName = params[i].getName();
+            if (paramName.contains("Listener")
+                    || paramName.contains("Callback")
+                    || (params[i].isInterface()
+                            && !paramName.startsWith("java.")
+                            && !paramName.startsWith("android."))) {
+                return arg;
+            }
+        }
+        return null;
+    }
+
+    private static final String[] LOAD_FAILURE_METHODS = {
+            "onAdFailedToLoad", "onUnityAdsFailedToLoad",
+            "onAdLoadFailed", "onLoadFailed", "onFailedToLoad",
+            "onAdFailed", "onError", "onFailure", "onFailed"};
+    private static final String[] SHOW_FAILURE_METHODS = {
+            // Dismissal first: it is the signal every guest flow
+            // continues on; failed-to-show is only logged by some.
+            "onAdDismissedFullScreenContent", "onUnityAdsShowFailure",
+            "onAdFailedToShowFullScreenContent", "onAdShowFailed",
+            "onShowFailed", "onAdDismissed", "onDismissed",
+            "onError", "onFailure", "onFailed"};
+
+    /**
+     * Invoke the guest callback's failure method on the main thread,
+     * asynchronously: ad SDKs deliver callbacks on main, and posting
+     * (instead of calling inline) avoids re-entering guest code
+     * before its load/show call has even returned.
+     */
+    private static void scheduleFailure(final Object callback,
+                                        final boolean show,
+                                        final List<Object> originalArgs) {
+        final List<Object> snapshot = new ArrayList<>(originalArgs);
+        mainHandler().post(() -> {
+            try {
+                if (!invokeFailure(callback, show, snapshot)) {
+                    Log.w(TAG, "Remove Ads: no failure method on "
+                            + callback.getClass().getName());
+                }
+            } catch (Throwable t) {
+                Log.w(TAG, "Remove Ads failure callback", t);
+            }
+        });
+    }
+
+
+    private static boolean hasFailureMethod(Object callback, boolean show) {
+        String[] wanted = show ? SHOW_FAILURE_METHODS : LOAD_FAILURE_METHODS;
+        for (Class<?> c = callback.getClass(); c != null;
+             c = c.getSuperclass()) {
+            Method[] methods;
+            try {
+                methods = c.getDeclaredMethods();
+            } catch (Throwable ignored) {
+                continue;
+            }
+            for (Method method : methods) {
+                for (String name : wanted) {
+                    if (method.getName().equals(name)
+                            && !Modifier.isAbstract(method.getModifiers())) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean invokeFailure(Object callback, boolean show,
+                                         List<Object> originalArgs) {
+        String[] wanted = show ? SHOW_FAILURE_METHODS : LOAD_FAILURE_METHODS;
+        List<Method> candidates = new ArrayList<>();
+        for (Class<?> c = callback.getClass(); c != null;
+             c = c.getSuperclass()) {
+            try {
+                Collections.addAll(candidates, c.getDeclaredMethods());
+            } catch (Throwable ignored) {
+            }
+        }
+        try {
+            Collections.addAll(candidates,
+                    callback.getClass().getMethods());
+        } catch (Throwable ignored) {
+        }
+        for (String name : wanted) {
+            for (Method candidate : candidates) {
+                if (!candidate.getName().equals(name)) continue;
+                if (Modifier.isAbstract(candidate.getModifiers())) continue;
+                if (Modifier.isStatic(candidate.getModifiers())) continue;
+                try {
+                    Object[] callArgs = buildCallbackArgs(
+                            candidate.getParameterTypes(), originalArgs);
+                    candidate.setAccessible(true);
+                    candidate.invoke(callback, callArgs);
+                    return true;
+                } catch (Throwable t) {
+                    Log.w(TAG, "Remove Ads callback " + name + " failed", t);
+                    // Try the next overload/name rather than giving up:
+                    // a delivered failure is what unblocks the guest.
+                }
+            }
+        }
+        return false;
+    }
+
+    private static Object[] buildCallbackArgs(Class<?>[] params,
+                                              List<Object> originalArgs) {
+        Object[] out = new Object[params.length];
+        boolean usedOriginalString = false;
+        for (int i = 0; i < params.length; i++) {
+            Class<?> param = params[i];
+            if (param == String.class && !usedOriginalString) {
+                // e.g. Unity placementId: echo the guest's own id.
+                for (Object original : originalArgs) {
+                    if (original instanceof String) {
+                        out[i] = original;
+                        usedOriginalString = true;
+                        break;
+                    }
+                }
+                if (out[i] != null) continue;
+            }
+            out[i] = fillArg(param);
+        }
+        return out;
+    }
+
+    /** A plausible value for one callback parameter. */
+    private static Object fillArg(Class<?> param) {
+        if (param == String.class) return BLOCKED_MSG;
+        if (param == int.class || param == Integer.class) return 3;
+        if (param == long.class || param == Long.class) return 0L;
+        if (param == boolean.class || param == Boolean.class) {
+            return Boolean.FALSE;
+        }
+        if (param == float.class || param == Float.class) return 0f;
+        if (param == double.class || param == Double.class) return 0d;
+        if (param.isEnum()) {
+            Object[] constants = param.getEnumConstants();
+            if (constants == null || constants.length == 0) return null;
+            for (Object constant : constants) {
+                String name = ((Enum<?>) constant).name();
+                if (name.contains("UNKNOWN") || name.contains("INTERNAL")
+                        || name.contains("NO_FILL")
+                        || name.contains("ERROR")) {
+                    return constant;
+                }
+            }
+            return constants[0];
+        }
+        if (param.getName().contains("AdError")
+                || param.getName().endsWith("LoadAdError")) {
+            return makeAdError(param);
+        }
+        return null;
+    }
+
+    /**
+     * Construct an SDK error object (AdMob LoadAdError/AdError and
+     * lookalikes) reflectively: widest constructor, code 3 (no-fill),
+     * blocked message, null cause/response info. Guests routinely
+     * dereference the error, so null is only a last resort.
+     */
+    private static Object makeAdError(Class<?> type) {
+        if (type.isInterface()
+                || Modifier.isAbstract(type.getModifiers())) {
+            return null;
+        }
+        Constructor<?>[] constructors;
+        try {
+            constructors = type.getDeclaredConstructors();
+        } catch (Throwable t) {
+            return null;
+        }
+        // Widest constructor first (newer SDKs add cause/responseInfo).
+        java.util.Arrays.sort(constructors, (a, b) ->
+                Integer.compare(b.getParameterCount(),
+                        a.getParameterCount()));
+        for (Constructor<?> constructor : constructors) {
+            try {
+                Class<?>[] params = constructor.getParameterTypes();
+                Object[] args = new Object[params.length];
+                boolean firstString = true;
+                for (int i = 0; i < params.length; i++) {
+                    if (params[i] == String.class) {
+                        args[i] = firstString ? BLOCKED_MSG
+                                : "com.google.android.gms.ads";
+                        firstString = false;
+                    } else {
+                        args[i] = fillArg(params[i]);
+                    }
+                }
+                constructor.setAccessible(true);
+                return constructor.newInstance(args);
+            } catch (Throwable ignored) {
+                // Try the next constructor shape.
+            }
+        }
+        return null;
+    }
+
     /**
      * True if any parameter looks like a listener/callback. Nopping
      * such an overload swallows the callback the guest may be waiting
-     * on (init/load completion), which freezes startup/splash flows.
+     * on (init/load completion), which freezes startup/splash flows;
+     * Remove Ads instead fails it via interceptAdCall.
      * Interface parameters are treated as callbacks: universal targets
      * have no legitimate interface-typed non-callback parameters.
      */
