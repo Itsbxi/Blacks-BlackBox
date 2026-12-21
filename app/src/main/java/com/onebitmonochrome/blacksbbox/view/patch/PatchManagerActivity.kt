@@ -12,6 +12,7 @@ import android.view.ViewGroup
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
@@ -59,7 +60,26 @@ class PatchManagerActivity : BaseActivity() {
 
     @Volatile private var overlayBuilding = false
     private var buildStatusView: TextView? = null
+    private var buildProgressBar: ProgressBar? = null
+    private var buildPercentView: TextView? = null
     private var buildPollJob: Job? = null
+
+    /** Main thread: paint the live 0-100% bar from the builder. */
+    private fun updateBuildProgress() {
+        val progress = DexOverlayBuilder.currentProgress()
+        buildProgressBar?.apply {
+            isIndeterminate = false
+            max = 100
+            this.progress = progress.percent
+        }
+        buildPercentView?.text = when (progress.state) {
+            "done" -> "100% — ${progress.phase}"
+            "cancelled" -> "${progress.percent}% — cancelled"
+            "failed" -> "${progress.percent}% — ${progress.phase}"
+            "skipped" -> "${progress.percent}% — ${progress.phase}"
+            else -> "${progress.percent}% — ${progress.phase}"
+        }
+    }
 
     /** One patch file plus its pre-rendered rule preview lines. */
     private class LoadedPatch(
@@ -304,6 +324,31 @@ class PatchManagerActivity : BaseActivity() {
             )
             buildStatusView = status
             container.addView(status)
+            val percentView = textView(
+                if (overlayBuilding) "0% — Starting overlay build"
+                else "Overlay build progress",
+                14f, bottomPad = 2, bold = true
+            )
+            buildPercentView = percentView
+            container.addView(percentView)
+            val bar = ProgressBar(
+                this, null,
+                android.R.attr.progressBarStyleHorizontal
+            ).apply {
+                max = 100
+                progress = 0
+                isIndeterminate = false
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(14)
+                ).apply { bottomMargin = dp(8) }
+            }
+            buildProgressBar = bar
+            container.addView(bar)
+            if (overlayBuilding ||
+                DexOverlayBuilder.currentProgress().state != "idle"
+            ) {
+                updateBuildProgress()
+            }
             container.addView(Button(this).apply {
                 text = if (overlayBuilding) {
                     "Cancel overlay build"
@@ -319,6 +364,8 @@ class PatchManagerActivity : BaseActivity() {
                         text = "Cancelling…"
                         buildStatusView?.text =
                             "Cancelling… (finishes current dex first)"
+                        buildPercentView?.text =
+                            "${DexOverlayBuilder.currentProgress().percent}% — cancelling…"
                         return@setOnClickListener
                     }
                     overlayBuilding = true
@@ -326,21 +373,33 @@ class PatchManagerActivity : BaseActivity() {
                     text = "Building overlay…"
                     buildStatusView?.text =
                         "Building overlay in background…"
+                    buildProgressBar?.progress = 0
+                    buildPercentView?.text =
+                        "0% — Starting overlay build"
                     // Throttled progress poll: tail of overlay log
                     // only, never a full screen rebuild.
                     buildPollJob?.cancel()
                     buildPollJob = lifecycleScope.launch {
+                        var tick = 0
                         while (isActive && overlayBuilding) {
-                            delay(2000)
-                            val tail = withContext(Dispatchers.IO) {
-                                PatchStore.readOverlayLog(userId, packageName)
-                                    .lineSequence()
-                                    .filter { it.isNotBlank() }
-                                    .lastOrNull() ?: ""
-                            }
-                            if (overlayBuilding && tail.isNotEmpty()) {
-                                buildStatusView?.text =
-                                    "Building overlay… $tail"
+                            delay(500)
+                            if (!overlayBuilding) break
+                            // Live bar: builder percent is monotonic
+                            // 0-100 with time interpolation inside
+                            // long disassembly/assembly segments.
+                            updateBuildProgress()
+                            if (++tick % 4 == 0) {
+                                val tail = withContext(Dispatchers.IO) {
+                                    PatchStore.readOverlayLog(
+                                        userId, packageName
+                                    ).lineSequence()
+                                        .filter { it.isNotBlank() }
+                                        .lastOrNull() ?: ""
+                                }
+                                if (overlayBuilding && tail.isNotEmpty()) {
+                                    buildStatusView?.text =
+                                        "Building overlay… $tail"
+                                }
                             }
                         }
                     }
@@ -366,6 +425,7 @@ class PatchManagerActivity : BaseActivity() {
                         } finally {
                             overlayBuilding = false
                             buildPollJob?.cancel()
+                            updateBuildProgress()
                         }
                         if (!isFinishing && !isDestroyed) refresh()
                     }

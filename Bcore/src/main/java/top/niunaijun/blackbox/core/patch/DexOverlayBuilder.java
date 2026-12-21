@@ -109,6 +109,97 @@ public final class DexOverlayBuilder {
         return BUILDING.get();
     }
 
+    /** Live overlay-build progress for the Patch Files bar.
+     *  percent is 0-100, monotonic within one build, 100 only on
+     *  done/cache-hit. state: idle|building|done|cancelled|
+     *  failed|skipped. phase is a short human label. */
+    public static final class BuildProgress {
+        public final int percent;
+        public final String phase;
+        public final String state;
+
+        BuildProgress(int percent, String phase, String state) {
+            this.percent = percent;
+            this.phase = phase;
+            this.state = state;
+        }
+    }
+
+    // Completed-work percent plus an in-flight segment that is
+    // time-interpolated (baksmali/assembly have no per-item
+    // callback, so the bar creeps toward the segment end instead
+    // of freezing, then snaps to the real value on completion).
+    private static volatile int progressBasePercent;
+    private static volatile int progressSegmentEndPercent;
+    private static volatile long progressSegmentStartMs;
+    private static volatile long progressSegmentExpectedMs;
+    private static volatile String progressPhase = "";
+    private static volatile String progressState = "idle";
+    private static volatile int progressShownPercent;
+
+    public static BuildProgress currentProgress() {
+        int percent = progressBasePercent;
+        if ("building".equals(progressState)
+                && progressSegmentExpectedMs > 0
+                && progressSegmentEndPercent > percent) {
+            long elapsed = System.currentTimeMillis()
+                    - progressSegmentStartMs;
+            double fraction = Math.min(0.95,
+                    (double) elapsed / progressSegmentExpectedMs);
+            percent = percent + (int) Math.round(
+                    (progressSegmentEndPercent - percent) * fraction);
+        }
+        percent = Math.max(0, Math.min(100, percent));
+        // Never backwards within a build.
+        if ("building".equals(progressState)) {
+            percent = Math.max(percent, progressShownPercent);
+            progressShownPercent = percent;
+        }
+        return new BuildProgress(percent, progressPhase, progressState);
+    }
+
+    static int percentFor(double doneUnits, double totalUnits,
+                          int lastPercent) {
+        if (totalUnits <= 0) return Math.max(0, lastPercent);
+        int percent = (int) Math.floor(
+                100.0 * doneUnits / totalUnits);
+        percent = Math.max(0, Math.min(99, percent));
+        return Math.max(percent, Math.min(99, lastPercent));
+    }
+
+    private static synchronized void setProgress(int basePercent,
+                                                 int segmentEndPercent,
+                                                 long segmentExpectedMs,
+                                                 String phase,
+                                                 String state) {
+        if ("building".equals(state)
+                && "building".equals(progressState)) {
+            basePercent = Math.max(basePercent, progressBasePercent);
+        }
+        progressBasePercent = Math.max(0,
+                Math.min(100, basePercent));
+        progressSegmentEndPercent = Math.max(progressBasePercent,
+                Math.min(100, segmentEndPercent));
+        progressSegmentStartMs = System.currentTimeMillis();
+        progressSegmentExpectedMs = segmentExpectedMs;
+        progressPhase = phase == null ? "" : phase;
+        progressState = state;
+        if (!"building".equals(state)) {
+            progressShownPercent = progressBasePercent;
+        }
+    }
+
+    private static void progressReset(String phase) {
+        progressShownPercent = 0;
+        setProgress(0, 3, 3000L, phase, "building");
+    }
+
+    private static void progressFinish(String phase, String state) {
+        int percent = "done".equals(state) ? 100
+                : currentProgress().percent;
+        setProgress(percent, percent, 0L, phase, state);
+    }
+
     /** Cooperative cancel for "Build overlay now"; checked between
      *  steps/files and inside regex matching. Baksmali itself is
      *  not interruptible, so cancel lands after the current dex. */
@@ -253,6 +344,7 @@ public final class DexOverlayBuilder {
                 stepCount += entry.steps.size();
             }
             if (patches.isEmpty()) return;
+            progressReset("Starting overlay build");
             CANCEL_REQUESTED.set(false);
             BUILDING.set(true);
             buildingMarked = true;
@@ -267,6 +359,8 @@ public final class DexOverlayBuilder {
                     String.join("\n", report) + "\nBuilding overlay (first launch"
                     + " can take a while)...");
             if (!VirtualRootManager.isEnabledSafe(userId, packageName)) {
+                progressFinish("Skipped: Virtual Root not enabled",
+                        "skipped");
                 report.add("SKIPPED script: Virtual Root not enabled");
                 finish(userId, packageName, report);
                 return;
@@ -296,6 +390,9 @@ public final class DexOverlayBuilder {
                 }
             }
         } catch (Throwable t) {
+            if ("building".equals(progressState)) {
+                progressFinish("Build failed", "failed");
+            }
             Log.e(TAG, "Patch script failed for " + packageName, t);
             report.add("Script FAILED: " + t.getClass().getSimpleName()
                     + ": " + t.getMessage());
@@ -441,6 +538,8 @@ public final class DexOverlayBuilder {
             // Another process is still building and there is no
             // completed cache to fall back on. Never build the same
             // cache concurrently.
+            progressFinish("Another process is building the overlay",
+                    "skipped");
             if (apply) {
                 report.add("SKIPPED overlay: another process is"
                         + " building it; launching unpatched this"
@@ -453,6 +552,7 @@ public final class DexOverlayBuilder {
             return;
         }
         if (marker.isFile() && !diffMissing) {
+            progressFinish("Overlay cache ready", "done");
             report.add("Overlay cache hit: " + cacheDir.getName()
                     + " (engine v" + ENGINE_VERSION + ")");
             restoreManifestDiff(appDir, cacheDir, report);
@@ -469,6 +569,8 @@ public final class DexOverlayBuilder {
             // A previous launch build timed out/was cancelled.
             // Do not re-hang every launch: run unpatched until the
             // user explicitly rebuilds from Patch Files.
+            progressFinish("Skipped: previous build timed out",
+                    "skipped");
             report.add("SKIPPED overlay: previous overlay build"
                     + " timed out or was cancelled; launching"
                     + " unpatched. Use Build overlay now in Patch"
@@ -478,6 +580,8 @@ public final class DexOverlayBuilder {
             // A previous launch died mid-build (OOM/crash). Do not
             // loop crashing the guest: launch unpatched and say so.
             // "Build overlay now" in Patch Files clears this.
+            progressFinish("Skipped: previous build crashed",
+                    "skipped");
             report.add("SKIPPED overlay: previous build crashed;"
                     + " launching unpatched. Use Build overlay now"
                     + " in Patch Files to retry with a visible log.");
@@ -503,6 +607,12 @@ public final class DexOverlayBuilder {
                             aborted.getMessage());
                 } catch (Throwable ignored) {
                 }
+                progressFinish("cancelled by user".equals(
+                        aborted.getMessage()) ? "Build cancelled"
+                        : "Build stopped: " + aborted.getMessage(),
+                        "cancelled by user".equals(
+                                aborted.getMessage())
+                                ? "cancelled" : "failed");
                 report.add("Overlay build ABORTED: "
                         + aborted.getMessage()
                         + (apply ? "; launching unpatched. Use Build"
@@ -528,6 +638,10 @@ public final class DexOverlayBuilder {
             new File(appDir, ATTEMPTS_FILE).delete();
             report.add("Overlay built only (not applied);"
                     + " launch the app to use it.");
+        }
+        if ("building".equals(progressState)) {
+            progressFinish(apply ? "Overlay applied"
+                    : "Overlay build complete", "done");
         }
     }
 
@@ -772,6 +886,9 @@ public final class DexOverlayBuilder {
         int userId;
         long deadlineMs;
         long lastProgressFlushMs;
+        double progressTotalUnits;
+        double progressDoneUnits;
+        int progressLastPercent;
         Map<String, List<String>> dexClassPaths = new HashMap<>();
         Set<String> guestClasses;
         Set<String> guestEntries;
@@ -791,6 +908,101 @@ public final class DexOverlayBuilder {
         }
     }
 
+    /** Advance completed work; percent derived from the upfront
+     *  estimate (steps + dex classes + scan files), monotonic. */
+    private static void progressAdd(Work work, double units,
+                                    String phase) {
+        work.progressDoneUnits += units;
+        int percent = percentFor(work.progressDoneUnits,
+                work.progressTotalUnits, work.progressLastPercent);
+        work.progressLastPercent = percent;
+        setProgress(percent, percent, 0L, phase, "building");
+    }
+
+    /** Start a long segment (disassembly/assembly/scan) whose
+     *  units are credited on completion; until then the bar
+     *  time-interpolates toward the segment end. */
+    private static void progressSegment(Work work, double units,
+                                        long expectedMs,
+                                        String phase) {
+        int base = percentFor(work.progressDoneUnits,
+                work.progressTotalUnits, work.progressLastPercent);
+        int end = percentFor(work.progressDoneUnits + units,
+                work.progressTotalUnits, base);
+        work.progressLastPercent = base;
+        setProgress(base, end, Math.max(1000L, expectedMs),
+                phase, "building");
+    }
+
+    /** Upfront work estimate so percent is real, not fake:
+     *  fixed overhead (extract/needs/manifest/assembly/zip) +
+     *  per-step base + disassembly classes (once) + one scan of
+     *  every class per wildcard/smali step. Dex class lists are
+     *  cached here and reused by disassembly/needs checks. */
+    private static void estimateProgressTotal(Work work,
+                                              List<PatchSteps> patches) {
+        int steps0 = 0;
+        boolean needsClasses = false;
+        for (PatchSteps patch : patches) {
+            for (LainPatch.Step step : patch.steps) {
+                steps0++;
+                String t = step.target == null ? ""
+                        : step.target.replace('\\', '/');
+                if (t.contains("smali")
+                        || "LAUNCHER_ACTIVITIES".equals(step.type)
+                        || "ACTIVITIES".equals(step.type)) {
+                    needsClasses = true;
+                }
+            }
+        }
+        long totalClasses = 0;
+        for (File dexFile : needsClasses ? work.guestDexFiles
+                : java.util.Collections.<File>emptyList()) {
+            try {
+                List<String> paths = work.dexClassPaths.get(
+                        dexFile.getName());
+                if (paths == null) {
+                    DexFile dex = DexFileFactory.loadDexFile(dexFile,
+                            Opcodes.forApi(28));
+                    paths = new ArrayList<>();
+                    for (ClassDef classDef : dex.getClasses()) {
+                        String type = classDef.getType();
+                        paths.add(type.substring(1,
+                                type.length() - 1));
+                    }
+                    work.dexClassPaths.put(dexFile.getName(), paths);
+                }
+                totalClasses += paths.size();
+            } catch (Throwable ignored) {
+                totalClasses += 1000;
+            }
+        }
+        int steps = 0;
+        int scanSteps = 0;
+        boolean disassembly = false;
+        for (PatchSteps patch : patches) {
+            for (LainPatch.Step step : patch.steps) {
+                steps++;
+                String target = step.target == null ? ""
+                        : step.target.replace('\\', '/');
+                if ("LAUNCHER_ACTIVITIES".equals(step.type)
+                        || "ACTIVITIES".equals(step.type)) {
+                    scanSteps++;
+                    disassembly = true;
+                } else if (target.contains("smali")) {
+                    scanSteps++;
+                    disassembly = true;
+                }
+            }
+        }
+        work.progressTotalUnits = 120.0 + steps * 10.0
+                + (disassembly ? totalClasses : 0)
+                + scanSteps * (double) Math.max(totalClasses, 1);
+        work.report.add("  progress estimate: " + totalClasses
+                + " guest class(es), " + steps + " step(s), "
+                + scanSteps + " smali scan(s)");
+    }
+
     private static void build(ApplicationInfo info, File appDir,
                               File cacheDir, List<PatchSteps> patches,
                               List<String> report, String packageName,
@@ -808,11 +1020,16 @@ public final class DexOverlayBuilder {
         File workDir = new File(cacheDir, "work");
         work.smaliRoot = new File(workDir, "smali");
         work.smaliRoot.mkdirs();
+        progressSegment(work, 20, 5000L, "Extracting guest dex");
         work.guestDexFiles = extractGuestDex(info, workDir, report);
+        estimateProgressTotal(work, patches);
+        progressAdd(work, 20, "Checking patch needs");
 
         for (PatchSteps patch : patches) {
             checkAborted(deadlineMs);
             progress(work, "Patch '" + patch.info.name + "':");
+            progressSegment(work, 10, 5000L,
+                    "Checking needs: " + patch.info.name);
             if (patch.universal != null) {
                 PatchSteps filtered = new PatchSteps();
                 filtered.info = patch.info;
@@ -827,6 +1044,7 @@ public final class DexOverlayBuilder {
                 executeSteps(work, filtered);
             }
         }
+        progressAdd(work, 20, "Writing manifest diff");
         if (work.manifestPatched != null) {
             report.add("  " + ManifestPatch.storeDiff(appDir, packageName,
                     work.manifestOriginal, work.manifestPatched));
@@ -860,6 +1078,10 @@ public final class DexOverlayBuilder {
         if (!inputs.isEmpty()) {
             progress(work, "Assembling overlay dex from "
                     + inputs.size() + " class(es)...");
+            progressSegment(work, 60,
+                    Math.max(3000L, inputs.size() * 20L),
+                    "Assembling overlay dex (" + inputs.size()
+                            + " classes)");
             cacheDir.mkdirs();
             File overlayDex = new File(cacheDir, "overlay.dex");
             SmaliOptions options = new SmaliOptions();
@@ -867,6 +1089,7 @@ public final class DexOverlayBuilder {
             options.apiLevel = 28;
             options.verboseErrors = true;
             boolean ok = Smali.assemble(options, inputs);
+            progressAdd(work, 60, "Overlay dex assembled");
             report.add("Assembled overlay dex from " + inputs.size()
                     + " class(es) (" + work.modifiedSmali.size()
                     + " modified, " + work.addedSmali.size()
@@ -886,12 +1109,14 @@ public final class DexOverlayBuilder {
                     zip.closeEntry();
                 }
             }
+            progressAdd(work, 20, "Writing overlay assets");
             report.add("Overlay assets zip: " + work.overlayEntries.size()
                     + " entr(ies)");
         }
         // Replay these lines on a cache hit so the log still proves
         // what the cached overlay contains.
         cacheDir.mkdirs();
+        progressAdd(work, 20, "Finishing overlay build");
         writeText(new File(cacheDir, "build-summary.txt"),
                 String.join("\n",
                         report.subList(reportStart, report.size())));
@@ -1089,6 +1314,8 @@ public final class DexOverlayBuilder {
             checkAborted(work.deadlineMs);
             progress(work, "  step " + (pc + 1) + "/" + steps.size()
                     + ": " + step.describe());
+            progressSegment(work, 10, 10000L, "Step " + (pc + 1)
+                    + "/" + steps.size() + ": " + step.describe());
             int next = pc + 1;
             try {
             switch (step.type) {
@@ -1149,6 +1376,8 @@ public final class DexOverlayBuilder {
                         + " (" + stepFailure.getClass().getSimpleName()
                         + ": " + stepFailure.getMessage() + ")");
             }
+            progressAdd(work, 10, "Step " + (pc + 1) + "/"
+                    + steps.size() + " done");
             pc = next;
         }
     }
@@ -1277,9 +1506,14 @@ public final class DexOverlayBuilder {
         String anchor = literalAnchor(effective);
         for (File file : smaliFiles) {
             checkAborted(work.deadlineMs);
-            if (++scanned % 2000 == 0) {
-                progress(work, "  scanning activity classes "
-                        + scanned + "/" + smaliFiles.size() + "...");
+            if (++scanned % 200 == 0) {
+                progressAdd(work, 200, "Scanning activity classes "
+                        + scanned + "/" + smaliFiles.size());
+                if (scanned % 2000 == 0) {
+                    progress(work, "  scanning activity classes "
+                            + scanned + "/" + smaliFiles.size()
+                            + "...");
+                }
             }
             // Head-only check: reading every class in full just to
             // find .super was a major freeze contributor.
@@ -1305,6 +1539,8 @@ public final class DexOverlayBuilder {
             work.report.add("  regex timed out on " + regexTimeouts
                     + " activity file(s), skipped");
         }
+        progressAdd(work, scanned % 200,
+                "Activity scan complete");
         work.report.add("  " + step.describe() + ": " + replacements
                 + " replacement(s) in " + activities + " activity class(es)"
                 + (replacements == 0 ? "  <-- NO MATCH" : ""));
@@ -1341,12 +1577,20 @@ public final class DexOverlayBuilder {
             String anchor = literalAnchor(effective);
             progress(work, "  scanning " + files.size()
                     + " smali file(s) for " + step.describe() + "...");
+            progressSegment(work, files.size(),
+                    Math.max(3000L, files.size() * 2L),
+                    "Scanning " + files.size() + " smali files");
             for (File file : files) {
                 checkAborted(work.deadlineMs);
-                if (++scanned % 2000 == 0) {
-                    progress(work, "  scanned " + scanned + "/"
-                            + files.size() + " smali file(s), "
-                            + replacements + " replacement(s) so far...");
+                if (++scanned % 200 == 0) {
+                    progressAdd(work, 200, "Scanning smali "
+                            + scanned + "/" + files.size());
+                    if (scanned % 2000 == 0) {
+                        progress(work, "  scanned " + scanned + "/"
+                                + files.size() + " smali file(s), "
+                                + replacements
+                                + " replacement(s) so far...");
+                    }
                 }
                 if (wildcard && file.length() > MAX_WILDCARD_SMALI_BYTES
                         && !work.modifiedSmali.containsKey(file)) {
@@ -1369,6 +1613,7 @@ public final class DexOverlayBuilder {
                     regexTimeouts++;
                 }
             }
+            progressAdd(work, scanned % 200, "Smali scan complete");
             work.report.add("  " + step.describe() + ": " + replacements
                     + " replacement(s) in " + files.size() + " file(s)"
                     + (skippedLarge > 0 ? ", skipped " + skippedLarge
@@ -1622,6 +1867,10 @@ public final class DexOverlayBuilder {
             progress(work, "  disassembling " + dexFile.getName()
                     + " (" + classPaths.size() + " classes; wildcard"
                     + " targets need the whole dex)...");
+            progressSegment(work, classPaths.size(),
+                    Math.max(5000L, classPaths.size() * 3L),
+                    "Disassembling " + dexFile.getName() + " ("
+                            + classPaths.size() + " classes)");
             BaksmaliOptions options = new BaksmaliOptions();
             options.deodex = false;
             options.implicitReferences = false;
@@ -1638,6 +1887,8 @@ public final class DexOverlayBuilder {
             boolean ok = Baksmali.disassembleDexFile(dex, work.smaliRoot,
                     1, options);
             checkAborted(work.deadlineMs);
+            progressAdd(work, classPaths.size(),
+                    "Disassembled " + dexFile.getName());
             work.report.add("  Disassembled " + dexFile.getName()
                     + ": " + ok);
             work.disassembled.add(dexFile.getName());

@@ -351,4 +351,14 @@ public class LainPatchTest {
         assertTrue(skip.contains(patch.steps.get(2)));
         assertTrue(skip.contains(patch.steps.get(4)));
     }
+
+    @Test
+    public void overlayProgressPercentMonotonic() {
+        assertEquals(0, DexOverlayBuilder.percentFor(0, 1000, 0));
+        assertEquals(25, DexOverlayBuilder.percentFor(250, 1000, 0));
+        // Never backwards, never 100 before done.
+        assertEquals(25, DexOverlayBuilder.percentFor(100, 1000, 25));
+        assertEquals(99, DexOverlayBuilder.percentFor(5000, 1000, 25));
+        assertEquals(10, DexOverlayBuilder.percentFor(5, 0, 10));
+    }
 }
