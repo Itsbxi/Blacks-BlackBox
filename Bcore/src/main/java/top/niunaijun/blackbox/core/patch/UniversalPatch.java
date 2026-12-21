@@ -71,23 +71,260 @@ import io.github.libxposed.api.ModuleXposedInterface;
 public final class UniversalPatch {
     private static final String TAG = "LainPatch";
 
+    /**
+     * One thing a universal patch needs from / provides to a guest.
+     * A definition declares its needs once; the engine checks what
+     * the guest actually has (classes in its dexes, text in its
+     * decoded manifest) and applies only the parts that fit, logging
+     * each applied/skipped need. This is how a universal patch can
+     * carry the same payloads a patch file would (smali, added
+     * files/assets, manifest edits, an extra dex) without assuming
+     * every guest ships the target SDK.
+     */
+    public static final class Need {
+        public enum Kind {
+            /** Runtime LSPlant hooks (installed by install()). */
+            HOOKS,
+            /** MATCH_REPLACE on guest smali via the dex overlay. */
+            SMALI_OVERLAY,
+            /** A new .smali class assembled into the overlay dex. */
+            ADDED_SMALI,
+            /** A new file/asset in the overlay assets zip. */
+            ADDED_FILE,
+            /** MATCH_REPLACE on the decoded AndroidManifest.xml. */
+            MANIFEST,
+            /** An extra dex injected into the guest classloader. */
+            DEX
+        }
+
+        public final Kind kind;
+        public final String description;
+        /** All must exist in the guest dexes (empty = no gate). */
+        public final String[] requiredClasses;
+        /** At least one must exist (empty = no gate). */
+        public final String[] anyOfClasses;
+        /** For MANIFEST: text that must appear in decoded manifest. */
+        public final String requiredManifestText;
+        public final String target;
+        public final String match;
+        public final String replace;
+        public final boolean regex;
+        public final String sourceName;
+        /** Inline payload for ADDED_SMALI / ADDED_FILE / DEX. */
+        public final byte[] content;
+
+        private Need(Kind kind, String description,
+                     String[] requiredClasses, String[] anyOfClasses,
+                     String requiredManifestText, String target,
+                     String match, String replace, boolean regex,
+                     String sourceName, byte[] content) {
+            this.kind = kind;
+            this.description = description;
+            this.requiredClasses = requiredClasses == null
+                    ? new String[0] : requiredClasses;
+            this.anyOfClasses = anyOfClasses == null
+                    ? new String[0] : anyOfClasses;
+            this.requiredManifestText = requiredManifestText;
+            this.target = target == null ? "" : target;
+            this.match = match == null ? "" : match;
+            this.replace = replace == null ? "" : replace;
+            this.regex = regex;
+            this.sourceName = sourceName == null ? "" : sourceName;
+            this.content = content;
+        }
+
+        public boolean isOverlay() {
+            return kind != Kind.HOOKS;
+        }
+
+        public static Need hooks(String description,
+                                 String... anyOfClasses) {
+            return new Need(Kind.HOOKS, description, null, anyOfClasses,
+                    null, "", "", "", false, "", null);
+        }
+
+        public static Need smaliOverlay(String description, String target,
+                                        String match, String replace,
+                                        boolean regex,
+                                        String... requiredClasses) {
+            return new Need(Kind.SMALI_OVERLAY, description,
+                    requiredClasses, null, null, target, match, replace,
+                    regex, "", null);
+        }
+
+        public static Need addedSmali(String description, String target,
+                                      String smaliContent,
+                                      String... anyOfClasses) {
+            return new Need(Kind.ADDED_SMALI, description, null,
+                    anyOfClasses, null, target, "", "", false,
+                    target, utf8(smaliContent));
+        }
+
+        public static Need addedFile(String description, String target,
+                                     String textContent,
+                                     String... anyOfClasses) {
+            return new Need(Kind.ADDED_FILE, description, null,
+                    anyOfClasses, null, target, "", "", false,
+                    target, utf8(textContent));
+        }
+
+        public static Need manifest(String description,
+                                    String requiredManifestText,
+                                    String match, String replace,
+                                    boolean regex) {
+            return new Need(Kind.MANIFEST, description, null, null,
+                    requiredManifestText, "AndroidManifest.xml", match,
+                    replace, regex, "", null);
+        }
+
+        public static Need dex(String description, String sourceName,
+                               byte[] dexBytes, String... anyOfClasses) {
+            return new Need(Kind.DEX, description, null, anyOfClasses,
+                    null, "", "", "", false, sourceName, dexBytes);
+        }
+
+        private static byte[] utf8(String text) {
+            return text == null ? new byte[0]
+                    : text.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        }
+    }
+
     public static final class Definition {
         public final String id;
         public final String title;
         public final String description;
+        /** Bump when needs/payload change; part of overlay cache key. */
+        public final int version;
+        public final List<Need> needs;
 
         Definition(String id, String title, String description) {
+            this(id, title, description, 1, Collections.<Need>emptyList());
+        }
+
+        Definition(String id, String title, String description,
+                   int version, List<Need> needs) {
             this.id = id;
             this.title = title;
             this.description = description;
+            this.version = version;
+            this.needs = needs == null
+                    ? Collections.<Need>emptyList()
+                    : Collections.unmodifiableList(new ArrayList<>(needs));
+        }
+
+        public boolean hasOverlayNeeds() {
+            for (Need need : needs) {
+                if (need.isOverlay()) return true;
+            }
+            return false;
+        }
+
+        /** Short "needs: hooks, manifest, added smali" line for UI/log. */
+        public String needsSummary() {
+            if (needs.isEmpty()) return "";
+            List<String> kinds = new ArrayList<>();
+            for (Need need : needs) {
+                String label = need.kind.name().toLowerCase(
+                        java.util.Locale.ROOT).replace('_', ' ');
+                if (!kinds.contains(label)) kinds.add(label);
+            }
+            return "Needs: " + String.join(", ", kinds)
+                    + " (applied only if this app has the target)";
+        }
+
+        /**
+         * Overlay needs as ordinary LainPatch steps, so the existing
+         * DexOverlayBuilder (cache, lock, timeout, manifest diff,
+         * asset/dex injection) runs them exactly like a patch file.
+         * Detection/gating happens in DexOverlayBuilder per guest.
+         */
+        public List<LainPatch.Step> overlaySteps() {
+            List<LainPatch.Step> steps = new ArrayList<>();
+            for (Need need : needs) {
+                if (!need.isOverlay()) continue;
+                LainPatch.Step step = new LainPatch.Step();
+                step.name = id + ": " + need.description;
+                step.target = need.target;
+                step.match = need.match;
+                step.replace = need.replace;
+                step.regex = need.regex;
+                step.source = need.sourceName;
+                step.universalNeed = need;
+                step.type = (need.kind == Need.Kind.SMALI_OVERLAY
+                        || need.kind == Need.Kind.MANIFEST)
+                        ? "MATCH_REPLACE" : "ADD_FILES";
+                steps.add(step);
+            }
+            return steps;
+        }
+
+        /** Stable material for the overlay cache key. */
+        public String cacheMaterial() {
+            StringBuilder sb = new StringBuilder();
+            sb.append("universal:").append(id).append(":v").append(version);
+            for (Need need : needs) {
+                sb.append('|').append(need.kind).append(':')
+                        .append(need.description).append(':')
+                        .append(need.target).append(':')
+                        .append(need.match).append(':')
+                        .append(need.replace).append(':')
+                        .append(need.regex).append(':')
+                        .append(need.sourceName).append(':')
+                        .append(need.content == null ? 0
+                                : need.content.length).append(':')
+                        .append(need.content == null ? 0
+                                : Arrays.hashCode(need.content));
+            }
+            return sb.toString();
         }
     }
 
+    // Proof of the needs model: Remove Ads declares hooks plus the
+    // overlay payloads it can use. The engine checks the guest:
+    // manifest need applies only if the decoded manifest really
+    // declares AdActivity; added smali/asset only if an ad SDK
+    // class is in the guest dexes. Guests without ads get none of
+    // the overlay parts and no overlay build cost beyond detection.
     public static final Definition REMOVE_ADS = new Definition(
             "remove_ads", "Remove Ads",
             "Block AdMob, Unity Ads, AppLovin, IronSource, Facebook, "
                     + "Vungle, Chartboost, InMobi, Pangle and other ad "
-                    + "SDKs from loading or showing ads.");
+                    + "SDKs from loading or showing ads.",
+            2, Arrays.asList(
+                    Need.hooks("ad SDK load/show hooks",
+                            "com.google.android.gms.ads.AdView",
+                            "com.unity3d.ads.UnityAds",
+                            "com.facebook.ads.InterstitialAd"),
+                    Need.manifest("remove AdMob AdActivity from manifest",
+                            "com.google.android.gms.ads.AdActivity",
+                            "\\s*<activity[^>]*android:name=\""
+                                    + "com\\.google\\.android\\.gms"
+                                    + "\\.ads\\.AdActivity\"[^>]*"
+                                    + "(/>|>[\\s\\S]*?</activity>)",
+                            "", true),
+                    Need.addedSmali("LainBox ad no-op helper class",
+                            "smali/com/lainbox/universal/AdNoop.smali",
+                            ".class public final Lcom/lainbox/universal/AdNoop;\n"
+                                    + ".super Ljava/lang/Object;\n\n"
+                                    + ".method public constructor <init>()V\n"
+                                    + "    .locals 0\n"
+                                    + "    invoke-direct {p0}, "
+                                    + "Ljava/lang/Object;-><init>()V\n"
+                                    + "    return-void\n"
+                                    + ".end method\n\n"
+                                    + ".method public static nothing()V\n"
+                                    + "    .locals 0\n"
+                                    + "    return-void\n"
+                                    + ".end method\n",
+                            "com.google.android.gms.ads.AdView",
+                            "com.unity3d.ads.UnityAds",
+                            "com.facebook.ads.InterstitialAd"),
+                    Need.addedFile("Remove Ads marker asset",
+                            "assets/lainbox/remove_ads.txt",
+                            "LainBox Remove Ads universal patch active\n",
+                            "com.google.android.gms.ads.AdView",
+                            "com.unity3d.ads.UnityAds",
+                            "com.facebook.ads.InterstitialAd")));
     public static final Definition REMOVE_TRACKING = new Definition(
             "remove_tracking", "Remove Tracking",
             "Stop Firebase Analytics, AppsFlyer, Adjust, Amplitude, "

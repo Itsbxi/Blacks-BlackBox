@@ -274,7 +274,10 @@ class PatchManagerActivity : BaseActivity() {
             container.addView(patchRow(loaded))
         }
 
-        if (data.patches.any { it.info.enabled }) {
+        val universalOverlay = data.universalEnabled.any { id ->
+            UniversalPatch.byId(id)?.hasOverlayNeeds() == true
+        }
+        if (data.patches.any { it.info.enabled } || universalOverlay) {
             val status = textView(
                 if (overlayBuilding) {
                     "Building overlay in background… UI stays usable. " +
@@ -453,6 +456,12 @@ class PatchManagerActivity : BaseActivity() {
         row.addView(textView(
             definition.description, 13f, bottomPad = 4, startPad = 36
         ))
+        val needs = definition.needsSummary()
+        if (needs.isNotEmpty()) {
+            row.addView(textView(
+                needs, 12f, bottomPad = 4, startPad = 36
+            ))
+        }
         return row
     }
 

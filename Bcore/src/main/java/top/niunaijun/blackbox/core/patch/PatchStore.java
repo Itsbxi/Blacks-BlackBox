@@ -479,6 +479,16 @@ public final class PatchStore {
         try (FileOutputStream out = new FileOutputStream(file)) {
             props.store(out, "LainBox universal patches");
         }
+        // Overlay-need universal patches contribute to the manifest
+        // diff / overlay cache. Drop the diff on toggle so turning
+        // one off cannot leave its manifest changes behind when no
+        // other patch remains to rebuild; the next overlay build
+        // regenerates it from whatever is still enabled.
+        UniversalPatch.Definition definition = UniversalPatch.byId(patchId);
+        if (definition != null && definition.hasOverlayNeeds()) {
+            new File(appDir(userId, packageName),
+                    ManifestPatch.FILE_NAME).delete();
+        }
     }
 
     // Kept for callers that prefer arrays over lists.

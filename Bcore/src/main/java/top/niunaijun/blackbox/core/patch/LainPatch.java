@@ -141,6 +141,8 @@ public final class LainPatch {
         public boolean extract;
         public String assign = "";
         public String gotoName = "";
+        /** Set only for synthetic universal-patch overlay steps. */
+        public UniversalPatch.Need universalNeed;
 
         public String describe() {
             return "[" + type + "]" + (name.isEmpty() ? "" : " " + name)

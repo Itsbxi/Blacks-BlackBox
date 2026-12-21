@@ -266,4 +266,25 @@ public class LainPatchTest {
         assertTrue(sawMeta);
         assertTrue(sawLauncherRemoved);
     }
+
+    @Test
+    public void universalNeedsBecomeOverlaySteps() {
+        UniversalPatch.Definition def = UniversalPatch.REMOVE_ADS;
+        assertTrue(def.hasOverlayNeeds());
+        assertTrue(def.needsSummary().contains("manifest"));
+        java.util.List<LainPatch.Step> steps = def.overlaySteps();
+        // Hooks are runtime-only; manifest + added smali + asset
+        // become overlay steps with their need attached for gating.
+        assertEquals(3, steps.size());
+        assertEquals("MATCH_REPLACE", steps.get(0).type);
+        assertEquals(UniversalPatch.Need.Kind.MANIFEST,
+                steps.get(0).universalNeed.kind);
+        assertEquals("ADD_FILES", steps.get(1).type);
+        assertTrue(steps.get(1).source.endsWith(".smali"));
+        assertTrue(steps.get(1).universalNeed.content.length > 0);
+        assertTrue(def.cacheMaterial().contains("remove_ads:v2"));
+        // Hook-only patches declare no overlay work.
+        assertFalse(UniversalPatch.KEEP_SCREEN_ON.hasOverlayNeeds());
+        assertTrue(UniversalPatch.KEEP_SCREEN_ON.overlaySteps().isEmpty());
+    }
 }

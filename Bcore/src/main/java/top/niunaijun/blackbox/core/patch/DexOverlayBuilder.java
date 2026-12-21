@@ -80,7 +80,7 @@ public final class DexOverlayBuilder {
      * before manifest meta-data/removal support) are rebuilt instead
      * of silently reused.
      */
-    static final int ENGINE_VERSION = 9;
+    static final int ENGINE_VERSION = 10;
 
     /** Serialises overlay work within this process; the file lock
      *  below serialises it across guest/UI processes. */
@@ -175,6 +175,8 @@ public final class DexOverlayBuilder {
     private static final class PatchSteps {
         PatchStore.PatchInfo info;
         List<LainPatch.Step> steps;
+        /** Non-null for synthetic universal-patch overlay needs. */
+        UniversalPatch.Definition universal;
     }
 
     public static void installIfEnabled(ApplicationInfo info,
@@ -224,6 +226,28 @@ public final class DexOverlayBuilder {
                 entry.steps = patch.steps;
                 patches.add(entry);
                 stepCount += patch.steps.size();
+            }
+            // Universal patches may declare overlay needs (smali,
+            // added files/assets, manifest, dex). Turn each enabled
+            // one into synthetic steps so the same cache/lock/
+            // timeout/manifest-diff machinery runs them; per-guest
+            // detection in build() applies only needed parts.
+            for (String universalId : PatchStore
+                    .enabledUniversalPatches(userId, packageName)) {
+                UniversalPatch.Definition definition =
+                        UniversalPatch.byId(universalId);
+                if (definition == null || !definition.hasOverlayNeeds()) {
+                    continue;
+                }
+                PatchSteps entry = new PatchSteps();
+                entry.info = new PatchStore.PatchInfo();
+                entry.info.id = "universal-" + definition.id;
+                entry.info.name = "Universal: " + definition.title;
+                entry.info.enabled = true;
+                entry.universal = definition;
+                entry.steps = definition.overlaySteps();
+                patches.add(entry);
+                stepCount += entry.steps.size();
             }
             if (patches.isEmpty()) return;
             CANCEL_REQUESTED.set(false);
@@ -746,6 +770,7 @@ public final class DexOverlayBuilder {
         long deadlineMs;
         long lastProgressFlushMs;
         Map<String, List<String>> dexClassPaths = new HashMap<>();
+        Set<String> guestClasses;
     }
 
     private static void progress(Work work, String message) {
@@ -784,7 +809,15 @@ public final class DexOverlayBuilder {
         for (PatchSteps patch : patches) {
             checkAborted(deadlineMs);
             progress(work, "Patch '" + patch.info.name + "':");
-            executeSteps(work, patch);
+            if (patch.universal != null) {
+                PatchSteps filtered = new PatchSteps();
+                filtered.info = patch.info;
+                filtered.universal = patch.universal;
+                filtered.steps = detectUniversalNeeds(work, patch);
+                executeSteps(work, filtered);
+            } else {
+                executeSteps(work, patch);
+            }
         }
         if (work.manifestPatched != null) {
             report.add("  " + ManifestPatch.storeDiff(appDir, packageName,
@@ -854,6 +887,107 @@ public final class DexOverlayBuilder {
         writeText(new File(cacheDir, "build-summary.txt"),
                 String.join("\n",
                         report.subList(reportStart, report.size())));
+    }
+
+    /**
+     * Universal needs detection: check what this guest actually
+     * has (classes in its dexes, text in its decoded manifest)
+     * and keep only the overlay parts that fit. Every decision is
+     * logged so the apply log proves why a part applied/skipped.
+     */
+    private static List<LainPatch.Step> detectUniversalNeeds(
+            Work work, PatchSteps patch) {
+        List<LainPatch.Step> kept = new ArrayList<>();
+        Set<String> guestClasses = guestClasses(work);
+        String manifestText = null;
+        boolean manifestChecked = false;
+        for (LainPatch.Step step : patch.steps) {
+            UniversalPatch.Need need = step.universalNeed;
+            if (need == null) {
+                kept.add(step);
+                continue;
+            }
+            String skipReason = null;
+            for (String required : need.requiredClasses) {
+                if (!guestClasses.contains(required)) {
+                    skipReason = "guest has no " + required;
+                    break;
+                }
+            }
+            if (skipReason == null && need.anyOfClasses.length > 0) {
+                boolean any = false;
+                for (String candidate : need.anyOfClasses) {
+                    if (guestClasses.contains(candidate)) {
+                        any = true;
+                        break;
+                    }
+                }
+                if (!any) {
+                    skipReason = "guest has none of "
+                            + String.join(", ", need.anyOfClasses);
+                }
+            }
+            if (skipReason == null
+                    && need.requiredManifestText != null
+                    && !need.requiredManifestText.isEmpty()) {
+                if (!manifestChecked) {
+                    manifestChecked = true;
+                    try {
+                        byte[] manifest = readGuestEntry(work.info,
+                                "AndroidManifest.xml");
+                        manifestText = manifest == null ? null
+                                : ManifestPatch.decodeAxml(manifest);
+                    } catch (Throwable t) {
+                        manifestText = null;
+                    }
+                }
+                if (manifestText == null || !manifestText.contains(
+                        need.requiredManifestText)) {
+                    skipReason = "manifest has no "
+                            + need.requiredManifestText;
+                }
+            }
+            if (skipReason == null) {
+                work.report.add("  need " + need.kind + " '"
+                        + need.description + "': guest matches, applying");
+                kept.add(step);
+            } else {
+                work.report.add("  need " + need.kind + " '"
+                        + need.description + "': skipped ("
+                        + skipReason + ")");
+            }
+        }
+        return kept;
+    }
+
+    /** All class names in the guest dexes, without disassembly. */
+    private static Set<String> guestClasses(Work work) {
+        if (work.guestClasses != null) return work.guestClasses;
+        Set<String> classes = new LinkedHashSet<>();
+        for (File dexFile : work.guestDexFiles) {
+            try {
+                List<String> paths = work.dexClassPaths.get(
+                        dexFile.getName());
+                if (paths == null) {
+                    DexFile dex = DexFileFactory.loadDexFile(dexFile,
+                            Opcodes.forApi(28));
+                    paths = new ArrayList<>();
+                    for (ClassDef classDef : dex.getClasses()) {
+                        String type = classDef.getType();
+                        paths.add(type.substring(1, type.length() - 1));
+                    }
+                    work.dexClassPaths.put(dexFile.getName(), paths);
+                }
+                for (String path : paths) {
+                    classes.add(path.replace('/', '.'));
+                }
+            } catch (Throwable t) {
+                work.report.add("  guest class scan failed for "
+                        + dexFile.getName() + ": " + t.getMessage());
+            }
+        }
+        work.guestClasses = classes;
+        return classes;
     }
 
     private static void executeSteps(Work work, PatchSteps patch)
@@ -1236,6 +1370,15 @@ public final class DexOverlayBuilder {
                 .split("\n")[0].trim();
         String target = substitute(work, step.target).trim()
                 .split("\n")[0].trim();
+        if (step.universalNeed != null
+                && step.universalNeed.content != null) {
+            // Universal patch payload is inline in the definition;
+            // route by source name (.smali/.dex/.so/asset) exactly
+            // like a patch-file ADD_FILES entry.
+            addSingleFile(work, source, step.universalNeed.content,
+                    target);
+            return;
+        }
         File sourceFile = findPatchFile(patch.info.dir, source);
         if (sourceFile == null) {
             work.report.add("  ADD_FILES source not in pack: " + source);
@@ -1871,6 +2014,11 @@ public final class DexOverlayBuilder {
                     + file.lastModified()).getBytes(StandardCharsets.UTF_8));
         }
         for (PatchSteps patch : patches) {
+            if (patch.universal != null) {
+                digest.update(patch.universal.cacheMaterial()
+                        .getBytes(StandardCharsets.UTF_8));
+                continue;
+            }
             File patchFile = new File(patch.info.dir, "patch.txt");
             digest.update(readBytes(patchFile));
             // Pack files affect output too.

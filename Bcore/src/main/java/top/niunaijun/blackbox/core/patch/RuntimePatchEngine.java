@@ -118,6 +118,10 @@ public final class RuntimePatchEngine {
                                 xposed);
                 report.add("Universal patch '" + definition.title
                         + "': " + result.summary);
+                if (!definition.needsSummary().isEmpty()) {
+                    report.add("  " + definition.needsSummary()
+                            + "; overlay parts in overlay log");
+                }
                 // Retry only when some catalog classes are absent (late
                 // split/dynamic dex); dedupe in UniversalPatch means a
                 // retry can only add hooks, never re-register existing
