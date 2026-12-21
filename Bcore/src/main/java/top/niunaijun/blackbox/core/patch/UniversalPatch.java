@@ -8,11 +8,13 @@ import android.view.Window;
 import android.view.WindowManager;
 
 import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 import io.github.libxposed.api.ModuleXposedInterface;
 
@@ -24,11 +26,25 @@ import io.github.libxposed.api.ModuleXposedInterface;
  * not ship are skipped silently, so one catalog works for every app;
  * the apply log reports how many hooks actually landed.
  *
- * Safety rules:
+ * Safety rules (learned from guest freeze/boot-loop reports):
  * - Only void/boolean/numeric-returning methods are nopped, so a hook
  *   can never hand the guest a null object it would dereference.
+ * - SDK init/initialize/start/configure/connect methods are NEVER
+ *   nopped, and neither is any overload taking a listener/callback:
+ *   guests commonly gate their splash/startup on the init or load
+ *   callback, so swallowing it hangs the app forever, and ad-view
+ *   constructors may throw when their SDK was never initialized.
+ *   Let SDKs initialize; block only load/show/log entry points.
+ * - Abstract/interface methods are never hooked (e.g. Vibrator's
+ *   abstract vibrate, AppUpdateManager interface): LSPlant hooks on
+ *   them are unreliable and can disturb dispatch for every impl.
+ * - A method is hooked at most once per process (HOOKED_IDS), so the
+ *   late-SDK retry only adds newly appeared classes instead of
+ *   re-registering every hook while the guest is running.
  * - Every target installs in isolation; a failure is logged, never
- *   thrown into guest startup.
+ *   thrown into guest startup. RuntimePatchEngine additionally
+ *   auto-disables universal patches after repeated launches that
+ *   never finish Application.onCreate (crash/freeze loop guard).
  * - Patches are opt-in per cloned app and gated on Virtual Root by
  *   RuntimePatchEngine, exactly like patch files. Turning a patch off
  *   and restarting the clone fully reverts it.
@@ -91,12 +107,36 @@ public final class UniversalPatch {
         return null;
     }
 
+    /** Result of one install attempt, for logging + retry decisions. */
+    public static final class InstallResult {
+        public final String summary;
+        /** Target classes present in the guest / total in catalog. */
+        public final int classesFound;
+        public final int classesTotal;
+        /** Hooks newly installed by this call (retries add only new). */
+        public final int hooksInstalled;
+
+        InstallResult(String summary, int classesFound, int classesTotal,
+                      int hooksInstalled) {
+            this.summary = summary;
+            this.classesFound = classesFound;
+            this.classesTotal = classesTotal;
+            this.hooksInstalled = hooksInstalled;
+        }
+    }
+
+    /** Hook ids already installed in this process; never re-register. */
+    private static final Set<String> HOOKED_IDS =
+            ConcurrentHashMap.newKeySet();
+
     /**
-     * Install one universal patch. Returns a one-line summary for the
-     * apply log; never throws.
+     * Install one universal patch. Never throws. Safe to call again
+     * later (late-loaded SDK dexes): already-hooked methods are
+     * skipped, only newly appeared classes get hooks.
      */
-    public static String install(Definition definition, Application application,
-                                 ModuleXposedInterface xposed) {
+    public static InstallResult install(Definition definition,
+                                        Application application,
+                                        ModuleXposedInterface xposed) {
         try {
             if (definition == REMOVE_ADS) {
                 return hookTargets(xposed, application.getClassLoader(),
@@ -124,11 +164,12 @@ public final class UniversalPatch {
             if (definition == KEEP_SCREEN_ON) {
                 return installKeepScreenOn(application);
             }
-            return "unknown universal patch";
+            return new InstallResult("unknown universal patch", 0, 0, 0);
         } catch (Throwable t) {
             Log.w(TAG, "Universal patch " + definition.id + " failed", t);
-            return "FAILED: " + t.getClass().getSimpleName()
-                    + ": " + t.getMessage();
+            return new InstallResult("FAILED: "
+                    + t.getClass().getSimpleName() + ": " + t.getMessage(),
+                    0, 0, 0);
         }
     }
 
@@ -145,7 +186,6 @@ public final class UniversalPatch {
 
     private static final Target[] AD_TARGETS = {
             // Google AdMob
-            new Target("com.google.android.gms.ads.MobileAds", "initialize"),
             new Target("com.google.android.gms.ads.AdView", "loadAd"),
             new Target("com.google.android.gms.ads.BaseAdView", "loadAd"),
             new Target("com.google.android.gms.ads.interstitial.InterstitialAd",
@@ -157,13 +197,11 @@ public final class UniversalPatch {
             new Target("com.google.android.gms.ads.appopen.AppOpenAd",
                     "load", "show"),
             // Unity Ads / Unity Mediation
-            new Target("com.unity3d.ads.UnityAds",
-                    "initialize", "load", "show", "isReady"),
+            new Target("com.unity3d.ads.UnityAds", "load", "show", "isReady"),
             new Target("com.unity3d.mediation.InterstitialAd", "load", "show"),
             new Target("com.unity3d.mediation.RewardedAd", "load", "show"),
             new Target("com.unity3d.mediation.BannerAd", "load"),
             // AppLovin MAX
-            new Target("com.applovin.sdk.AppLovinSdk", "initializeSdk"),
             new Target("com.applovin.mediation.ads.MaxInterstitialAd",
                     "loadAd", "showAd"),
             new Target("com.applovin.mediation.ads.MaxRewardedAd",
@@ -174,48 +212,39 @@ public final class UniversalPatch {
                     "loadAd", "showAd"),
             // IronSource / LevelPlay
             new Target("com.ironsource.mediationsdk.IronSource",
-                    "init", "loadInterstitial", "showInterstitial",
+                    "loadInterstitial", "showInterstitial",
                     "loadRewardedVideo", "showRewardedVideo",
                     "isInterstitialReady", "isRewardedVideoAvailable",
                     "loadBanner", "displayBanner"),
-            new Target("com.unity3d.mediation.LevelPlay", "init"),
             // Meta Audience Network
             new Target("com.facebook.ads.AdView", "loadAd"),
             new Target("com.facebook.ads.InterstitialAd", "loadAd", "show"),
             new Target("com.facebook.ads.RewardedVideoAd", "loadAd", "show"),
             new Target("com.facebook.ads.RewardedInterstitialAd",
                     "loadAd", "show"),
-            new Target("com.facebook.ads.AudienceNetworkAds", "initialize"),
             // Vungle (old + new SDK)
-            new Target("com.vungle.warren.Vungle",
-                    "init", "loadAd", "playAd", "canPlayAd"),
-            new Target("com.vungle.ads.VungleAds", "init"),
+            new Target("com.vungle.warren.Vungle", "loadAd", "playAd", "canPlayAd"),
             new Target("com.vungle.ads.InterstitialAd", "load", "play"),
             new Target("com.vungle.ads.RewardedAd", "load", "play"),
             new Target("com.vungle.ads.BannerAd", "load"),
             // Chartboost
             new Target("com.chartboost.sdk.Chartboost",
-                    "startWithAppId", "cacheInterstitial", "showInterstitial",
+                    "cacheInterstitial", "showInterstitial",
                     "cacheRewardedVideo", "showRewardedVideo", "hasInterstitial",
                     "hasRewardedVideo"),
             // InMobi
-            new Target("com.inmobi.sdk.InMobiSdk", "init"),
             new Target("com.inmobi.ads.InMobiInterstitial", "load", "show"),
             new Target("com.inmobi.ads.InMobiBanner", "load"),
             // Pangle / TikTok ads SDK
-            new Target("com.bytedance.sdk.openadsdk.TTAdSdk", "init", "start"),
             new Target("com.bytedance.sdk.openadsdk.TTAdNative",
                     "loadInterstitialAd", "loadRewardVideoAd", "loadBannerAd",
                     "loadSplashAd", "loadFeedAd"),
-            // AdColony, Tapjoy, StartApp, Mintegral
-            new Target("com.adcolony.sdk.AdColony", "configure"),
-            new Target("com.tapjoy.Tapjoy", "connect"),
-            new Target("com.startapp.sdk.adsbase.StartAppSDK", "init"),
+            // StartApp (AdColony/Tapjoy/Mintegral expose only init/
+            // configure/connect entry points, which are never nopped;
+            // their ad loads go through mediation load/show above)
             new Target("com.startapp.sdk.adsbase.StartAppAd",
                     "loadAd", "showAd"),
-            new Target("com.mbridge.msdk.MBridgeSDK", "init"),
             // Amazon Ads
-            new Target("com.amazon.device.ads.AdRegistration", "setAppKey"),
             new Target("com.amazon.device.ads.AdLayout", "loadAd"),
     };
 
@@ -224,9 +253,8 @@ public final class UniversalPatch {
                     "logEvent", "setUserProperty", "setUserId",
                     "setAnalyticsCollectionEnabled", "setSessionTimeoutDuration"),
             new Target("com.appsflyer.AppsFlyerLib",
-                    "logEvent", "start", "setUserEmails", "setCustomerUserId"),
-            new Target("com.adjust.sdk.Adjust",
-                    "onCreate", "trackEvent", "trackAdRevenue"),
+                    "logEvent", "setUserEmails", "setCustomerUserId"),
+            new Target("com.adjust.sdk.Adjust", "trackEvent", "trackAdRevenue"),
             new Target("com.amplitude.api.AmplitudeClient",
                     "logEvent", "logRevenue", "setUserId", "setUserProperties"),
             new Target("com.amplitude.android.Amplitude", "track"),
@@ -235,7 +263,7 @@ public final class UniversalPatch {
             new Target("com.segment.analytics.Analytics",
                     "track", "screen", "identify", "group", "alias"),
             new Target("com.facebook.appevents.AppEventsLogger",
-                    "logEvent", "logPurchase", "activateApp"),
+                    "logEvent", "logPurchase"),
             new Target("com.google.firebase.crashlytics.FirebaseCrashlytics",
                     "log", "recordException", "setUserId", "setCustomKey"),
     };
@@ -281,11 +309,22 @@ public final class UniversalPatch {
             new Target("android.view.View", "performHapticFeedback"),
     };
 
-    private static String hookTargets(ModuleXposedInterface xposed,
-                                      ClassLoader loader, Target[] targets) {
-        if (xposed == null) return "FAILED: LSPlant unavailable";
+    /** Method names that must never be nopped (see class doc). */
+    private static final Set<String> NEVER_NOP = new HashSet<>(Arrays.asList(
+            "init", "initialize", "initializeSdk", "start", "configure",
+            "connect", "onCreate", "activateApp", "setAppKey",
+            "startWithAppId"));
+
+    private static InstallResult hookTargets(ModuleXposedInterface xposed,
+                                             ClassLoader loader,
+                                             Target[] targets) {
+        if (xposed == null) {
+            return new InstallResult("FAILED: LSPlant unavailable",
+                    0, targets.length, 0);
+        }
         int hooked = 0;
         int classesFound = 0;
+        List<String> hookedClasses = new ArrayList<>();
         for (Target target : targets) {
             Class<?> clazz;
             try {
@@ -295,17 +334,32 @@ public final class UniversalPatch {
             }
             classesFound++;
             Set<String> names = new HashSet<>(Arrays.asList(target.methods));
-            for (Method method : clazz.getDeclaredMethods()) {
+            Method[] methods;
+            try {
+                methods = clazz.getDeclaredMethods();
+            } catch (Throwable t) {
+                // Signature types missing from this guest (partial SDK):
+                // skip this class, never fail the whole patch/startup.
+                Log.w(TAG, "Universal patch: cannot inspect "
+                        + target.className, t);
+                continue;
+            }
+            int hookedHere = 0;
+            for (Method method : methods) {
                 if (!names.contains(method.getName())) continue;
+                if (NEVER_NOP.contains(method.getName())) continue;
+                if (Modifier.isAbstract(method.getModifiers())) continue;
                 if (!isSafeReturn(method.getReturnType())) continue;
+                if (hasCallbackParam(method)) continue;
+                String hookId = "lainbox_universal_"
+                        + target.className + "#" + method.getName()
+                        + Arrays.toString(method.getParameterTypes());
+                if (!HOOKED_IDS.add(hookId)) continue; // already hooked
                 try {
                     method.setAccessible(true);
                     final Method hookedMethod = method;
                     xposed.hook(method)
-                            .setId("lainbox_universal_"
-                                    + target.className + "#" + method.getName()
-                                    + java.util.Arrays.toString(
-                                            method.getParameterTypes()))
+                            .setId(hookId)
                             .intercept(chain -> {
                                 // Collection toggles must be forced
                                 // off, not merely nopped (nopping keeps
@@ -321,14 +375,52 @@ public final class UniversalPatch {
                                         .defaultValue(hookedMethod.getReturnType());
                             });
                     hooked++;
+                    hookedHere++;
                 } catch (Throwable failure) {
+                    HOOKED_IDS.remove(hookId);
                     Log.w(TAG, "Universal hook failed: " + target.className
                             + "#" + method.getName(), failure);
                 }
             }
+            if (hookedHere > 0) {
+                String simple = target.className.substring(
+                        target.className.lastIndexOf('.') + 1);
+                hookedClasses.add(simple + " x" + hookedHere);
+                Log.i(TAG, "Universal hooks: " + target.className
+                        + " (" + hookedHere + " method(s))");
+            }
         }
-        return hooked + " hook(s) across " + classesFound
-                + " SDK class(es) present in this app";
+        String summary = hooked + " new hook(s), " + classesFound + "/"
+                + targets.length + " SDK class(es) present"
+                + (hookedClasses.isEmpty() ? ""
+                        : " [" + String.join(", ", hookedClasses) + "]");
+        return new InstallResult(summary, classesFound, targets.length,
+                hooked);
+    }
+
+    /**
+     * True if any parameter looks like a listener/callback. Nopping
+     * such an overload swallows the callback the guest may be waiting
+     * on (init/load completion), which freezes startup/splash flows.
+     * Interface parameters are treated as callbacks: universal targets
+     * have no legitimate interface-typed non-callback parameters.
+     */
+    private static boolean hasCallbackParam(Method method) {
+        for (Class<?> param : method.getParameterTypes()) {
+            String name = param.getName();
+            if (name.contains("Listener") || name.contains("Callback")) {
+                return true;
+            }
+            // SDK-defined interfaces are callbacks in practice; platform
+            // interfaces (java.util.Map in AppsFlyer.logEvent, etc.) are
+            // plain data parameters and must not block the hook.
+            if (param.isInterface()
+                    && !name.startsWith("java.")
+                    && !name.startsWith("android.")) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** Nopping must never return a null object to the guest. */
@@ -336,39 +428,102 @@ public final class UniversalPatch {
         return type == void.class || type.isPrimitive();
     }
 
-    private static String installAllowScreenshots(
+    /** Reentrancy guard for the Window flag hooks (hot framework path). */
+    private static final ThreadLocal<Boolean> IN_FLAG_HOOK =
+            new ThreadLocal<>();
+
+    private static InstallResult installAllowScreenshots(
             ModuleXposedInterface xposed) throws Exception {
-        if (xposed == null) return "FAILED: LSPlant unavailable";
+        if (xposed == null) {
+            return new InstallResult("FAILED: LSPlant unavailable", 0, 1, 0);
+        }
         int hooked = 0;
         Method setFlags = Window.class.getDeclaredMethod(
                 "setFlags", int.class, int.class);
-        setFlags.setAccessible(true);
-        xposed.hook(setFlags)
-                .setId("lainbox_universal_screenshot_setFlags")
-                .intercept(chain -> {
-                    Object[] args = chain.getArgs().toArray();
-                    args[0] = ((Integer) args[0])
-                            & ~WindowManager.LayoutParams.FLAG_SECURE;
-                    args[1] = ((Integer) args[1])
-                            & ~WindowManager.LayoutParams.FLAG_SECURE;
-                    return chain.proceed(args);
-                });
-        hooked++;
+        if (HOOKED_IDS.add("lainbox_universal_screenshot_setFlags")) {
+            setFlags.setAccessible(true);
+            xposed.hook(setFlags)
+                    .setId("lainbox_universal_screenshot_setFlags")
+                    .intercept(chain -> {
+                        try {
+                            if (Boolean.TRUE.equals(IN_FLAG_HOOK.get())) {
+                                return chain.proceed();
+                            }
+                            List<Object> args = chain.getArgs();
+                            if (args.size() < 2
+                                    || !(args.get(0) instanceof Integer)
+                                    || !(args.get(1) instanceof Integer)) {
+                                return chain.proceed();
+                            }
+                            int flags = (Integer) args.get(0);
+                            int mask = (Integer) args.get(1);
+                            int secure = WindowManager.LayoutParams
+                                    .FLAG_SECURE;
+                            if ((flags & secure) == 0
+                                    && (mask & secure) == 0) {
+                                return chain.proceed(); // untouched hot path
+                            }
+                            IN_FLAG_HOOK.set(Boolean.TRUE);
+                            try {
+                                return chain.proceed(new Object[]{
+                                        flags & ~secure, mask & ~secure});
+                            } finally {
+                                IN_FLAG_HOOK.remove();
+                            }
+                        } catch (Throwable t) {
+                            // Never break window creation for a screenshot
+                            // convenience patch. Note: if proceed() itself
+                            // threw, the backend rethrows it; only our own
+                            // arg handling is guarded here by construction.
+                            Log.w(TAG, "AllowScreenshots setFlags hook", t);
+                            throw t;
+                        }
+                    });
+            hooked++;
+        }
         Method addFlags = Window.class.getDeclaredMethod("addFlags", int.class);
-        addFlags.setAccessible(true);
-        xposed.hook(addFlags)
-                .setId("lainbox_universal_screenshot_addFlags")
-                .intercept(chain -> {
-                    Object[] args = chain.getArgs().toArray();
-                    args[0] = ((Integer) args[0])
-                            & ~WindowManager.LayoutParams.FLAG_SECURE;
-                    return chain.proceed(args);
-                });
-        hooked++;
-        return hooked + " hook(s) (FLAG_SECURE stripped)";
+        if (HOOKED_IDS.add("lainbox_universal_screenshot_addFlags")) {
+            addFlags.setAccessible(true);
+            xposed.hook(addFlags)
+                    .setId("lainbox_universal_screenshot_addFlags")
+                    .intercept(chain -> {
+                        if (Boolean.TRUE.equals(IN_FLAG_HOOK.get())) {
+                            return chain.proceed();
+                        }
+                        List<Object> args = chain.getArgs();
+                        if (args.size() < 1
+                                || !(args.get(0) instanceof Integer)) {
+                            return chain.proceed();
+                        }
+                        int flags = (Integer) args.get(0);
+                        int secure = WindowManager.LayoutParams.FLAG_SECURE;
+                        if ((flags & secure) == 0) {
+                            return chain.proceed();
+                        }
+                        IN_FLAG_HOOK.set(Boolean.TRUE);
+                        try {
+                            return chain.proceed(
+                                    new Object[]{flags & ~secure});
+                        } finally {
+                            IN_FLAG_HOOK.remove();
+                        }
+                    });
+            hooked++;
+        }
+        return new InstallResult(hooked
+                + " new hook(s) (FLAG_SECURE stripped)", 1, 1, hooked);
     }
 
-    private static String installKeepScreenOn(Application application) {
+    private static final java.util.concurrent.atomic.AtomicBoolean
+            KEEP_SCREEN_ON_REGISTERED =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
+
+    private static InstallResult installKeepScreenOn(
+            Application application) {
+        if (!KEEP_SCREEN_ON_REGISTERED.compareAndSet(false, true)) {
+            return new InstallResult(
+                    "activity callback already registered", 1, 1, 0);
+        }
         application.registerActivityLifecycleCallbacks(
                 new Application.ActivityLifecycleCallbacks() {
                     @Override
@@ -410,7 +565,9 @@ public final class UniversalPatch {
                     public void onActivityDestroyed(Activity activity) {
                     }
                 });
-        return "activity callback registered (FLAG_KEEP_SCREEN_ON)";
+        return new InstallResult(
+                "activity callback registered (FLAG_KEEP_SCREEN_ON)",
+                1, 1, 1);
     }
 
     /** Ids of catalog patches, for persistence/UI iteration. */

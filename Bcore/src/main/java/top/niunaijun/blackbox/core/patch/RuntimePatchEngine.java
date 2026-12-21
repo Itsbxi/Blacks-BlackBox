@@ -98,18 +98,38 @@ public final class RuntimePatchEngine {
                     : null;
 
             ClassLoader loader = application.getClassLoader();
+            List<UniversalPatch.Definition> retryDefinitions =
+                    new ArrayList<>();
+            if (!universal.isEmpty() && isMainProcess(application,
+                            packageName)
+                    && universalCrashLoopTripped(userId, packageName,
+                            universal, report)) {
+                // Auto-disabled by the guard; patch files below still
+                // apply, only the universal patches are skipped.
+                universal = new ArrayList<>();
+            }
             for (String universalId : universal) {
                 UniversalPatch.Definition definition =
                         UniversalPatch.byId(universalId);
                 if (definition == null) continue;
-                String result = UniversalPatch.install(
-                        definition, application, xposed);
+                UniversalPatch.InstallResult result =
+                        UniversalPatch.install(definition, application,
+                                xposed);
                 report.add("Universal patch '" + definition.title
-                        + "': " + result);
-                if (definition == UniversalPatch.REMOVE_ADS
-                        || definition == UniversalPatch.REMOVE_TRACKING) {
-                    scheduleUniversalRetry(definition, application, xposed);
+                        + "': " + result.summary);
+                // Retry only when some catalog classes are absent (late
+                // split/dynamic dex); dedupe in UniversalPatch means a
+                // retry can only add hooks, never re-register existing
+                // ones while the guest is running.
+                if ((definition == UniversalPatch.REMOVE_ADS
+                        || definition == UniversalPatch.REMOVE_TRACKING)
+                        && result.classesFound < result.classesTotal) {
+                    retryDefinitions.add(definition);
                 }
+            }
+            if (!retryDefinitions.isEmpty()) {
+                scheduleUniversalRetry(retryDefinitions, application,
+                        xposed);
             }
             List<FreezeTask> freezes = new ArrayList<>();
             int applied = 0;
@@ -170,34 +190,179 @@ public final class RuntimePatchEngine {
 
     /**
      * Ad/tracking SDKs in split or dynamically delivered dexes may not
-     * exist yet at beforeApplicationOnCreate. Re-attempt a few times;
-     * re-hooking the same id replaces the registration, so retries
-     * cannot stack duplicate hooks.
+     * exist yet at beforeApplicationOnCreate. Re-attempt twice on one
+     * shared low-priority daemon thread; UniversalPatch dedupes hook
+     * ids, so a retry only hooks classes that appeared since, and it
+     * stops as soon as every catalog class has been found.
      */
     private static void scheduleUniversalRetry(
-            final UniversalPatch.Definition definition,
+            final List<UniversalPatch.Definition> definitions,
             final Application application,
             final ModuleXposedInterface xposed) {
-        if (xposed == null) return;
+        if (xposed == null || definitions.isEmpty()) return;
         Thread thread = new Thread(() -> {
-            long[] delays = {5000L, 10000L, 15000L};
+            long[] delays = {8000L, 17000L};
+            List<UniversalPatch.Definition> pending =
+                    new ArrayList<>(definitions);
             for (long delay : delays) {
                 try {
                     Thread.sleep(delay);
                 } catch (InterruptedException e) {
                     return;
                 }
-                try {
-                    String result = UniversalPatch.install(
-                            definition, application, xposed);
-                    Log.i(TAG, "Universal patch '" + definition.title
-                            + "' retry: " + result);
-                } catch (Throwable ignored) {
+                List<UniversalPatch.Definition> stillPending =
+                        new ArrayList<>();
+                for (UniversalPatch.Definition definition : pending) {
+                    try {
+                        UniversalPatch.InstallResult result =
+                                UniversalPatch.install(definition,
+                                        application, xposed);
+                        Log.i(TAG, "Universal patch '" + definition.title
+                                + "' retry: " + result.summary);
+                        if (result.classesFound < result.classesTotal) {
+                            stillPending.add(definition);
+                        }
+                    } catch (Throwable ignored) {
+                    }
                 }
+                pending = stillPending;
+                if (pending.isEmpty()) return;
             }
         }, "LainPatchUniversalRetry");
         thread.setDaemon(true);
+        thread.setPriority(Thread.MIN_PRIORITY);
         thread.start();
+    }
+
+    // ---- Universal-patch crash/freeze-loop guard ----
+
+    private static final String UNIVERSAL_ATTEMPTS_FILE =
+            "universal-attempts.txt";
+    private static final int UNIVERSAL_MAX_ATTEMPTS = 3;
+    private static final long UNIVERSAL_ATTEMPT_WINDOW_MS =
+            5L * 60L * 1000L;
+
+    /**
+     * Count launches with universal patches enabled that never reached
+     * guest Application.onCreate completion (markGuestStarted clears
+     * the counter). A hook that crashes or freezes startup would
+     * otherwise loop forever; after UNIVERSAL_MAX_ATTEMPTS such
+     * launches inside the window, auto-disable the enabled universal
+     * patches for this app, report it, and skip them this launch so
+     * the guest can start. The user can re-enable them in Patch Files
+     * (ideally one at a time to find the culprit). Returns true when
+     * tripped.
+     */
+    private static boolean universalCrashLoopTripped(
+            int userId, String packageName, List<String> universal,
+            List<String> report) {
+        java.io.File appDir = PatchStore.appDir(userId, packageName);
+        java.io.File attemptsFile =
+                new java.io.File(appDir, UNIVERSAL_ATTEMPTS_FILE);
+        String ids = String.join(",", universal);
+        long now = System.currentTimeMillis();
+        long firstAttempt = now;
+        int attempts = 0;
+        try {
+            if (attemptsFile.isFile()) {
+                String[] lines = new String(
+                        java.nio.file.Files.readAllBytes(
+                                attemptsFile.toPath()),
+                        java.nio.charset.StandardCharsets.UTF_8)
+                        .split("\n");
+                if (lines.length >= 3 && ids.equals(lines[0].trim())) {
+                    firstAttempt = Long.parseLong(lines[1].trim());
+                    attempts = Integer.parseInt(lines[2].trim());
+                    if (now - firstAttempt > UNIVERSAL_ATTEMPT_WINDOW_MS
+                            || firstAttempt > now) {
+                        firstAttempt = now;
+                        attempts = 0;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+            firstAttempt = now;
+            attempts = 0;
+        }
+        if (attempts >= UNIVERSAL_MAX_ATTEMPTS) {
+            attemptsFile.delete();
+            List<String> disabled = new ArrayList<>();
+            for (String id : universal) {
+                try {
+                    PatchStore.setUniversalEnabled(userId, packageName,
+                            id, false);
+                    UniversalPatch.Definition definition =
+                            UniversalPatch.byId(id);
+                    disabled.add(definition == null ? id
+                            : definition.title);
+                } catch (Throwable t) {
+                    Log.w(TAG, "Auto-disable universal patch " + id
+                            + " failed", t);
+                }
+            }
+            String msg = "AUTO-DISABLED universal patch(es) "
+                    + disabled + ": " + attempts + " launch(es) with"
+                    + " them enabled never finished Application.onCreate"
+                    + " within 5 minutes (crash/freeze loop guard)."
+                    + " Launching without universal patches; re-enable"
+                    + " one at a time in Patch Files to find the culprit.";
+            report.add(msg);
+            Log.w(TAG, msg);
+            return true;
+        }
+        try {
+            appDir.mkdirs();
+            java.nio.file.Files.write(attemptsFile.toPath(),
+                    (ids + "\n" + firstAttempt + "\n"
+                            + (attempts + 1) + "\n").getBytes(
+                            java.nio.charset.StandardCharsets.UTF_8));
+        } catch (Throwable t) {
+            report.add("Universal attempt counter not written: "
+                    + t.getMessage());
+        }
+        return false;
+    }
+
+    /**
+     * Only the main process counts toward the loop guard: multi-process
+     * guests run installIfEnabled in every process, and counting each
+     * would trip the guard within a single healthy launch.
+     */
+    private static boolean isMainProcess(Application application,
+                                         String packageName) {
+        try {
+            String process = null;
+            if (android.os.Build.VERSION.SDK_INT >= 28) {
+                process = Application.getProcessName();
+            }
+            if (process == null) {
+                process = new String(java.nio.file.Files.readAllBytes(
+                        new java.io.File("/proc/self/cmdline").toPath()),
+                        java.nio.charset.StandardCharsets.UTF_8)
+                        .replace("\0", "").trim();
+            }
+            return process == null || process.isEmpty()
+                    || process.equals(packageName);
+        } catch (Throwable ignored) {
+            return true;
+        }
+    }
+
+    /**
+     * Guest Application.onCreate completed: universal patches did not
+     * crash/freeze startup, clear the loop-guard counter. Called via
+     * DexOverlayBuilder.markGuestStarted for every guest; one cheap
+     * file check.
+     */
+    public static void markGuestStarted(int userId, String packageName) {
+        try {
+            if (packageName == null) return;
+            java.io.File attempts = new java.io.File(
+                    PatchStore.appDir(userId, packageName),
+                    UNIVERSAL_ATTEMPTS_FILE);
+            if (attempts.isFile()) attempts.delete();
+        } catch (Throwable ignored) {
+        }
     }
 
     private static void finish(int userId, String packageName,

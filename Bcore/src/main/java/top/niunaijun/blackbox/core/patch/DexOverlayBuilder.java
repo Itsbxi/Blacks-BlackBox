@@ -435,6 +435,7 @@ public final class DexOverlayBuilder {
             File attempts = new File(PatchStore.appDir(userId,
                     packageName), ATTEMPTS_FILE);
             if (attempts.isFile()) attempts.delete();
+            RuntimePatchEngine.markGuestStarted(userId, packageName);
         } catch (Throwable ignored) {
         }
     }
