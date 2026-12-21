@@ -529,9 +529,8 @@ public final class UniversalPatch {
         String name = method.getName();
         try {
             if (isListenerSetter(name)) {
-                logBlock("BLOCKED " + (show ? "show" : "load") + " "
-                    + className + "#" + name);
-            Object callback = findCallbackArg(method, args);
+                logBlock("recorded listener " + className + "#" + name);
+                Object callback = findCallbackArg(method, args);
                 if (thisObject != null && callback != null) {
                     AD_CALLBACKS.put(thisObject, callback);
                 }
@@ -540,6 +539,8 @@ public final class UniversalPatch {
             boolean show = name.contains("show") || name.contains("Show")
                     || name.contains("play") || name.contains("Play")
                     || name.contains("display") || name.contains("Display");
+            logBlock("BLOCKED " + (show ? "show" : "load") + " "
+                    + className + "#" + name);
             // Banner/native views: hide so no empty ad slot remains.
             if (thisObject instanceof View) {
                 final View view = (View) thisObject;
