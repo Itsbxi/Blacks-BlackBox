@@ -20,6 +20,9 @@ import androidx.lifecycle.lifecycleScope
 import com.onebitmonochrome.blacksbbox.R
 import com.onebitmonochrome.blacksbbox.view.base.BaseActivity
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -52,6 +55,10 @@ class PatchManagerActivity : BaseActivity() {
 
     /** Incremented per refresh; only the newest load may render. */
     private var refreshGeneration = 0
+
+    @Volatile private var overlayBuilding = false
+    private var buildStatusView: TextView? = null
+    private var buildPollJob: Job? = null
 
     /** One patch file plus its pre-rendered rule preview lines. */
     private class LoadedPatch(
@@ -120,6 +127,13 @@ class PatchManagerActivity : BaseActivity() {
         scrollView = ScrollView(this).apply { addView(container) }
         setContentView(scrollView)
         refresh()
+    }
+
+    override fun onDestroy() {
+        if (overlayBuilding) {
+            DexOverlayBuilder.requestCancelBuild()
+        }
+        super.onDestroy()
     }
 
     private fun refresh() {
@@ -261,31 +275,86 @@ class PatchManagerActivity : BaseActivity() {
         }
 
         if (data.patches.any { it.info.enabled }) {
+            val status = textView(
+                if (overlayBuilding) {
+                    "Building overlay in background… UI stays usable. " +
+                        "Wildcard smali patches disassemble the whole app " +
+                        "and can take minutes."
+                } else {
+                    "Wildcard smali patches can take minutes on first " +
+                        "build; progress appears in the log below."
+                },
+                13f, bottomPad = 4
+            )
+            buildStatusView = status
+            container.addView(status)
             container.addView(Button(this).apply {
-                text = "Build overlay now (test, no launch)"
+                text = if (overlayBuilding) {
+                    "Cancel overlay build"
+                } else {
+                    "Build overlay now (test, no launch)"
+                }
                 setOnClickListener {
+                    if (overlayBuilding) {
+                        // Cooperative: lands between files/steps, or
+                        // after the current dex disassembly.
+                        DexOverlayBuilder.requestCancelBuild()
+                        isEnabled = false
+                        text = "Cancelling…"
+                        buildStatusView?.text =
+                            "Cancelling… (finishes current dex first)"
+                        return@setOnClickListener
+                    }
+                    overlayBuilding = true
                     isEnabled = false
                     text = "Building overlay…"
-                    lifecycleScope.launch {
-                        withContext(Dispatchers.IO) {
-                            try {
-                                val info = packageManager
-                                    .getApplicationInfo(packageName, 0)
-                                DexOverlayBuilder.buildOnly(
-                                    info, packageName, userId,
-                                    this@PatchManagerActivity
-                                )
-                            } catch (t: Throwable) {
-                                PatchStore.writeOverlayLog(
-                                    userId, packageName,
-                                    "Build overlay now FAILED: " +
-                                        t.javaClass.simpleName + ": " +
-                                        t.message
-                                )
+                    buildStatusView?.text =
+                        "Building overlay in background…"
+                    // Throttled progress poll: tail of overlay log
+                    // only, never a full screen rebuild.
+                    buildPollJob?.cancel()
+                    buildPollJob = lifecycleScope.launch {
+                        while (isActive && overlayBuilding) {
+                            delay(2000)
+                            val tail = withContext(Dispatchers.IO) {
+                                PatchStore.readOverlayLog(userId, packageName)
+                                    .lineSequence()
+                                    .filter { it.isNotBlank() }
+                                    .lastOrNull() ?: ""
+                            }
+                            if (overlayBuilding && tail.isNotEmpty()) {
+                                buildStatusView?.text =
+                                    "Building overlay… $tail"
                             }
                         }
-                        refresh()
                     }
+                    lifecycleScope.launch {
+                        try {
+                            withContext(Dispatchers.IO) {
+                                try {
+                                    val info = packageManager
+                                        .getApplicationInfo(packageName, 0)
+                                    DexOverlayBuilder.buildOnly(
+                                        info, packageName, userId,
+                                        this@PatchManagerActivity
+                                    )
+                                } catch (t: Throwable) {
+                                    PatchStore.writeOverlayLog(
+                                        userId, packageName,
+                                        "Build overlay now FAILED: " +
+                                            t.javaClass.simpleName + ": " +
+                                            t.message
+                                    )
+                                }
+                            }
+                        } finally {
+                            overlayBuilding = false
+                            buildPollJob?.cancel()
+                        }
+                        if (!isFinishing && !isDestroyed) refresh()
+                    }
+                    // Re-render once so the button becomes Cancel.
+                    refresh()
                 }
             })
         }

@@ -182,6 +182,19 @@ public class LainPatchTest {
     }
 
     @Test
+    public void literalAnchorPrefilterIsConservative() {
+        LainPatch.Step step = manifestStep(
+                "\\.method (.+) onCreate\\(Landroid/os/Bundle;\\)V",
+                "", true);
+        org.junit.Assert.assertEquals(".method",
+                DexOverlayBuilder.literalAnchor(step));
+        // Alternation: no safe anchor, must scan everything.
+        step = manifestStep("foo|barbazqux", "", true);
+        org.junit.Assert.assertNull(
+                DexOverlayBuilder.literalAnchor(step));
+    }
+
+    @Test
     public void storeDiffRecordsMetaLauncherRemovalAndRemoved()
             throws Exception {
         String original = "<manifest>\n    <application>\n"

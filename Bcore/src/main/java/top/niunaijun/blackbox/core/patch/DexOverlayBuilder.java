@@ -1,6 +1,7 @@
 package top.niunaijun.blackbox.core.patch;
 
 import android.content.Context;
+import android.os.Process;
 import android.content.pm.ApplicationInfo;
 import android.util.Log;
 
@@ -27,6 +28,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.zip.ZipEntry;
@@ -78,7 +80,7 @@ public final class DexOverlayBuilder {
      * before manifest meta-data/removal support) are rebuilt instead
      * of silently reused.
      */
-    static final int ENGINE_VERSION = 8;
+    static final int ENGINE_VERSION = 9;
 
     /** Serialises overlay work within this process; the file lock
      *  below serialises it across guest/UI processes. */
@@ -88,6 +90,84 @@ public final class DexOverlayBuilder {
     private static final String ATTEMPTS_FILE = "overlay-apply-attempts";
     private static final int MAX_APPLY_ATTEMPTS = 3;
     private static final long ATTEMPT_WINDOW_MS = 5L * 60L * 1000L;
+    /** Guest launch must never hang/ANR behind a first overlay
+     *  build: after this, launch unpatched and require an explicit
+     *  "Build overlay now" (which gets the long budget + Cancel). */
+    private static final long APPLY_BUILD_TIMEOUT_MS = 90000L;
+    private static final long BUILD_ONLY_TIMEOUT_MS = 15L * 60L * 1000L;
+    /** Per-file regex budget; catastrophic patterns are skipped
+     *  for that file instead of freezing the whole build. */
+    private static final long REGEX_FILE_TIMEOUT_MS = 20000L;
+    /** Wildcard scans skip absurd single classes (targeted exact
+     *  files are still processed). */
+    private static final long MAX_WILDCARD_SMALI_BYTES = 3L * 1024L * 1024L;
+    private static final AtomicBoolean BUILDING = new AtomicBoolean(false);
+    private static final AtomicBoolean CANCEL_REQUESTED =
+            new AtomicBoolean(false);
+
+    public static boolean isBuilding() {
+        return BUILDING.get();
+    }
+
+    /** Cooperative cancel for "Build overlay now"; checked between
+     *  steps/files and inside regex matching. Baksmali itself is
+     *  not interruptible, so cancel lands after the current dex. */
+    public static void requestCancelBuild() {
+        CANCEL_REQUESTED.set(true);
+    }
+
+    static final class BuildAborted extends RuntimeException {
+        BuildAborted(String message) { super(message); }
+    }
+
+    static final class RegexTimeout extends RuntimeException {
+        RegexTimeout(String message) { super(message); }
+    }
+
+    /** CharSequence that aborts regex matching past a deadline.
+     *  The regex engine calls charAt() constantly, so checking
+     *  there bounds even catastrophic backtracking. */
+    private static final class TimedCharSequence implements CharSequence {
+        private final String text;
+        private final long deadlineMs;
+        private int accesses;
+
+        TimedCharSequence(String text, long deadlineMs) {
+            this.text = text;
+            this.deadlineMs = deadlineMs;
+        }
+
+        private void check() {
+            if ((++accesses & 8191) == 0) {
+                if (CANCEL_REQUESTED.get()) {
+                    throw new BuildAborted("cancelled by user");
+                }
+                if (System.currentTimeMillis() > deadlineMs) {
+                    throw new RegexTimeout("regex timed out after "
+                            + REGEX_FILE_TIMEOUT_MS / 1000 + "s on one file");
+                }
+            }
+        }
+
+        @Override public int length() { return text.length(); }
+        @Override public char charAt(int index) {
+            check();
+            return text.charAt(index);
+        }
+        @Override public CharSequence subSequence(int start, int end) {
+            return text.subSequence(start, end);
+        }
+        @Override public String toString() { return text; }
+    }
+
+    private static void checkAborted(long deadlineMs) {
+        if (CANCEL_REQUESTED.get()) {
+            throw new BuildAborted("cancelled by user");
+        }
+        if (System.currentTimeMillis() > deadlineMs) {
+            throw new BuildAborted("overlay build timed out");
+        }
+    }
 
     private DexOverlayBuilder() {
     }
@@ -116,7 +196,22 @@ public final class DexOverlayBuilder {
                             ClassLoader guestClassLoader,
                             Context context, boolean apply) {
         List<String> report = new ArrayList<>();
+        long deadlineMs = System.currentTimeMillis()
+                + (apply ? APPLY_BUILD_TIMEOUT_MS
+                        : BUILD_ONLY_TIMEOUT_MS);
+        int oldPriority = Process.getThreadPriority(Process.myTid());
+        boolean buildingMarked = false;
         try {
+            // A wildcard smali patch disassembles/scans the whole
+            // guest: run at background priority so the host UI (same
+            // device, often same process group) stays responsive
+            // instead of ANRing, even though buildOnly is already
+            // off the main thread.
+            try {
+                Process.setThreadPriority(
+                        Process.THREAD_PRIORITY_BACKGROUND);
+            } catch (Throwable ignored) {
+            }
             List<PatchSteps> patches = new ArrayList<>();
             int stepCount = 0;
             for (PatchStore.PatchInfo patchInfo
@@ -131,6 +226,9 @@ public final class DexOverlayBuilder {
                 stepCount += patch.steps.size();
             }
             if (patches.isEmpty()) return;
+            CANCEL_REQUESTED.set(false);
+            BUILDING.set(true);
+            buildingMarked = true;
 
             report.add("[" + new java.util.Date() + "] LainPatch script for " + packageName + " (user "
                     + userId + "): " + stepCount + " step(s) from "
@@ -164,7 +262,8 @@ public final class DexOverlayBuilder {
                 try {
                     runCacheBuildApply(info, packageName, userId,
                             guestClassLoader, context, apply, patches,
-                            appDir, cacheDir, lock.held, report);
+                            appDir, cacheDir, lock.held, report,
+                            deadlineMs);
                 } finally {
                     lock.release();
                 }
@@ -173,6 +272,12 @@ public final class DexOverlayBuilder {
             Log.e(TAG, "Patch script failed for " + packageName, t);
             report.add("Script FAILED: " + t.getClass().getSimpleName()
                     + ": " + t.getMessage());
+        } finally {
+            if (buildingMarked) BUILDING.set(false);
+            try {
+                Process.setThreadPriority(oldPriority);
+            } catch (Throwable ignored) {
+            }
         }
         finish(userId, packageName, report);
     }
@@ -235,6 +340,11 @@ public final class DexOverlayBuilder {
                     result.release();
                     return result;
                 }
+                if (CANCEL_REQUESTED.get()) {
+                    report.add("Overlay build cancelled by user");
+                    result.release();
+                    return result;
+                }
                 if (System.currentTimeMillis() >= deadline) {
                     report.add("Overlay lock still held by another"
                             + " process after bounded wait");
@@ -293,7 +403,8 @@ public final class DexOverlayBuilder {
                                            List<PatchSteps> patches,
                                            File appDir, File cacheDir,
                                            boolean lockHeld,
-                                           List<String> report)
+                                           List<String> report,
+                                           long deadlineMs)
             throws Exception {
         File marker = new File(cacheDir, "done.marker");
         File building = new File(cacheDir, "building.marker");
@@ -326,6 +437,16 @@ public final class DexOverlayBuilder {
                     }
                 }
             }
+        } else if (apply && !diffMissing
+                && new File(cacheDir, "build-failed.marker").isFile()) {
+            // A previous launch build timed out/was cancelled.
+            // Do not re-hang every launch: run unpatched until the
+            // user explicitly rebuilds from Patch Files.
+            report.add("SKIPPED overlay: previous overlay build"
+                    + " timed out or was cancelled; launching"
+                    + " unpatched. Use Build overlay now in Patch"
+                    + " Files to retry with progress + Cancel.");
+            return;
         } else if (building.isFile() && apply && !diffMissing) {
             // A previous launch died mid-build (OOM/crash). Do not
             // loop crashing the guest: launch unpatched and say so.
@@ -339,11 +460,28 @@ public final class DexOverlayBuilder {
                     + " (engine v" + ENGINE_VERSION + ")"
                     + (diffMissing ? ", manifest diff was missing" : ""));
             cacheDir.mkdirs();
+            if (!apply) {
+                // Explicit rebuild is the retry path.
+                new File(cacheDir, "build-failed.marker").delete();
+            }
             writeText(building, "building");
             try {
                 build(info, appDir, cacheDir, patches, report,
-                        packageName);
+                        packageName, userId, deadlineMs);
                 writeText(marker, "ok");
+                new File(cacheDir, "build-failed.marker").delete();
+            } catch (BuildAborted aborted) {
+                try {
+                    writeText(new File(cacheDir, "build-failed.marker"),
+                            aborted.getMessage());
+                } catch (Throwable ignored) {
+                }
+                report.add("Overlay build ABORTED: "
+                        + aborted.getMessage()
+                        + (apply ? "; launching unpatched. Use Build"
+                                + " overlay now in Patch Files to"
+                                + " retry." : "."));
+                return;
             } finally {
                 // Only a process death mid-build should leave the
                 // marker (crash-loop guard); a caught exception
@@ -604,11 +742,30 @@ public final class DexOverlayBuilder {
         String manifestPatched;
         File appDir;
         String packageName;
+        int userId;
+        long deadlineMs;
+        long lastProgressFlushMs;
+        Map<String, List<String>> dexClassPaths = new HashMap<>();
+    }
+
+    private static void progress(Work work, String message) {
+        work.report.add(message);
+        long now = System.currentTimeMillis();
+        if (now - work.lastProgressFlushMs < 2000L) return;
+        work.lastProgressFlushMs = now;
+        try {
+            PatchStore.writeOverlayLog(work.userId, work.packageName,
+                    String.join("\n", work.report)
+                            + "\nBuilding overlay... (progress above;"
+                            + " Cancel in Patch Files stops it)");
+        } catch (Throwable ignored) {
+        }
     }
 
     private static void build(ApplicationInfo info, File appDir,
                               File cacheDir, List<PatchSteps> patches,
-                              List<String> report, String packageName)
+                              List<String> report, String packageName,
+                              int userId, long deadlineMs)
             throws Exception {
         int reportStart = report.size();
         Work work = new Work();
@@ -617,13 +774,16 @@ public final class DexOverlayBuilder {
         work.report = report;
         work.appDir = appDir;
         work.packageName = packageName;
+        work.userId = userId;
+        work.deadlineMs = deadlineMs;
         File workDir = new File(cacheDir, "work");
         work.smaliRoot = new File(workDir, "smali");
         work.smaliRoot.mkdirs();
         work.guestDexFiles = extractGuestDex(info, workDir, report);
 
         for (PatchSteps patch : patches) {
-            report.add("Patch '" + patch.info.name + "':");
+            checkAborted(deadlineMs);
+            progress(work, "Patch '" + patch.info.name + "':");
             executeSteps(work, patch);
         }
         if (work.manifestPatched != null) {
@@ -655,7 +815,10 @@ public final class DexOverlayBuilder {
         for (File added : work.addedSmali) {
             inputs.add(added.getAbsolutePath());
         }
+        checkAborted(deadlineMs);
         if (!inputs.isEmpty()) {
+            progress(work, "Assembling overlay dex from "
+                    + inputs.size() + " class(es)...");
             cacheDir.mkdirs();
             File overlayDex = new File(cacheDir, "overlay.dex");
             SmaliOptions options = new SmaliOptions();
@@ -711,6 +874,9 @@ public final class DexOverlayBuilder {
                 break;
             }
             LainPatch.Step step = steps.get(pc);
+            checkAborted(work.deadlineMs);
+            progress(work, "  step " + (pc + 1) + "/" + steps.size()
+                    + ": " + step.describe());
             int next = pc + 1;
             try {
             switch (step.type) {
@@ -762,6 +928,8 @@ public final class DexOverlayBuilder {
                     work.report.add("  unknown step " + step.describe());
                     break;
             }
+            } catch (BuildAborted aborted) {
+                throw aborted;
             } catch (Throwable stepFailure) {
                 // One bad step (e.g. invalid regex) must not kill
                 // the whole script or leave the crash-loop marker.
@@ -813,7 +981,10 @@ public final class DexOverlayBuilder {
             boolean manifest = step.target != null
                     && step.target.contains("AndroidManifest");
             Matcher matcher = Pattern.compile(match,
-                    manifest ? 0 : Pattern.DOTALL).matcher(content);
+                    manifest ? 0 : Pattern.DOTALL).matcher(
+                    new TimedCharSequence(content, Math.min(
+                            work.deadlineMs, System.currentTimeMillis()
+                                    + REGEX_FILE_TIMEOUT_MS)));
             return matcher.find() ? matcher : null;
         }
         int index = content.indexOf(match);
@@ -826,12 +997,39 @@ public final class DexOverlayBuilder {
 
     private static boolean matchExists(Work work, LainPatch.Step step)
             throws Exception {
-        return findMatch(work, step, targetContent(work, step)) != null;
+        return findFirstMatch(work, step) != null;
+    }
+
+    /** First match without concatenating every smali file into one
+     *  giant string (wildcard targetContent OOM/GC-thrashed). */
+    private static Matcher findFirstMatch(Work work, LainPatch.Step step)
+            throws Exception {
+        String target = substitute(work, step.target).trim();
+        String first = target.split("\n")[0].trim();
+        if (first.replace('\\', '/').contains("smali")) {
+            ensureDisassembled(work, first);
+            for (File file : resolveTargetFiles(work.smaliRoot, first)) {
+                checkAborted(work.deadlineMs);
+                if (file.length() > MAX_WILDCARD_SMALI_BYTES
+                        && !work.modifiedSmali.containsKey(file)) {
+                    continue;
+                }
+                String content = work.modifiedSmali.containsKey(file)
+                        ? work.modifiedSmali.get(file) : readText(file);
+                try {
+                    Matcher matcher = findMatch(work, step, content);
+                    if (matcher != null) return matcher;
+                } catch (RegexTimeout ignored) {
+                }
+            }
+            return null;
+        }
+        return findMatch(work, step, targetContent(work, step));
     }
 
     private static void matchAssign(Work work, LainPatch.Step step)
             throws Exception {
-        Matcher matcher = findMatch(work, step, targetContent(work, step));
+        Matcher matcher = findFirstMatch(work, step);
         if (matcher == null) {
             work.report.add("  MATCH_ASSIGN " + step.name + ": no match");
             return;
@@ -862,16 +1060,38 @@ public final class DexOverlayBuilder {
         collectSmali(work.smaliRoot, smaliFiles);
         int replacements = 0;
         int activities = 0;
+        int scanned = 0;
+        int regexTimeouts = 0;
+        String anchor = literalAnchor(effective);
         for (File file : smaliFiles) {
+            checkAborted(work.deadlineMs);
+            if (++scanned % 2000 == 0) {
+                progress(work, "  scanning activity classes "
+                        + scanned + "/" + smaliFiles.size() + "...");
+            }
+            // Head-only check: reading every class in full just to
+            // find .super was a major freeze contributor.
+            String head = work.modifiedSmali.containsKey(file)
+                    ? work.modifiedSmali.get(file) : readHead(file, 4096);
+            if (!isActivityClass(head)) continue;
+            activities++;
             String content = work.modifiedSmali.containsKey(file)
                     ? work.modifiedSmali.get(file) : readText(file);
-            if (!isActivityClass(content)) continue;
-            activities++;
-            ApplyResult result = applyMatchReplace(content, effective);
-            if (result.count > 0) {
-                work.modifiedSmali.put(file, result.text);
-                replacements += result.count;
+            if (anchor != null && !content.contains(anchor)) continue;
+            try {
+                ApplyResult result = applyMatchReplace(content, effective,
+                        true, work.deadlineMs);
+                if (result.count > 0) {
+                    work.modifiedSmali.put(file, result.text);
+                    replacements += result.count;
+                }
+            } catch (RegexTimeout timeout) {
+                regexTimeouts++;
             }
+        }
+        if (regexTimeouts > 0) {
+            work.report.add("  regex timed out on " + regexTimeouts
+                    + " activity file(s), skipped");
         }
         work.report.add("  " + step.describe() + ": " + replacements
                 + " replacement(s) in " + activities + " activity class(es)"
@@ -902,17 +1122,47 @@ public final class DexOverlayBuilder {
             ensureDisassembled(work, target);
             List<File> files = resolveTargetFiles(work.smaliRoot, target);
             int replacements = 0;
+            int scanned = 0;
+            int skippedLarge = 0;
+            int regexTimeouts = 0;
+            boolean wildcard = files.size() > 1;
+            String anchor = literalAnchor(effective);
+            progress(work, "  scanning " + files.size()
+                    + " smali file(s) for " + step.describe() + "...");
             for (File file : files) {
+                checkAborted(work.deadlineMs);
+                if (++scanned % 2000 == 0) {
+                    progress(work, "  scanned " + scanned + "/"
+                            + files.size() + " smali file(s), "
+                            + replacements + " replacement(s) so far...");
+                }
+                if (wildcard && file.length() > MAX_WILDCARD_SMALI_BYTES
+                        && !work.modifiedSmali.containsKey(file)) {
+                    skippedLarge++;
+                    continue;
+                }
                 String content = work.modifiedSmali.containsKey(file)
                         ? work.modifiedSmali.get(file) : readText(file);
-                ApplyResult result = applyMatchReplace(content, effective);
-                if (result.count > 0) {
-                    work.modifiedSmali.put(file, result.text);
-                    replacements += result.count;
+                if (anchor != null && !content.contains(anchor)) {
+                    continue;
+                }
+                try {
+                    ApplyResult result = applyMatchReplace(content,
+                            effective, true, work.deadlineMs);
+                    if (result.count > 0) {
+                        work.modifiedSmali.put(file, result.text);
+                        replacements += result.count;
+                    }
+                } catch (RegexTimeout timeout) {
+                    regexTimeouts++;
                 }
             }
             work.report.add("  " + step.describe() + ": " + replacements
                     + " replacement(s) in " + files.size() + " file(s)"
+                    + (skippedLarge > 0 ? ", skipped " + skippedLarge
+                            + " oversized" : "")
+                    + (regexTimeouts > 0 ? ", regex timed out on "
+                            + regexTimeouts + " file(s)" : "")
                     + (replacements == 0 ? "  <-- NO MATCH" : ""));
             return;
         }
@@ -934,7 +1184,7 @@ public final class DexOverlayBuilder {
             // between the first and the last ad activity. Rules that
             // want multi-line spans use [\s\S] explicitly.
             ApplyResult result = applyMatchReplace(
-                    work.manifestPatched, effective, false);
+                    work.manifestPatched, effective, false, work.deadlineMs);
             if (result.count > 0) work.manifestPatched = result.text;
             work.report.add("  " + step.describe() + ": " + result.count
                     + " replacement(s) in decoded manifest"
@@ -954,7 +1204,8 @@ public final class DexOverlayBuilder {
             return;
         }
         String content = new String(original, StandardCharsets.UTF_8);
-        ApplyResult result = applyMatchReplace(content, effective);
+        ApplyResult result = applyMatchReplace(content, effective, true,
+                work.deadlineMs);
         if (result.count > 0) {
             work.overlayEntries.put(target,
                     result.text.getBytes(StandardCharsets.UTF_8));
@@ -1118,19 +1369,38 @@ public final class DexOverlayBuilder {
     private static void ensureDisassembled(Work work, String target)
             throws Exception {
         for (File dexFile : work.guestDexFiles) {
+            checkAborted(work.deadlineMs);
             if (work.disassembled.contains(dexFile.getName())) continue;
-            DexFile dex = DexFileFactory.loadDexFile(dexFile,
-                    Opcodes.forApi(28));
+            // Cache class paths: reloading/re-scanning every dex on
+            // each of several wildcard steps was pure waste.
+            List<String> classPaths = work.dexClassPaths.get(
+                    dexFile.getName());
+            DexFile dex = null;
+            if (classPaths == null) {
+                dex = DexFileFactory.loadDexFile(dexFile,
+                        Opcodes.forApi(28));
+                classPaths = new ArrayList<>();
+                for (ClassDef classDef : dex.getClasses()) {
+                    String type = classDef.getType();
+                    classPaths.add(type.substring(1, type.length() - 1));
+                }
+                work.dexClassPaths.put(dexFile.getName(), classPaths);
+            }
             boolean needed = false;
-            for (ClassDef classDef : dex.getClasses()) {
-                String type = classDef.getType();
-                String classPath = type.substring(1, type.length() - 1);
+            for (String classPath : classPaths) {
                 if (targetMatchesClass(target, classPath)) {
                     needed = true;
                     break;
                 }
             }
             if (!needed) continue;
+            if (dex == null) {
+                dex = DexFileFactory.loadDexFile(dexFile,
+                        Opcodes.forApi(28));
+            }
+            progress(work, "  disassembling " + dexFile.getName()
+                    + " (" + classPaths.size() + " classes; wildcard"
+                    + " targets need the whole dex)...");
             BaksmaliOptions options = new BaksmaliOptions();
             options.deodex = false;
             options.implicitReferences = false;
@@ -1142,8 +1412,11 @@ public final class DexOverlayBuilder {
             options.accessorComments = false;
             options.registerInfo = 0;
             options.inlineResolver = null;
+            // 1 job: parallel baksmali saturated every core and
+            // starved the UI into ANR on wildcard patches.
             boolean ok = Baksmali.disassembleDexFile(dex, work.smaliRoot,
-                    2, options);
+                    1, options);
+            checkAborted(work.deadlineMs);
             work.report.add("  Disassembled " + dexFile.getName()
                     + ": " + ok);
             work.disassembled.add(dexFile.getName());
@@ -1226,6 +1499,16 @@ public final class DexOverlayBuilder {
     static ApplyResult applyMatchReplace(String content,
                                          LainPatch.Step step,
                                          boolean dotAll) {
+        return applyMatchReplace(content, step, dotAll,
+                System.currentTimeMillis() + REGEX_FILE_TIMEOUT_MS);
+    }
+
+    static ApplyResult applyMatchReplace(String content,
+                                         LainPatch.Step step,
+                                         boolean dotAll,
+                                         long deadlineMs) {
+        long regexDeadline = Math.min(deadlineMs,
+                System.currentTimeMillis() + REGEX_FILE_TIMEOUT_MS);
         ApplyResult result = new ApplyResult();
         result.text = content;
         String match = step.match == null ? "" : step.match;
@@ -1250,7 +1533,8 @@ public final class DexOverlayBuilder {
             // any indentation; empty XML elements also match in
             // self-closing or paired form either way round.
             Matcher matcher = flexibleLiteralPattern(match)
-                    .matcher(content);
+                    .matcher(new TimedCharSequence(content,
+                            regexDeadline));
             StringBuffer buffer = new StringBuffer();
             while (matcher.find()) {
                 count++;
@@ -1265,7 +1549,8 @@ public final class DexOverlayBuilder {
             return result;
         }
         Matcher matcher = Pattern.compile(match,
-                dotAll ? Pattern.DOTALL : 0).matcher(content);
+                dotAll ? Pattern.DOTALL : 0).matcher(
+                new TimedCharSequence(content, regexDeadline));
         StringBuffer buffer = new StringBuffer();
         int count = 0;
         while (matcher.find()) {
@@ -1279,6 +1564,71 @@ public final class DexOverlayBuilder {
             result.count = count;
         }
         return result;
+    }
+
+    /**
+     * Conservative literal prefilter: a plain token that must occur
+     * verbatim for the pattern to match. Returns null (no prefilter)
+     * for alternations or when no safe token exists, so it can only
+     * skip files that could never match.
+     */
+    static String literalAnchor(LainPatch.Step step) {
+        if (step == null || step.match == null) return null;
+        String match = step.match;
+        if (!step.regex) {
+            String firstLine = match.trim().split("\n")[0].trim();
+            return firstLine.length() >= 4 ? firstLine : null;
+        }
+        if (match.contains("|")) return null;
+        String[] known = {".method", ".field", ".class", ".super",
+                "const-string", "invoke-", "return", "move-result",
+                "new-instance", "check-cast", "instance-of",
+                "iget", "iput", "sget", "sput", "goto", "if-"};
+        for (String token : known) {
+            if (match.contains(token)
+                    || match.contains(token.replace(".", "\\."))) {
+                return token;
+            }
+        }
+        if (match.contains("[") || match.contains("(?")) return null;
+        // Longest run of plain literal characters (unescaping \x).
+        String best = "";
+        StringBuilder run = new StringBuilder();
+        for (int i = 0; i < match.length(); i++) {
+            char c = match.charAt(i);
+            if (c == '\\' && i + 1 < match.length()) {
+                char next = match.charAt(i + 1);
+                if ("dwsDWSbB".indexOf(next) >= 0) {
+                    if (run.length() > best.length()) best = run.toString();
+                    run.setLength(0);
+                } else {
+                    run.append(next);
+                }
+                i++;
+            } else if (".*+?()[]{}^$".indexOf(c) >= 0) {
+                // Quantifier makes the previous char optional.
+                if ((c == '?' || c == '*') && run.length() > 0) {
+                    run.setLength(run.length() - 1);
+                }
+                if (run.length() > best.length()) best = run.toString();
+                run.setLength(0);
+            } else {
+                run.append(c);
+            }
+        }
+        if (run.length() > best.length()) best = run.toString();
+        best = best.trim();
+        return best.length() >= 6 ? best : null;
+    }
+
+    private static String readHead(File file, int maxBytes)
+            throws IOException {
+        try (FileInputStream in = new FileInputStream(file)) {
+            byte[] buffer = new byte[maxBytes];
+            int read = in.read(buffer);
+            if (read <= 0) return "";
+            return new String(buffer, 0, read, StandardCharsets.UTF_8);
+        }
     }
 
     private static final Pattern SELF_CLOSING = Pattern.compile(
@@ -1465,8 +1815,15 @@ public final class DexOverlayBuilder {
                     File out = new File(workDir,
                             "guest-" + (index++) + "-" + name);
                     if (!out.isFile() || out.length() != entry.getSize()) {
-                        try (InputStream in = zip.getInputStream(entry)) {
-                            writeBytes(out, readAll(in));
+                        // Stream: readAll held each whole dex in RAM.
+                        try (InputStream in = zip.getInputStream(entry);
+                             FileOutputStream outStream =
+                                     new FileOutputStream(out)) {
+                            byte[] buffer = new byte[65536];
+                            int read;
+                            while ((read = in.read(buffer)) != -1) {
+                                outStream.write(buffer, 0, read);
+                            }
                         }
                     }
                     result.add(out);
