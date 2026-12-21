@@ -97,6 +97,7 @@ public final class RuntimePatchEngine {
                             userId, packageName)
                     : null;
 
+            UniversalPatch.setBlockLogTarget(userId, packageName);
             ClassLoader loader = application.getClassLoader();
             List<UniversalPatch.Definition> retryDefinitions =
                     new ArrayList<>();
@@ -189,6 +190,40 @@ public final class RuntimePatchEngine {
     }
 
     /**
+     * Earliest universal-patch install: before makeApplication, so
+     * before guest ContentProviders (installProviders runs before
+     * beforeApplicationOnCreate) and before Application.onCreate.
+     * Only Remove Ads needs this head start (ad SDKs can preload in
+     * providers); the normal installIfEnabled pass afterwards adds
+     * the Application-bound layers (ad-view guard) and dedupes hooks.
+     * No-op unless Remove Ads is enabled + Virtual Root opted in.
+     */
+    public static void installUniversalEarly(android.content.Context context,
+                                             String packageName,
+                                             int userId) {
+        try {
+            if (context == null || packageName == null) return;
+            List<String> universal =
+                    PatchStore.enabledUniversalPatches(userId, packageName);
+            if (!universal.contains(UniversalPatch.REMOVE_ADS.id)) return;
+            if (!VirtualRootManager.isEnabledSafe(userId, packageName)) {
+                return;
+            }
+            String error = NativeCore.ensureLsPlantInitialized();
+            if (error != null && !error.startsWith("ok")) return;
+            UniversalPatch.setBlockLogTarget(userId, packageName);
+            ModuleXposedInterface xposed = new ModuleXposedInterface(
+                    MODULE_ID, context, userId, packageName);
+            UniversalPatch.InstallResult result = UniversalPatch.install(
+                    UniversalPatch.REMOVE_ADS, context, xposed);
+            Log.i(TAG, "Remove Ads early install (pre-Application): "
+                    + result.summary);
+        } catch (Throwable t) {
+            Log.w(TAG, "Remove Ads early install failed", t);
+        }
+    }
+
+    /**
      * Ad/tracking SDKs in split or dynamically delivered dexes may not
      * exist yet at beforeApplicationOnCreate. Re-attempt twice on one
      * shared low-priority daemon thread; UniversalPatch dedupes hook
@@ -201,7 +236,7 @@ public final class RuntimePatchEngine {
             final ModuleXposedInterface xposed) {
         if (xposed == null || definitions.isEmpty()) return;
         Thread thread = new Thread(() -> {
-            long[] delays = {8000L, 17000L};
+            long[] delays = {1500L, 4000L, 9000L, 20000L};
             List<UniversalPatch.Definition> pending =
                     new ArrayList<>(definitions);
             for (long delay : delays) {

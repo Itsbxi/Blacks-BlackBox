@@ -323,6 +323,28 @@ public final class PatchStore {
         }
     }
 
+    /**
+     * Append one runtime event (e.g. a blocked ad load/show/activity)
+     * to apply.log so the Patch Files screen proves which layer
+     * caught it, long after the install-time log was written.
+     * Bounded: stops appending past ~200 KB.
+     */
+    public static synchronized void appendApplyLog(int userId,
+                                                   String packageName,
+                                                   String line) {
+        try {
+            File dir = appDir(userId, packageName);
+            dir.mkdirs();
+            File file = new File(dir, "apply.log");
+            if (file.isFile() && file.length() > 200 * 1024) return;
+            try (FileOutputStream out = new FileOutputStream(file, true)) {
+                out.write((line + "\n").getBytes(StandardCharsets.UTF_8));
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "Cannot append patch apply log", t);
+        }
+    }
+
     public static void writeOverlayLog(int userId, String packageName,
                                        String log) {
         try {

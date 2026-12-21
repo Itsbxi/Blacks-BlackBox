@@ -2,11 +2,16 @@ package top.niunaijun.blackbox.core.patch;
 
 import android.app.Activity;
 import android.app.Application;
+import android.content.ComponentName;
+import android.content.Context;
+import android.content.ContextWrapper;
+import android.content.Intent;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowManager;
 
@@ -149,34 +154,46 @@ public final class UniversalPatch {
      * skipped, only newly appeared classes get hooks.
      */
     public static InstallResult install(Definition definition,
-                                        Application application,
+                                        Context context,
                                         ModuleXposedInterface xposed) {
         try {
             if (definition == REMOVE_ADS) {
-                return hookTargets(xposed, application.getClassLoader(),
-                        AD_TARGETS, true);
+                InstallResult result = hookTargets(xposed,
+                        context.getClassLoader(), AD_TARGETS, true);
+                int extra = installAdActivityBlock(xposed);
+                if (context instanceof Application) {
+                    registerAdViewGuard((Application) context);
+                }
+                return new InstallResult(result.summary
+                        + ", ad-activity block x" + extra,
+                        result.classesFound, result.classesTotal,
+                        result.hooksInstalled + extra);
             }
             if (definition == REMOVE_TRACKING) {
-                return hookTargets(xposed, application.getClassLoader(),
+                return hookTargets(xposed, context.getClassLoader(),
                         TRACKING_TARGETS, false);
             }
             if (definition == ALLOW_SCREENSHOTS) {
                 return installAllowScreenshots(xposed);
             }
             if (definition == BLOCK_VIBRATION) {
-                return hookTargets(xposed, application.getClassLoader(),
+                return hookTargets(xposed, context.getClassLoader(),
                         VIBRATION_TARGETS, false);
             }
             if (definition == BLOCK_UPDATE_PROMPTS) {
-                return hookTargets(xposed, application.getClassLoader(),
+                return hookTargets(xposed, context.getClassLoader(),
                         UPDATE_PROMPT_TARGETS, false);
             }
             if (definition == DISABLE_HAPTIC) {
-                return hookTargets(xposed, application.getClassLoader(),
+                return hookTargets(xposed, context.getClassLoader(),
                         HAPTIC_TARGETS, false);
             }
             if (definition == KEEP_SCREEN_ON) {
-                return installKeepScreenOn(application);
+                if (!(context instanceof Application)) {
+                    return new InstallResult(
+                            "deferred until Application exists", 0, 1, 0);
+                }
+                return installKeepScreenOn((Application) context);
             }
             return new InstallResult("unknown universal patch", 0, 0, 0);
         } catch (Throwable t) {
@@ -221,6 +238,15 @@ public final class UniversalPatch {
                     "loadAd", "setAdListener"),
             new Target("com.google.android.gms.ads.nativead.NativeAdView",
                     "setNativeAd"),
+            new Target("com.google.android.gms.ads.formats.UnifiedNativeAdView",
+                    "setNativeAd"),
+            new Target("com.facebook.ads.NativeAd",
+                    "loadAd", "setAdListener"),
+            new Target("com.facebook.ads.NativeAdLayout", "loadAd"),
+            new Target("com.applovin.mediation.nativeAds.MaxNativeAdLoader",
+                    "loadAd", "setNativeAdListener"),
+            new Target("com.unity3d.mediation.BannerAdView",
+                    "load", "destroy"),
             // Unity Ads / Unity Mediation
             new Target("com.unity3d.ads.UnityAds", "load", "show", "isReady"),
             new Target("com.unity3d.mediation.InterstitialAd", "load", "show"),
@@ -461,6 +487,26 @@ public final class UniversalPatch {
     private static final java.util.Map<Object, Object> AD_CALLBACKS =
             Collections.synchronizedMap(new WeakHashMap<>());
 
+    // ---- Block-event logging (apply.log proof) -------------------
+    private static volatile int blockLogUserId = -1;
+    private static volatile String blockLogPackage;
+    private static final java.util.concurrent.atomic.AtomicInteger
+            BLOCK_EVENTS = new java.util.concurrent.atomic.AtomicInteger();
+
+    /** Where blocked ad events are appended (set by the engine). */
+    public static void setBlockLogTarget(int userId, String packageName) {
+        blockLogUserId = userId;
+        blockLogPackage = packageName;
+    }
+
+    static void logBlock(String event) {
+        Log.i(TAG, "Remove Ads: " + event);
+        String pkg = blockLogPackage;
+        if (pkg == null || BLOCK_EVENTS.incrementAndGet() > 60) return;
+        PatchStore.appendApplyLog(blockLogUserId, pkg,
+                "[" + new java.util.Date() + "] Remove Ads: " + event);
+    }
+
     private static volatile Handler mainHandler;
 
     private static Handler mainHandler() {
@@ -483,7 +529,9 @@ public final class UniversalPatch {
         String name = method.getName();
         try {
             if (isListenerSetter(name)) {
-                Object callback = findCallbackArg(method, args);
+                logBlock("BLOCKED " + (show ? "show" : "load") + " "
+                    + className + "#" + name);
+            Object callback = findCallbackArg(method, args);
                 if (thisObject != null && callback != null) {
                     AD_CALLBACKS.put(thisObject, callback);
                 }
@@ -570,8 +618,12 @@ public final class UniversalPatch {
         mainHandler().post(() -> {
             try {
                 if (!invokeFailure(callback, show, snapshot)) {
-                    Log.w(TAG, "Remove Ads: no failure method on "
+                    logBlock("callback-fail: NO failure method on "
                             + callback.getClass().getName());
+                } else {
+                    logBlock("callback-fail delivered to "
+                            + callback.getClass().getName()
+                            + (show ? " (dismissal)" : " (load failed)"));
                 }
             } catch (Throwable t) {
                 Log.w(TAG, "Remove Ads failure callback", t);
@@ -906,6 +958,239 @@ public final class UniversalPatch {
         return new InstallResult(
                 "activity callback registered (FLAG_KEEP_SCREEN_ON)",
                 1, 1, 1);
+    }
+
+
+    // ---- Ad-activity block + ad-view guard (multi-layer) ---------
+    // Some ads bypass SDK load/show hooks entirely: mediation or a
+    // dynamically loaded SDK (e.g. GMS dynamite) in another
+    // classloader, a cached ad shown without a fresh load, or a
+    // native template rendered in-app. These layers catch the
+    // result regardless of which SDK produced it:
+    //  1. startActivity to a known ad activity is swallowed and
+    //     stored fullscreen callbacks are dismissed.
+    //  2. If an ad activity still launches (virtual AMS path), it
+    //     is finished on creation.
+    //  3. Ad views found in the resumed activity's hierarchy are
+    //     hidden (native/banner templates), with class names logged
+    //     so the next apply.log shows exactly what rendered the ad.
+
+    private static boolean isAdActivityClass(String className) {
+        if (className == null) return false;
+        String n = className.toLowerCase(java.util.Locale.ROOT);
+        if (n.contains("com.google.android.gms.ads.adactivity")
+                || n.contains("audiencenetworkactivity")
+                || n.contains("adunitactivity")
+                || n.contains("unityads") && n.contains("activity")) {
+            return true;
+        }
+        boolean adSegment = n.contains(".ads.") || n.contains(".ad.")
+                || n.contains("admob") || n.contains("applovin")
+                || n.contains("vungle") || n.contains("chartboost")
+                || n.contains("inmobi") || n.contains("ironsource")
+                || n.contains("bytedance.sdk.openadsdk");
+        boolean adActivityName = n.endsWith("adactivity")
+                || n.endsWith("adsactivity")
+                || n.endsWith("adplayeractivity")
+                || n.endsWith("interstitialactivity")
+                || n.endsWith("rewardedactivity")
+                || n.endsWith("splashadactivity");
+        return adSegment && (adActivityName || n.endsWith("activity"));
+    }
+
+    private static boolean isAdViewClass(String className) {
+        String n = className.toLowerCase(java.util.Locale.ROOT);
+        boolean sdk = n.startsWith("com.google.android.gms.ads.")
+                || n.startsWith("com.facebook.ads.")
+                || n.startsWith("com.applovin.mediation.ads.")
+                || n.startsWith("com.applovin.adview")
+                || n.startsWith("com.unity3d.ads.")
+                || n.startsWith("com.unity3d.mediation.")
+                || n.startsWith("com.vungle.ads.")
+                || n.startsWith("com.inmobi.ads.")
+                || n.startsWith("com.chartboost")
+                || n.startsWith("com.ironsource")
+                || n.startsWith("com.bytedance.sdk.openadsdk");
+        return sdk && (n.contains("adview") || n.contains("nativead")
+                || n.contains("banner") || n.contains("adlayout")
+                || n.contains("mediaview") || n.contains("webview"));
+    }
+
+    /** Dismiss every stored fullscreen callback (ad never showed). */
+    private static void dismissStoredCallbacks() {
+        java.util.Set<Object> callbacks =
+                Collections.newSetFromMap(new WeakHashMap<>());
+        synchronized (AD_CALLBACKS) {
+            callbacks.addAll(AD_CALLBACKS.values());
+        }
+        for (Object callback : callbacks) {
+            if (callback != null && hasFailureMethod(callback, true)) {
+                scheduleFailure(callback, true,
+                        Collections.emptyList());
+            }
+        }
+    }
+
+    private static int installAdActivityBlock(
+            ModuleXposedInterface xposed) {
+        if (xposed == null) return 0;
+        int hooked = 0;
+        Class<?>[] owners = {Activity.class, ContextWrapper.class};
+        String[] names = {"startActivity", "startActivityForResult"};
+        for (Class<?> owner : owners) {
+            for (Method method : owner.getDeclaredMethods()) {
+                boolean wanted = false;
+                for (String name : names) {
+                    if (method.getName().equals(name)) wanted = true;
+                }
+                if (!wanted || Modifier.isAbstract(method.getModifiers())
+                        || method.getReturnType() != void.class) {
+                    continue;
+                }
+                boolean hasIntent = false;
+                for (Class<?> param : method.getParameterTypes()) {
+                    if (param == Intent.class) hasIntent = true;
+                }
+                if (!hasIntent) continue;
+                String hookId = "lainbox_universal_adactivity_"
+                        + owner.getName() + "#" + method.getName()
+                        + Arrays.toString(method.getParameterTypes());
+                if (!HOOKED_IDS.add(hookId)) continue;
+                try {
+                    method.setAccessible(true);
+                    xposed.hook(method).setId(hookId)
+                            .intercept(chain -> {
+                                for (Object arg : chain.getArgs()) {
+                                    if (arg instanceof Intent) {
+                                        ComponentName component =
+                                                ((Intent) arg)
+                                                        .getComponent();
+                                        String cls = component == null
+                                                ? null
+                                                : component.getClassName();
+                                        if (isAdActivityClass(cls)) {
+                                            logBlock("BLOCKED ad activity"
+                                                    + " start: " + cls);
+                                            dismissStoredCallbacks();
+                                            return null;
+                                        }
+                                    }
+                                }
+                                return chain.proceed();
+                            });
+                    hooked++;
+                } catch (Throwable t) {
+                    HOOKED_IDS.remove(hookId);
+                    Log.w(TAG, "Ad-activity hook failed " + hookId, t);
+                }
+            }
+        }
+        return hooked;
+    }
+
+    private static final java.util.concurrent.atomic.AtomicBoolean
+            AD_VIEW_GUARD_REGISTERED =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
+
+    private static void registerAdViewGuard(Application application) {
+        if (!AD_VIEW_GUARD_REGISTERED.compareAndSet(false, true)) return;
+        application.registerActivityLifecycleCallbacks(
+                new Application.ActivityLifecycleCallbacks() {
+                    @Override
+                    public void onActivityCreated(Activity activity,
+                                                  Bundle state) {
+                        if (isAdActivityClass(
+                                activity.getClass().getName())) {
+                            logBlock("FINISHED ad activity: "
+                                    + activity.getClass().getName());
+                            dismissStoredCallbacks();
+                            try {
+                                activity.finish();
+                            } catch (Throwable ignored) {
+                            }
+                            return;
+                        }
+                        scheduleAdViewScan(activity);
+                    }
+
+                    @Override
+                    public void onActivityStarted(Activity activity) {
+                    }
+
+                    @Override
+                    public void onActivityResumed(Activity activity) {
+                        scheduleAdViewScan(activity);
+                    }
+
+                    @Override
+                    public void onActivityPaused(Activity activity) {
+                    }
+
+                    @Override
+                    public void onActivityStopped(Activity activity) {
+                    }
+
+                    @Override
+                    public void onActivitySaveInstanceState(
+                            Activity activity, Bundle state) {
+                    }
+
+                    @Override
+                    public void onActivityDestroyed(Activity activity) {
+                    }
+                });
+    }
+
+    private static void scheduleAdViewScan(final Activity activity) {
+        long[] delays = {0L, 800L, 2500L, 6000L};
+        for (long delay : delays) {
+            mainHandler().postDelayed(() -> {
+                try {
+                    if (activity.isFinishing()
+                            || activity.isDestroyed()) {
+                        return;
+                    }
+                    View decor = activity.getWindow() == null ? null
+                            : activity.getWindow().getDecorView();
+                    if (decor != null) {
+                        hideAdViews(decor, activity, new int[]{0});
+                    }
+                } catch (Throwable ignored) {
+                }
+            }, delay);
+        }
+    }
+
+    private static final Set<String> SEEN_AD_VIEWS =
+            ConcurrentHashMap.newKeySet();
+
+    private static void hideAdViews(View view, Activity activity,
+                                    int[] budget) {
+        if (view == null || budget[0]++ > 3000) return;
+        String className = view.getClass().getName();
+        if (isAdViewClass(className)
+                && view.getVisibility() != View.GONE) {
+            view.setVisibility(View.GONE);
+            logBlock("HID ad view " + className + " in "
+                    + activity.getClass().getName());
+            return; // whole subtree is the ad; no need to descend
+        }
+        // Diagnostic: name any other ad-looking view once, so the
+        // apply log shows what rendered an ad we did not hide.
+        String lower = className.toLowerCase(java.util.Locale.ROOT);
+        if ((lower.contains(".ads.") || lower.contains("adview")
+                || lower.contains("nativead"))
+                && SEEN_AD_VIEWS.add(className)
+                && SEEN_AD_VIEWS.size() <= 20) {
+            logBlock("saw ad-looking view (not hidden): " + className
+                    + " in " + activity.getClass().getName());
+        }
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                hideAdViews(group.getChildAt(i), activity, budget);
+            }
+        }
     }
 
     /** Ids of catalog patches, for persistence/UI iteration. */

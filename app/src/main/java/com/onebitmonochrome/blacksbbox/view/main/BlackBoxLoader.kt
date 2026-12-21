@@ -141,6 +141,15 @@ class BlackBoxLoader {
                                         userId: Int
                                 ) {
                                     try {
+                                        // Remove Ads head start: hooks
+                                        // before providers/Application.
+                                        if (packageName != null && context != null) {
+                                            try {
+                                                RuntimePatchEngine.installUniversalEarly(context, packageName, userId)
+                                            } catch (t: Throwable) {
+                                                Log.e(TAG, "Early patch install failed for $packageName", t)
+                                            }
+                                        }
                                         DeviceSpoofManager.applyToCurrentProcess(userId)
                                         Log.d(
                                                 TAG,
