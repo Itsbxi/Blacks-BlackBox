@@ -143,6 +143,36 @@ public final class PatchNeeds {
                 break;
             case "ADD_FILES": {
                 String found = findPackFile(pack, source);
+                if (found == null
+                        && DexOverlayBuilder.isBareExtension(source)) {
+                    // Template placeholder (".smali"): resolve to
+                    // the pack's unique file with that extension.
+                    String resolved = null;
+                    boolean ambiguous = false;
+                    for (String file : pack) {
+                        if (file.toLowerCase(Locale.ROOT).endsWith(
+                                source.toLowerCase(Locale.ROOT))) {
+                            if (resolved != null) ambiguous = true;
+                            resolved = file;
+                        }
+                    }
+                    if (ambiguous) resolved = null;
+                    found = resolved;
+                    if (found != null) {
+                        String dir = target.contains("/")
+                                ? target.substring(0,
+                                        target.lastIndexOf('/') + 1)
+                                : "";
+                        Need need = addFileNeed(step, found,
+                                dir + found);
+                        need.packFile = found;
+                        need.detail = "source '" + source
+                                + "' resolved to pack file " + found
+                                + "; " + need.detail;
+                        needs.add(need);
+                        break;
+                    }
+                }
                 Need need = addFileNeed(step, source, target);
                 if (found == null && !source.isEmpty()) {
                     need.status = Status.MISSING;
@@ -223,6 +253,15 @@ public final class PatchNeeds {
                                             String target,
                                             Set<String> addedClasses,
                                             List<Need> needs) {
+        if (target.isEmpty()) {
+            Need need = new Need(Kind.UNSUPPORTED,
+                    "MATCH_REPLACE with empty TARGET",
+                    Status.MISSING);
+            need.step = step;
+            need.detail = "patch block has no TARGET; step skipped";
+            needs.add(need);
+            return;
+        }
         String path = target.replace('\\', '/');
         if (path.contains("AndroidManifest")) {
             Need need = new Need(Kind.MANIFEST,

@@ -97,7 +97,7 @@ public final class DexOverlayBuilder {
      * before manifest meta-data/removal support) are rebuilt instead
      * of silently reused.
      */
-    static final int ENGINE_VERSION = 13;
+    static final int ENGINE_VERSION = 14;
 
     /** Serialises overlay work within this process; the file lock
      *  below serialises it across guest/UI processes. */
@@ -1389,7 +1389,19 @@ public final class DexOverlayBuilder {
                     progress(work, "  batching " + batchSteps.size()
                             + " consecutive smali step(s) into one"
                             + " in-memory scan");
-                    executeSmaliBatch(work, batchSteps);
+                    try {
+                        executeSmaliBatch(work, batchSteps);
+                    } catch (BuildAborted aborted) {
+                        throw aborted;
+                    } catch (Throwable batchFailure) {
+                        // Do not retry subsets of a failed batch:
+                        // that re-scans and re-logs the same error
+                        // once per remaining step.
+                        work.report.add("  batch FAILED: "
+                                + batchFailure.getClass()
+                                        .getSimpleName() + ": "
+                                + batchFailure.getMessage());
+                    }
                     executed += batchSteps.size() - 1;
                     progressAdd(work, 10.0 * batchSteps.size(),
                             "Steps " + (pc + 1) + "-" + look + "/"
@@ -1690,6 +1702,25 @@ public final class DexOverlayBuilder {
             addSingleFile(work, source, step.universalNeed.content,
                     target);
             return;
+        }
+        if (isBareExtension(source)) {
+            String resolved = uniquePackFileByExtension(
+                    patch.info, source);
+            if (resolved != null) {
+                work.report.add("  ADD_FILES source '" + source
+                        + "' resolved to pack file " + resolved);
+                if (target.isEmpty()
+                        || isBareExtension(
+                                target.substring(
+                                        target.lastIndexOf('/') + 1))) {
+                    String dir = target.contains("/")
+                            ? target.substring(0,
+                                    target.lastIndexOf('/') + 1)
+                            : "";
+                    target = dir + resolved;
+                }
+                source = resolved;
+            }
         }
         File sourceFile = findPatchFile(patch.info.dir, source);
         if (sourceFile == null) {
@@ -2200,8 +2231,11 @@ public final class DexOverlayBuilder {
         Matcher members = Pattern.compile(
                 "->([A-Za-z_$][A-Za-z0-9_$]*)").matcher(text);
         while (members.find()) addAnchor(anchors, members.group(1));
+        // Match a call name in pattern text: name\s*\( or name\(
+        // (the pattern text itself contains backslash escapes;
+        // a bare \\( here would open an unclosed group).
         Matcher calls = Pattern.compile(
-                "([A-Za-z_$][A-Za-z0-9_$]{2,})\\\\s*\\\\(")
+                "([A-Za-z_$][A-Za-z0-9_$]{2,})(?:\\\\s[*+?]?)?(?:\\\\\\(|\\()")
                 .matcher(text);
         while (calls.find()) addAnchor(anchors, calls.group(1));
         String unescaped = text.replace("\\.", ".")
@@ -2569,6 +2603,23 @@ public final class DexOverlayBuilder {
                             .split("\n")[0].trim();
             batchStep.compiled = compileStepPattern(
                     batchStep.effective, true);
+            if (batchStep.effective.regex
+                    && batchStep.compiled == null
+                    && batchStep.effective.match != null
+                    && !batchStep.effective.match.isEmpty()) {
+                // Invalid regex: fail this step once, clearly,
+                // instead of throwing per class / per retry.
+                String error;
+                try {
+                    Pattern.compile(batchStep.effective.match);
+                    error = "uncompilable pattern";
+                } catch (Throwable t) {
+                    error = t.getMessage();
+                }
+                work.report.add("  step FAILED: " + step.describe()
+                        + " (invalid regex: " + error + ")");
+                continue;
+            }
             CandidateSelection selection = candidatePaths(work,
                     batchStep.target, batchStep.effective,
                     batchStep.activitiesOnly);
@@ -2577,6 +2628,7 @@ public final class DexOverlayBuilder {
             union.addAll(selection.paths);
             batch.add(batchStep);
         }
+        if (batch.isEmpty()) return;
         List<String> paths = new ArrayList<>(union);
         Map<String, ClassDef> index = classIndex(work);
 
@@ -3276,6 +3328,30 @@ public final class DexOverlayBuilder {
             }
         }
         return result;
+    }
+
+    /** ".smali" with no basename: a template placeholder whose
+     *  real file must be resolved from the pack. */
+    static boolean isBareExtension(String name) {
+        if (name == null) return false;
+        String base = name.substring(name.lastIndexOf('/') + 1)
+                .trim();
+        return base.startsWith(".") && base.length() > 1
+                && base.indexOf('.', 1) < 0;
+    }
+
+    private static String uniquePackFileByExtension(
+            PatchStore.PatchInfo info, String extension) {
+        String found = null;
+        for (String file : PatchStore.listPackFiles(info)) {
+            if (file.toLowerCase(java.util.Locale.ROOT)
+                    .endsWith(extension.toLowerCase(
+                            java.util.Locale.ROOT))) {
+                if (found != null) return null; // ambiguous
+                found = file;
+            }
+        }
+        return found;
     }
 
     private static File findPatchFile(File patchDir, String source) {

@@ -190,9 +190,19 @@ public final class LainPatch {
 
         for (String rawLine : text.split("\\r?\\n")) {
             String line = rawLine.trim();
-            if (line.startsWith("#") || line.startsWith("//")) continue;
+            // Comments only outside a value: a MATCH/REPLACE regex
+            // or smali block may legitimately start lines with
+            // '#' or '//', and dropping them truncates the pattern.
+            if ((block == null || blockKey == null)
+                    && (line.startsWith("#")
+                            || line.startsWith("//"))) {
+                continue;
+            }
 
-            if (line.startsWith("[") && line.endsWith("]") && line.length() > 2) {
+            if (line.startsWith("[") && line.endsWith("]")
+                    && line.length() > 2
+                    && isKnownSection(line.substring(1,
+                            line.length() - 1).trim())) {
                 String tag = line.substring(1, line.length() - 1).trim()
                         .toUpperCase(Locale.ROOT);
                 if (tag.startsWith("/")) {
@@ -219,19 +229,44 @@ public final class LainPatch {
                 }
                 continue;
             }
-            if (line.isEmpty()) continue;
+            if (line.isEmpty()) {
+                // Blank lines inside a MATCH/REPLACE value are
+                // part of the value; keep them.
+                if (block != null && blockKey != null
+                        && block.containsKey(blockKey)) {
+                    appendBlockValue(block, blockKey, "");
+                }
+                continue;
+            }
 
             if (block != null) {
                 Matcher keyMatcher = BLOCK_KEY.matcher(line);
-                if (keyMatcher.matches()) {
-                    blockKey = keyMatcher.group(1).toUpperCase(Locale.ROOT);
+                boolean keyLine = keyMatcher.matches();
+                if (keyLine) {
+                    String key = keyMatcher.group(1)
+                            .toUpperCase(Locale.ROOT);
                     String inline = keyMatcher.group(2).trim();
-                    if (!inline.isEmpty()) {
-                        appendBlockValue(block, blockKey, inline);
+                    // A line like "MATCH: ..." inside an open
+                    // MATCH/REPLACE value is content, not a new
+                    // field, when that field is already set.
+                    if (!inline.isEmpty() && block.containsKey(key)
+                            && ("MATCH".equals(blockKey)
+                                    || "REPLACE".equals(blockKey))) {
+                        keyLine = false;
+                    } else {
+                        blockKey = key;
+                        if (!inline.isEmpty()) {
+                            appendBlockValue(block, blockKey, inline);
+                        }
                     }
-                } else if (blockKey != null) {
-                    appendBlockValue(block, blockKey, line);
-                } else {
+                }
+                if (!keyLine && blockKey != null) {
+                    // Preserve indentation/backslashes verbatim:
+                    // regexes and literal smali blocks depend on
+                    // both. value() trims the outer edges only.
+                    appendBlockValue(block, blockKey,
+                            rawLine.replaceAll("\\s+$", ""));
+                } else if (!keyLine) {
                     // One-line runtime rule inside a rule section.
                     patch.parseRuleLine(line);
                 }
@@ -267,7 +302,7 @@ public final class LainPatch {
             "(?i)^(NAME|TARGET|MATCH|REGEX|REPLACE|SOURCE|EXTRACT|ASSIGN|"
                     + "GOTO|SCRIPT|SMALI_NEEDED|MAIN_CLASS|ENTRANCE|PARAM|"
                     + "FROM|TO|ACTION)"
-                    + "\\s*:\\s*(.*)$");
+                    + "\\s*[:=]\\s*(.*)$");
 
     private static boolean isRuleBlock(String section) {
         switch (section) {
@@ -293,10 +328,30 @@ public final class LainPatch {
         }
     }
 
+    /** Only known tags start a section. Any other "[...]" line
+     *  (e.g. a regex character class on its own line) is value
+     *  content, never a section header that truncates MATCH. */
+    private static boolean isKnownSection(String tag) {
+        String name = tag.toUpperCase(Locale.ROOT);
+        if (name.startsWith("/")) name = name.substring(1);
+        switch (name) {
+            case "PACKAGE":
+            case "AUTHOR":
+            case "NAME":
+            case "DESCRIPTION":
+            case "VERSION":
+            case "MIN_ENGINE_VER":
+            case "RULES":
+                return true;
+            default:
+                return isRuleBlock(name);
+        }
+    }
+
     private static void appendBlockValue(Map<String, String> block,
                                          String key, String value) {
         String existing = block.get(key);
-        block.put(key, existing == null || existing.isEmpty()
+        block.put(key, existing == null
                 ? value : existing + "\n" + value);
     }
 
@@ -338,18 +393,57 @@ public final class LainPatch {
 
     // ---- APK Editor rule blocks ----------------------------------------
 
+    /** Why a block cannot become a step, or null if it can. */
+    private static String invalidStepReason(String section, Step step) {
+        switch (section) {
+            case "MATCH_REPLACE":
+            case "MATCH_ASSIGN":
+            case "MATCH_GOTO":
+                if (firstLine(step.target).isEmpty()) {
+                    return "empty TARGET";
+                }
+                return step.match.isEmpty() ? "empty MATCH" : null;
+            case "LAUNCHER_ACTIVITIES":
+            case "ACTIVITIES":
+                return step.match.isEmpty() ? "empty MATCH" : null;
+            case "ADD_FILES":
+            case "MERGE":
+                return firstLine(step.source).isEmpty()
+                        ? "empty SOURCE" : null;
+            case "REMOVE_FILES":
+                return firstLine(step.target).isEmpty()
+                        ? "empty TARGET" : null;
+            case "GOTO":
+                return step.gotoName.isEmpty() ? "empty GOTO" : null;
+            default:
+                return null;
+        }
+    }
+
     private void finishBlock(String section, Map<String, String> block) {
         Step step = new Step();
         step.type = section;
         step.name = value(block, "NAME");
         step.target = value(block, "TARGET");
-        step.match = unescape(value(block, "MATCH"));
-        step.replace = unescape(value(block, "REPLACE"));
         step.regex = "true".equalsIgnoreCase(firstLine(value(block, "REGEX")));
+        // A regex MATCH keeps its escapes verbatim: backslash-n,
+        // backslash-t and backslash-paren are regex syntax, not
+        // literal newlines/tabs. Only a literal MATCH uses the
+        // backslash-n separator form.
+        step.match = step.regex ? value(block, "MATCH")
+                : unescape(value(block, "MATCH"));
+        step.replace = unescape(value(block, "REPLACE"));
         step.source = value(block, "SOURCE");
         step.extract = "true".equalsIgnoreCase(firstLine(value(block, "EXTRACT")));
         step.assign = value(block, "ASSIGN");
         step.gotoName = firstLine(value(block, "GOTO"));
+        String invalid = invalidStepReason(section, step);
+        if (invalid != null) {
+            // Never create a step with an empty target/source:
+            // it can only fail later as a mystery missing need.
+            errors.add("[" + section + "] skipped: " + invalid);
+            return;
+        }
         if (!section.equals("EXECUTE_DEX")
                 && !section.equals("CALL_SWAP")
                 && !section.equals("KEY_SWAP")
@@ -401,10 +495,12 @@ public final class LainPatch {
                 Rule rule = new Rule(Kind.OVERLAY, "", "",
                         "[" + section + "]", -1, null, label);
                 rule.overlayTarget = "[" + section + "]";
-                rule.overlayMatch = unescape(value(block, "MATCH"));
-                rule.overlayReplace = unescape(value(block, "REPLACE"));
                 rule.overlayRegex = "true".equalsIgnoreCase(
                         firstLine(value(block, "REGEX")));
+                rule.overlayMatch = rule.overlayRegex
+                        ? value(block, "MATCH")
+                        : unescape(value(block, "MATCH"));
+                rule.overlayReplace = unescape(value(block, "REPLACE"));
                 rules.add(rule);
                 break;
             }
@@ -485,6 +581,10 @@ public final class LainPatch {
                     step.target = value(block, "TARGET");
                     step.extract = "true".equalsIgnoreCase(
                             firstLine(value(block, "EXTRACT")));
+                    if (firstLine(step.source).isEmpty()) {
+                        errors.add(label + " skipped: empty SOURCE");
+                        break;
+                    }
                     steps.add(step);
                     String source = firstLine(step.source);
                     if (source.toLowerCase(Locale.ROOT).endsWith(".dex")) {
@@ -551,7 +651,10 @@ public final class LainPatch {
     private void translateMatchReplace(String label,
                                        Map<String, String> block) {
         String target = firstLine(value(block, "TARGET"));
-        String match = unescape(value(block, "MATCH"));
+        boolean regex = "true".equalsIgnoreCase(
+                firstLine(value(block, "REGEX")));
+        String match = regex ? value(block, "MATCH")
+                : unescape(value(block, "MATCH"));
         String replace = unescape(value(block, "REPLACE"));
 
         String className = classNameFromSmaliTarget(target);

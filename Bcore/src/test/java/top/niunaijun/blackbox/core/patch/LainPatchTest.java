@@ -402,6 +402,73 @@ public class LainPatchTest {
     }
 
     @Test
+    public void regexMatchPreservedAndAnchorExtractionSafe() {
+        // Nested groups, alternation, escaped paren, \s, character
+        // class line: the full pattern must survive parsing and
+        // anchor extraction must not throw (build-69 regression:
+        // the anchor extractor's own pattern had an unclosed
+        // group and failed every regex step).
+        String text = "[MATCH_REPLACE]\n"
+                + "TARGET:\n    smali*/*.smali\n"
+                + "MATCH:\n"
+                + "    \\.method (?:public|private) "
+                + "([A-Za-z_$][A-Za-z0-9_$]{2,})\\s*"
+                + "\\((?:[^)]*)\\)Z\n"
+                + "[\\s\\S]*?\n"
+                + "    return [vp]\\d+\n"
+                + "REGEX:\n    true\n"
+                + "REPLACE:\n    .method public ${GROUP1}()Z\\n"
+                + "    const/4 v0, 0x1\\n    return v0\\n.end method\n"
+                + "[/MATCH_REPLACE]\n"
+                + "[MATCH_REPLACE]\n"
+                + "MATCH:\n    orphan\n"
+                + "REGEX:\n    true\n"
+                + "REPLACE:\n    x\n"
+                + "[/MATCH_REPLACE]\n"
+                + "[ADD_FILES]\n"
+                + "SOURCE:\n    .smali\n"
+                + "TARGET:\n    smali/.smali\n"
+                + "[/ADD_FILES]\n";
+        LainPatch patch = LainPatch.parse(text);
+        // Empty-TARGET block creates no step, only an error note.
+        assertEquals(2, patch.steps.size());
+        assertTrue(patch.errors.toString().contains("empty TARGET"));
+        LainPatch.Step step = patch.steps.get(0);
+        assertTrue(step.regex);
+        assertTrue(step.match, step.match.contains(
+                "([A-Za-z_$][A-Za-z0-9_$]{2,})\\s*\\("));
+        assertTrue(step.match.contains("[\\s\\S]*?"));
+        // Compiles and applies.
+        java.util.regex.Pattern.compile(step.match);
+        String smali = ".method public isPremium()Z\n"
+                + "    .locals 1\n    const/4 v0, 0x0\n"
+                + "    return v0\n.end method\n";
+        DexOverlayBuilder.ApplyResult result =
+                DexOverlayBuilder.applyMatchReplace(smali, step);
+        assertEquals(1, result.count);
+        assertTrue(result.text.contains("isPremium"));
+        assertTrue(result.text.contains("0x1"));
+        // Anchor extraction over this pattern must not throw.
+        java.util.List<java.util.List<String>> groups =
+                DexOverlayBuilder.anchorGroups(step);
+        assertFalse(groups.isEmpty());
+        assertTrue(groups.toString().contains(".method"));
+        // Bare ".smali" source resolves to the unique pack file.
+        java.util.List<PatchNeeds.Need> needs = PatchNeeds.analyze(
+                patch, java.util.Collections.singletonList(
+                        "smali/com/patch/Helper.smali"));
+        boolean resolved = false;
+        for (PatchNeeds.Need need : needs) {
+            if (need.kind == PatchNeeds.Kind.ADDED_SMALI
+                    && need.status == PatchNeeds.Status.SUPPLIED
+                    && need.description.contains("Helper.smali")) {
+                resolved = true;
+            }
+        }
+        assertTrue(needs.toString(), resolved);
+    }
+
+    @Test
     public void overlayProgressPercentMonotonic() {
         assertEquals(0, DexOverlayBuilder.percentFor(0, 1000, 0));
         assertEquals(25, DexOverlayBuilder.percentFor(250, 1000, 0));
