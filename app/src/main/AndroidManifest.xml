@@ -14,6 +14,26 @@
     <uses-permission android:name="com.samsung.android.samsungaccount.permission.ACCOUNT_MANAGER" />
 
 
+
+    <!-- Android 11+ package visibility for GMS Manager: QUERY_ALL_PACKAGES
+         above covers this, but declare the Google packages explicitly so
+         host lookups keep working if that permission is ever dropped. -->
+    <queries>
+        <package android:name="com.google.android.gms" />
+        <package android:name="com.google.android.gsf" />
+        <package android:name="com.android.vending" />
+        <package android:name="com.google.android.gsf.login" />
+        <package android:name="com.google.android.backuptransport" />
+        <package android:name="com.google.android.configupdater" />
+        <package android:name="com.google.android.syncadapters.contacts" />
+        <package android:name="com.google.android.syncadapters.calendar" />
+        <package android:name="com.google.android.feedback" />
+        <package android:name="com.google.android.onetimeinitializer" />
+        <package android:name="com.google.android.partnersetup" />
+        <package android:name="com.google.android.setupwizard" />
+        <package android:name="com.google.android.play.games" />
+    </queries>
+
     <application
         android:name=".app.App"
         android:allowBackup="true"

@@ -206,9 +206,22 @@ import top.niunaijun.blackbox.utils.compat.PackageParserCompat;
             BPackageSettings bPackageSettings = new BPackageSettings(packageSettingsIn);
             bPackageSettings.pkg.mExtras = bPackageSettings;
             if (bPackageSettings.installOption.isFlag(InstallOption.FLAG_SYSTEM)) {
-                PackageInfo packageInfo = BlackBoxCore.getPackageManager().getPackageInfo(packageName, PackageManager.GET_META_DATA);
-                String currPackageSourcePath = packageInfo.applicationInfo.sourceDir;
-                if (!currPackageSourcePath.equals(bPackageSettings.pkg.baseCodePath)) {
+                PackageInfo packageInfo = null;
+                try {
+                    packageInfo = BlackBoxCore.getPackageManager().getPackageInfo(packageName, PackageManager.GET_META_DATA);
+                } catch (PackageManager.NameNotFoundException e) {
+                    // Split-only packages (e.g. GMS dynamite modules) and
+                    // packages removed from the host since cloning have no
+                    // host entry. Keep the persisted clone instead of
+                    // falling into the catch below, which deletes it.
+                    Slog.w(TAG, "Host package not found for " + packageName
+                            + "; keeping persisted clone");
+                }
+                String currPackageSourcePath = packageInfo == null
+                        || packageInfo.applicationInfo == null ? null
+                        : packageInfo.applicationInfo.sourceDir;
+                if (currPackageSourcePath != null
+                        && !currPackageSourcePath.equals(bPackageSettings.pkg.baseCodePath)) {
                     
                     BProcessManagerService.get().killAllByPackageName(bPackageSettings.pkg.packageName);
                     BPackageSettings newPkg = reInstallBySystem(packageInfo, bPackageSettings.installOption);
@@ -239,7 +252,12 @@ import top.niunaijun.blackbox.utils.compat.PackageParserCompat;
         if (aPackage == null) {
             throw new RuntimeException("parser apk error.");
         }
-        aPackage.applicationInfo = BlackBoxCore.getPackageManager().getPackageInfo(aPackage.packageName, 0).applicationInfo;
+        try {
+            aPackage.applicationInfo = BlackBoxCore.getPackageManager().getPackageInfo(aPackage.packageName, 0).applicationInfo;
+        } catch (PackageManager.NameNotFoundException e) {
+            Slog.w(TAG, "reInstallBySystem: host package not found for "
+                    + aPackage.packageName + "; keeping parsed ApplicationInfo");
+        }
         return getPackageLPw(aPackage.packageName, aPackage, option);
     }
 

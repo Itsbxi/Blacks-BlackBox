@@ -3,12 +3,15 @@ package top.niunaijun.blackbox.core;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 
 import top.niunaijun.blackbox.BlackBoxCore;
 import top.niunaijun.blackbox.entity.pm.InstallResult;
+import top.niunaijun.blackbox.utils.Slog;
 
 
 public class GmsCore {
@@ -49,24 +52,82 @@ public class GmsCore {
         return GOOGLE_APP.contains(str) || GOOGLE_SERVICE.contains(str);
     }
 
+    /**
+     * Install each Google package independently. Only Play services itself
+     * (GMS_PKG) is essential: a missing optional package (not present on
+     * this device, e.g. an OEM without it, or a split-only dynamite module
+     * such as com.google.android.gms.dynamite_cronetdynamite, which is a
+     * split of GMS rather than an installed package) or a failed optional
+     * install is logged and skipped, never aborting or rolling back the
+     * whole GMS install. Base + whatever splits the host install carries
+     * are cloned per package.
+     */
     private static InstallResult installPackages(Set<String> list, int userId) {
         BlackBoxCore blackBoxCore = BlackBoxCore.get();
-        for (String packageName : list) {
+        // Deterministic order, core first, so a failure is attributable.
+        List<String> ordered = new ArrayList<>(list);
+        Collections.sort(ordered);
+        ordered.remove(GMS_PKG);
+        ordered.remove(GSF_PKG);
+        ordered.remove(VENDING_PKG);
+        ordered.add(0, VENDING_PKG);
+        ordered.add(0, GSF_PKG);
+        ordered.add(0, GMS_PKG);
+
+        List<String> skipped = new ArrayList<>();
+        for (String packageName : ordered) {
+            if (!list.contains(packageName)) {
+                continue;
+            }
             if (blackBoxCore.isInstalled(packageName, userId)) {
                 continue;
             }
             try {
                 BlackBoxCore.getContext().getPackageManager().getApplicationInfo(packageName, 0);
             } catch (PackageManager.NameNotFoundException e) {
-                
+                Slog.w(TAG, "GMS: skipping " + packageName
+                        + " (not installed on this device / split-only package)");
+                if (GMS_PKG.equals(packageName)) {
+                    return new InstallResult().installError(packageName,
+                            "Google Play services (" + GMS_PKG
+                                    + ") is not installed on this device");
+                }
+                skipped.add(packageName);
+                continue;
+            } catch (Throwable t) {
+                Slog.w(TAG, "GMS: host lookup failed for " + packageName, t);
+                if (GMS_PKG.equals(packageName)) {
+                    return new InstallResult().installError(packageName,
+                            "Google Play services lookup failed: " + t.getMessage());
+                }
+                skipped.add(packageName);
                 continue;
             }
-            InstallResult installResult = blackBoxCore.installPackageAsUser(packageName, userId);
-            if (!installResult.success) {
-                return installResult;
+            InstallResult installResult;
+            try {
+                installResult = blackBoxCore.installPackageAsUser(packageName, userId);
+            } catch (Throwable t) {
+                Slog.e(TAG, "GMS: install threw for " + packageName, t);
+                installResult = new InstallResult().installError(packageName,
+                        t.getClass().getSimpleName() + ": " + t.getMessage());
+            }
+            if (installResult == null || !installResult.success) {
+                String msg = installResult == null ? "no result" : installResult.msg;
+                Slog.w(TAG, "GMS: install failed for " + packageName + ": " + msg);
+                if (GMS_PKG.equals(packageName)) {
+                    return installResult != null ? installResult
+                            : new InstallResult().installError(packageName, msg);
+                }
+                skipped.add(packageName + " (" + msg + ")");
             }
         }
-        return new InstallResult();
+        InstallResult result = new InstallResult();
+        if (!skipped.isEmpty()) {
+            result.msg = "Skipped optional Google packages: "
+                    + String.join(", ", skipped);
+            Slog.w(TAG, "GMS: " + result.msg);
+        }
+        return result;
     }
 
     private static void uninstallPackages(Set<String> list, int userId) {
@@ -84,6 +145,8 @@ public class GmsCore {
 
         InstallResult installResult = installPackages(googleApps, userId);
         if (!installResult.success) {
+            // Only the essential Play services package can fail the whole
+            // install; optional packages were already skipped individually.
             uninstallGApps(userId);
             return installResult;
         }

@@ -1152,8 +1152,11 @@ public class BlackBoxCore extends ClientConfiguration {
             InstallResult result = getBPackageManager().installPackageAsUser(packageInfo.applicationInfo.sourceDir, InstallOption.installBySystem(), userId);
             return afterInstall(result, packageInfo.applicationInfo.sourceDir);
         } catch (PackageManager.NameNotFoundException e) {
-            e.printStackTrace();
-            return new InstallResult().installError(e.getMessage());
+            Slog.w(TAG, "installPackageAsUser: " + packageName
+                    + " not found on device (not installed or split-only package)");
+            return new InstallResult().installError(packageName,
+                    packageName + " is not installed on this device"
+                            + " (missing or split-only package)");
         }
     }
 

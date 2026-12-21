@@ -38,7 +38,12 @@ class GmsRepository {
         val hasTracesNow = BlackBoxCore.get().hasGmsTraces(userID)
 
         val result = if (installResult.success) {
-            getString(R.string.install_success)
+            // Surface skipped optional Google packages, if any.
+            if (installResult.msg.isNullOrEmpty()) {
+                getString(R.string.install_success)
+            } else {
+                getString(R.string.install_success) + "\n" + installResult.msg
+            }
         } else {
             getString(R.string.install_fail, installResult.msg)
         }

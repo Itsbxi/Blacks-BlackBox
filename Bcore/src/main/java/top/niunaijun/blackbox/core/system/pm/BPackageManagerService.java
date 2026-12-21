@@ -912,7 +912,24 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
             }
 
             if (option.isFlag(InstallOption.FLAG_SYSTEM)) {
-                aPackage.applicationInfo = BlackBoxCore.getPackageManager().getPackageInfo(aPackage.packageName, 0).applicationInfo;
+                try {
+                    aPackage.applicationInfo = BlackBoxCore.getPackageManager().getPackageInfo(aPackage.packageName, 0).applicationInfo;
+                } catch (PackageManager.NameNotFoundException e) {
+                    // Split-only packages (e.g. GMS dynamite modules such as
+                    // com.google.android.gms.dynamite_cronetdynamite) exist
+                    // as split APKs of another package, not as installed
+                    // packages, so the host lookup throws. Keep the parsed
+                    // ApplicationInfo and install base + available splits
+                    // instead of failing the whole install.
+                    Slog.w(TAG, "Host package not found for " + aPackage.packageName
+                            + " (split-only or not installed); keeping parsed"
+                            + " ApplicationInfo from " + apkFile.getAbsolutePath());
+                    if (aPackage.applicationInfo != null
+                            && aPackage.applicationInfo.sourceDir == null) {
+                        aPackage.applicationInfo.sourceDir = apkFile.getAbsolutePath();
+                        aPackage.applicationInfo.publicSourceDir = apkFile.getAbsolutePath();
+                    }
+                }
             }
             Slog.i(TAG, "install step: getPackageLPw " + aPackage.packageName);
             BPackageSettings bPackageSettings = mSettings.getPackageLPw(aPackage.packageName, aPackage, option);
@@ -986,19 +1003,33 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
 
     private static boolean isApksBundle(File file) {
         if (file == null) return false;
-        String name = file.getName();
-        if (name != null && name.toLowerCase().endsWith(".apks")) {
-            return true;
-        }
-        // Fallback: some document providers strip/rename extensions. Detect by zip content.
+        // Content beats name: a real APK always has AndroidManifest.xml at
+        // the zip root and is never a bundle, even when it embeds other
+        // APKs. Google Play services' base.apk embeds chimera/dynamite
+        // module APKs under assets/, which used to trip the apk-count
+        // fallback below: the embedded modules were extracted, the largest
+        // (com.google.android.gms.dynamite_cronetdynamite) was picked as
+        // "base", and the host package lookup for that split-only package
+        // failed the whole GMS install with NameNotFoundException.
         try (ZipFile zipFile = new ZipFile(file)) {
+            if (zipFile.getEntry("AndroidManifest.xml") != null) {
+                return false;
+            }
+            String name = file.getName();
+            if (name != null && name.toLowerCase().endsWith(".apks")) {
+                return true;
+            }
+            // Fallback: some document providers strip/rename extensions.
+            // Only count APKs where bundles keep them (zip root, splits/,
+            // standalones/), never nested payloads such as assets/**.apk.
             Enumeration<? extends ZipEntry> entries = zipFile.entries();
             int apkCount = 0;
             while (entries.hasMoreElements()) {
                 ZipEntry e = entries.nextElement();
                 if (e == null || e.isDirectory()) continue;
                 String n = e.getName();
-                if (n != null && n.toLowerCase().endsWith(".apk")) {
+                if (n != null && n.toLowerCase().endsWith(".apk")
+                        && isBundleApkEntry(n)) {
                     apkCount++;
                     if (apkCount >= 2) {
                         return true;
@@ -1011,6 +1042,20 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
         return false;
     }
 
+    /** True for zip entries where APKS/XAPK/APKM bundles keep their APKs. */
+    private static boolean isBundleApkEntry(String entryName) {
+        if (entryName == null) return false;
+        String n = entryName.replace('\\', '/');
+        int slash = n.indexOf('/');
+        if (slash < 0) {
+            return true; // zip root
+        }
+        String dir = n.substring(0, slash).toLowerCase();
+        String rest = n.substring(slash + 1);
+        return ("splits".equals(dir) || "standalones".equals(dir))
+                && rest.indexOf('/') < 0;
+    }
+
     private static List<File> extractApksBundle(File apksFile, File outDir) throws Exception {
         ArrayList<File> extracted = new ArrayList<>();
         try (ZipFile zipFile = new ZipFile(apksFile)) {
@@ -1021,7 +1066,10 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
                     continue;
                 }
                 String name = entry.getName();
-                if (TextUtils.isEmpty(name) || !name.toLowerCase().endsWith(".apk")) {
+                if (TextUtils.isEmpty(name) || !name.toLowerCase().endsWith(".apk")
+                        || !isBundleApkEntry(name)) {
+                    // Skip nested payloads (e.g. assets/chimera-modules/*.apk
+                    // embedded in GMS); they are not bundle splits.
                     continue;
                 }
                 String safeName = safeZipEntryFileName(name);
@@ -1059,15 +1107,27 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
         }
         File best = null;
         long bestSize = -1;
+        File bestAny = null;
+        long bestAnySize = -1;
         for (File f : apks) {
             if (f == null) continue;
             long size = f.length();
+            if (size > bestAnySize) {
+                bestAnySize = size;
+                bestAny = f;
+            }
+            String n = f.getName() == null ? "" : f.getName().toLowerCase();
+            if (n.startsWith("split_") || n.startsWith("split.")
+                    || n.startsWith("config.") || n.startsWith("config_")
+                    || n.contains("dynamite")) {
+                continue; // a split/module APK is never the base
+            }
             if (size > bestSize) {
                 bestSize = size;
                 best = f;
             }
         }
-        return best;
+        return best != null ? best : bestAny;
     }
 
     private static List<File> selectSplitApks(List<File> apks, File baseApk, boolean is64Bit) {
