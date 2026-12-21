@@ -195,6 +195,25 @@ public class LainPatchTest {
     }
 
     @Test
+    public void requiredAnchorsPrefilterCandidates() {
+        LainPatch.Step step = manifestStep(
+                "const-string v0, \"premium_unlocked\"",
+                "", true);
+        assertTrue(DexOverlayBuilder.requiredAnchors(step)
+                .contains("premium_unlocked"));
+        step = manifestStep(
+                "\\.method (.+) onCreate\\(Landroid/os/Bundle;\\)V",
+                "", true);
+        java.util.List<String> anchors =
+                DexOverlayBuilder.requiredAnchors(step);
+        assertTrue(anchors.contains("onCreate"));
+        assertTrue(anchors.contains("Landroid/os/Bundle;"));
+        // Alternation / generic: no prefilter, full scan fallback.
+        step = manifestStep("foo|barbazqux", "", true);
+        assertTrue(DexOverlayBuilder.requiredAnchors(step).isEmpty());
+    }
+
+    @Test
     public void storeDiffRecordsMetaLauncherRemovalAndRemoved()
             throws Exception {
         String original = "<manifest>\n    <application>\n"

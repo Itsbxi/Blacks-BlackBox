@@ -28,7 +28,12 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.zip.ZipEntry;
@@ -42,6 +47,17 @@ import com.android.tools.smali.dexlib2.DexFileFactory;
 import com.android.tools.smali.dexlib2.Opcodes;
 import com.android.tools.smali.dexlib2.iface.ClassDef;
 import com.android.tools.smali.dexlib2.iface.DexFile;
+import com.android.tools.smali.dexlib2.iface.Field;
+import com.android.tools.smali.dexlib2.iface.Method;
+import com.android.tools.smali.dexlib2.iface.MethodImplementation;
+import com.android.tools.smali.dexlib2.iface.MethodParameter;
+import com.android.tools.smali.dexlib2.iface.instruction.Instruction;
+import com.android.tools.smali.dexlib2.iface.instruction.ReferenceInstruction;
+import com.android.tools.smali.dexlib2.iface.reference.FieldReference;
+import com.android.tools.smali.dexlib2.iface.reference.MethodReference;
+import com.android.tools.smali.dexlib2.iface.reference.StringReference;
+import com.android.tools.smali.dexlib2.iface.reference.TypeReference;
+import com.android.tools.smali.dexlib2.iface.value.StringEncodedValue;
 import com.android.tools.smali.smali.Smali;
 import com.android.tools.smali.smali.SmaliOptions;
 
@@ -80,7 +96,7 @@ public final class DexOverlayBuilder {
      * before manifest meta-data/removal support) are rebuilt instead
      * of silently reused.
      */
-    static final int ENGINE_VERSION = 11;
+    static final int ENGINE_VERSION = 12;
 
     /** Serialises overlay work within this process; the file lock
      *  below serialises it across guest/UI processes. */
@@ -892,6 +908,12 @@ public final class DexOverlayBuilder {
         Map<String, List<String>> dexClassPaths = new HashMap<>();
         Set<String> guestClasses;
         Set<String> guestEntries;
+        // In-memory dexlib2 index (MT Manager style): class defs by
+        // path + lazily built search text, so wildcard steps
+        // prefilter without disassembling 16k classes to files.
+        Map<String, ClassDef> classDefsByPath;
+        Map<String, String> classIndexText = new HashMap<>();
+        Set<String> disassembledClasses = new LinkedHashSet<>();
     }
 
     private static void progress(Work work, String message) {
@@ -995,8 +1017,9 @@ public final class DexOverlayBuilder {
                 }
             }
         }
+        // Candidate prefilter scans the index (fast); only
+        // candidates disassemble, so no whole-dex unit charge.
         work.progressTotalUnits = 120.0 + steps * 10.0
-                + (disassembly ? totalClasses : 0)
                 + scanSteps * (double) Math.max(totalClasses, 1);
         work.report.add("  progress estimate: " + totalClasses
                 + " guest class(es), " + steps + " step(s), "
@@ -1018,8 +1041,14 @@ public final class DexOverlayBuilder {
         work.userId = userId;
         work.deadlineMs = deadlineMs;
         File workDir = new File(cacheDir, "work");
-        work.smaliRoot = new File(workDir, "smali");
+        // Candidate smali cache shared across patches for this
+        // guest APK version: a second patch reuses disassembly
+        // instead of redoing it. Modified classes are written
+        // elsewhere at assembly, never back into this cache.
+        work.smaliRoot = new File(appDir,
+                "smali-cache-" + guestCacheTag(info));
         work.smaliRoot.mkdirs();
+        evictOldSmaliCaches(appDir, work.smaliRoot);
         progressSegment(work, 20, 5000L, "Extracting guest dex");
         work.guestDexFiles = extractGuestDex(info, workDir, report);
         estimateProgressTotal(work, patches);
@@ -1067,9 +1096,14 @@ public final class DexOverlayBuilder {
 
         // Assemble patched + added smali into overlay dex.
         List<String> inputs = new ArrayList<>();
+        File modifiedDir = new File(cacheDir, "modified-smali");
         for (Map.Entry<File, String> entry : work.modifiedSmali.entrySet()) {
-            writeText(entry.getKey(), entry.getValue());
-            inputs.add(entry.getKey().getAbsolutePath());
+            String relative = work.smaliRoot.toURI()
+                    .relativize(entry.getKey().toURI()).getPath();
+            File out = new File(modifiedDir, relative);
+            out.getParentFile().mkdirs();
+            writeText(out, entry.getValue());
+            inputs.add(out.getAbsolutePath());
         }
         for (File added : work.addedSmali) {
             inputs.add(added.getAbsolutePath());
@@ -1441,20 +1475,18 @@ public final class DexOverlayBuilder {
         return findFirstMatch(work, step) != null;
     }
 
-    /** First match without concatenating every smali file into one
-     *  giant string (wildcard targetContent OOM/GC-thrashed). */
+    /** First match via candidate prefilter, no giant concat. */
     private static Matcher findFirstMatch(Work work, LainPatch.Step step)
             throws Exception {
         String target = substitute(work, step.target).trim();
         String first = target.split("\n")[0].trim();
         if (first.replace('\\', '/').contains("smali")) {
-            ensureDisassembled(work, first);
-            for (File file : resolveTargetFiles(work.smaliRoot, first)) {
+            LainPatch.Step effective = copyStep(step);
+            effective.match = substitute(work, step.match);
+            effective.replace = substitute(work, step.replace);
+            for (File file : candidateFiles(work, first, effective,
+                    false)) {
                 checkAborted(work.deadlineMs);
-                if (file.length() > MAX_WILDCARD_SMALI_BYTES
-                        && !work.modifiedSmali.containsKey(file)) {
-                    continue;
-                }
                 String content = work.modifiedSmali.containsKey(file)
                         ? work.modifiedSmali.get(file) : readText(file);
                 try {
@@ -1487,63 +1519,26 @@ public final class DexOverlayBuilder {
     }
 
     /**
-     * [LAUNCHER_ACTIVITIES] / [ACTIVITIES]: APK Editor target alias.
-     * Applies MATCH/REPLACE to every disassembled class whose superclass
-     * is an Activity type (launcher activities included).
+     * [LAUNCHER_ACTIVITIES] / [ACTIVITIES]: superclass comes from
+     * the dexlib2 ClassDef directly; only activity candidates that
+     * pass the anchor prefilter are disassembled.
      */
     private static void launcherActivities(Work work, LainPatch.Step step)
             throws Exception {
-        ensureDisassembled(work, "smali");
         LainPatch.Step effective = copyStep(step);
         effective.match = substitute(work, step.match);
         effective.replace = substitute(work, step.replace);
-        List<File> smaliFiles = new ArrayList<>();
-        collectSmali(work.smaliRoot, smaliFiles);
-        int replacements = 0;
-        int activities = 0;
-        int scanned = 0;
-        int regexTimeouts = 0;
-        String anchor = literalAnchor(effective);
-        for (File file : smaliFiles) {
-            checkAborted(work.deadlineMs);
-            if (++scanned % 200 == 0) {
-                progressAdd(work, 200, "Scanning activity classes "
-                        + scanned + "/" + smaliFiles.size());
-                if (scanned % 2000 == 0) {
-                    progress(work, "  scanning activity classes "
-                            + scanned + "/" + smaliFiles.size()
-                            + "...");
-                }
-            }
-            // Head-only check: reading every class in full just to
-            // find .super was a major freeze contributor.
-            String head = work.modifiedSmali.containsKey(file)
-                    ? work.modifiedSmali.get(file) : readHead(file, 4096);
-            if (!isActivityClass(head)) continue;
-            activities++;
-            String content = work.modifiedSmali.containsKey(file)
-                    ? work.modifiedSmali.get(file) : readText(file);
-            if (anchor != null && !content.contains(anchor)) continue;
-            try {
-                ApplyResult result = applyMatchReplace(content, effective,
-                        true, work.deadlineMs);
-                if (result.count > 0) {
-                    work.modifiedSmali.put(file, result.text);
-                    replacements += result.count;
-                }
-            } catch (RegexTimeout timeout) {
-                regexTimeouts++;
-            }
-        }
-        if (regexTimeouts > 0) {
-            work.report.add("  regex timed out on " + regexTimeouts
-                    + " activity file(s), skipped");
-        }
-        progressAdd(work, scanned % 200,
-                "Activity scan complete");
-        work.report.add("  " + step.describe() + ": " + replacements
-                + " replacement(s) in " + activities + " activity class(es)"
-                + (replacements == 0 ? "  <-- NO MATCH" : ""));
+        long started = System.currentTimeMillis();
+        List<File> files = candidateFiles(work, "smali", effective,
+                true);
+        int[] counts = applyToFiles(work, files, effective);
+        work.report.add("  " + step.describe() + ": " + counts[0]
+                + " replacement(s) in " + files.size()
+                + " activity candidate(s), "
+                + (System.currentTimeMillis() - started) + "ms"
+                + (counts[1] > 0 ? ", regex timed out on "
+                        + counts[1] + " file(s)" : "")
+                + (counts[0] == 0 ? "  <-- NO MATCH" : ""));
     }
 
     private static boolean isActivityClass(String smali) {
@@ -1567,60 +1562,17 @@ public final class DexOverlayBuilder {
         effective.match = substitute(work, step.match);
         effective.replace = substitute(work, step.replace);
         if (target.replace('\\', '/').contains("smali")) {
-            ensureDisassembled(work, target);
-            List<File> files = resolveTargetFiles(work.smaliRoot, target);
-            int replacements = 0;
-            int scanned = 0;
-            int skippedLarge = 0;
-            int regexTimeouts = 0;
-            boolean wildcard = files.size() > 1;
-            String anchor = literalAnchor(effective);
-            progress(work, "  scanning " + files.size()
-                    + " smali file(s) for " + step.describe() + "...");
-            progressSegment(work, files.size(),
-                    Math.max(3000L, files.size() * 2L),
-                    "Scanning " + files.size() + " smali files");
-            for (File file : files) {
-                checkAborted(work.deadlineMs);
-                if (++scanned % 200 == 0) {
-                    progressAdd(work, 200, "Scanning smali "
-                            + scanned + "/" + files.size());
-                    if (scanned % 2000 == 0) {
-                        progress(work, "  scanned " + scanned + "/"
-                                + files.size() + " smali file(s), "
-                                + replacements
-                                + " replacement(s) so far...");
-                    }
-                }
-                if (wildcard && file.length() > MAX_WILDCARD_SMALI_BYTES
-                        && !work.modifiedSmali.containsKey(file)) {
-                    skippedLarge++;
-                    continue;
-                }
-                String content = work.modifiedSmali.containsKey(file)
-                        ? work.modifiedSmali.get(file) : readText(file);
-                if (anchor != null && !content.contains(anchor)) {
-                    continue;
-                }
-                try {
-                    ApplyResult result = applyMatchReplace(content,
-                            effective, true, work.deadlineMs);
-                    if (result.count > 0) {
-                        work.modifiedSmali.put(file, result.text);
-                        replacements += result.count;
-                    }
-                } catch (RegexTimeout timeout) {
-                    regexTimeouts++;
-                }
-            }
-            progressAdd(work, scanned % 200, "Smali scan complete");
-            work.report.add("  " + step.describe() + ": " + replacements
-                    + " replacement(s) in " + files.size() + " file(s)"
-                    + (skippedLarge > 0 ? ", skipped " + skippedLarge
-                            + " oversized" : "")
-                    + (regexTimeouts > 0 ? ", regex timed out on "
-                            + regexTimeouts + " file(s)" : "")
-                    + (replacements == 0 ? "  <-- NO MATCH" : ""));
+            long started = System.currentTimeMillis();
+            List<File> files = candidateFiles(work, target, effective,
+                    false);
+            int[] counts = applyToFiles(work, files, effective);
+            work.report.add("  " + step.describe() + ": " + counts[0]
+                    + " replacement(s), " + files.size()
+                    + " candidate file(s), "
+                    + (System.currentTimeMillis() - started) + "ms"
+                    + (counts[1] > 0 ? ", regex timed out on "
+                            + counts[1] + " file(s)" : "")
+                    + (counts[0] == 0 ? "  <-- NO MATCH" : ""));
             return;
         }
         if (target.contains("AndroidManifest")) {
@@ -1832,68 +1784,433 @@ public final class DexOverlayBuilder {
 
     // ---- Smali disassembly ------------------------------------------------
 
-    private static void ensureDisassembled(Work work, String target)
-            throws Exception {
-        for (File dexFile : work.guestDexFiles) {
-            checkAborted(work.deadlineMs);
-            if (work.disassembled.contains(dexFile.getName())) continue;
-            // Cache class paths: reloading/re-scanning every dex on
-            // each of several wildcard steps was pure waste.
-            List<String> classPaths = work.dexClassPaths.get(
-                    dexFile.getName());
-            DexFile dex = null;
-            if (classPaths == null) {
-                dex = DexFileFactory.loadDexFile(dexFile,
-                        Opcodes.forApi(28));
-                classPaths = new ArrayList<>();
-                for (ClassDef classDef : dex.getClasses()) {
-                    String type = classDef.getType();
-                    classPaths.add(type.substring(1, type.length() - 1));
+    // ---- Candidate smali scan (dexlib2 index, MT Manager style) ----
+    // Old path: baksmali every class to a file, then re-read and
+    // regex all 16k+ files per step. New path: index ClassDefs in
+    // memory, prefilter by required literal anchors found in class
+    // header / field / method / instruction references, disassemble
+    // only candidates (filtered DexFile), regex only those, in
+    // parallel. Candidate smali is cached per guest APK across
+    // patches. If anchors cannot be extracted safely, every target
+    // class is a candidate (old behaviour, still one disassembly).
+
+    private static String guestCacheTag(ApplicationInfo info) {
+        StringBuilder tag = new StringBuilder();
+        for (String path : apkPaths(info)) {
+            File file = new File(path);
+            tag.append(path).append(':').append(file.length())
+                    .append(':').append(file.lastModified()).append(';');
+        }
+        return Integer.toHexString(tag.toString().hashCode());
+    }
+
+    private static void evictOldSmaliCaches(File appDir, File keep) {
+        try {
+            File[] children = appDir.listFiles();
+            if (children == null) return;
+            for (File child : children) {
+                if (child.isDirectory()
+                        && child.getName().startsWith("smali-cache-")
+                        && !child.getName().equals(keep.getName())) {
+                    deleteRecursively(child);
                 }
-                work.dexClassPaths.put(dexFile.getName(), classPaths);
             }
-            boolean needed = false;
-            for (String classPath : classPaths) {
-                if (targetMatchesClass(target, classPath)) {
-                    needed = true;
-                    break;
-                }
-            }
-            if (!needed) continue;
-            if (dex == null) {
-                dex = DexFileFactory.loadDexFile(dexFile,
-                        Opcodes.forApi(28));
-            }
-            progress(work, "  disassembling " + dexFile.getName()
-                    + " (" + classPaths.size() + " classes; wildcard"
-                    + " targets need the whole dex)...");
-            progressSegment(work, classPaths.size(),
-                    Math.max(5000L, classPaths.size() * 3L),
-                    "Disassembling " + dexFile.getName() + " ("
-                            + classPaths.size() + " classes)");
-            BaksmaliOptions options = new BaksmaliOptions();
-            options.deodex = false;
-            options.implicitReferences = false;
-            options.parameterRegisters = true;
-            options.localsDirective = true;
-            options.sequentialLabels = true;
-            options.debugInfo = false;
-            options.codeOffsets = false;
-            options.accessorComments = false;
-            options.registerInfo = 0;
-            options.inlineResolver = null;
-            // 1 job: parallel baksmali saturated every core and
-            // starved the UI into ANR on wildcard patches.
-            boolean ok = Baksmali.disassembleDexFile(dex, work.smaliRoot,
-                    1, options);
-            checkAborted(work.deadlineMs);
-            progressAdd(work, classPaths.size(),
-                    "Disassembled " + dexFile.getName());
-            work.report.add("  Disassembled " + dexFile.getName()
-                    + ": " + ok);
-            work.disassembled.add(dexFile.getName());
+        } catch (Throwable ignored) {
         }
     }
+
+    private static Map<String, ClassDef> classIndex(Work work) {
+        if (work.classDefsByPath != null) return work.classDefsByPath;
+        long started = System.currentTimeMillis();
+        Map<String, ClassDef> index = new LinkedHashMap<>();
+        for (File dexFile : work.guestDexFiles) {
+            try {
+                DexFile dex = DexFileFactory.loadDexFile(dexFile,
+                        Opcodes.forApi(28));
+                List<String> paths = new ArrayList<>();
+                for (ClassDef classDef : dex.getClasses()) {
+                    String type = classDef.getType();
+                    String path = type.substring(1, type.length() - 1);
+                    index.put(path, classDef);
+                    paths.add(path);
+                }
+                work.dexClassPaths.put(dexFile.getName(), paths);
+            } catch (Throwable t) {
+                work.report.add("  dex index failed for "
+                        + dexFile.getName() + ": " + t.getMessage());
+            }
+        }
+        work.classDefsByPath = index;
+        work.report.add("  dex index: " + index.size() + " class(es) in "
+                + (System.currentTimeMillis() - started) + "ms");
+        return index;
+    }
+
+    /** Search text for one class: header, members, and every
+     *  string/method/field/type reference in its instructions.
+     *  Built lazily, cached for the build. */
+    private static String classIndexText(Work work, String path,
+                                         ClassDef classDef) {
+        String cached = work.classIndexText.get(path);
+        if (cached != null) return cached;
+        StringBuilder text = new StringBuilder(1024);
+        text.append(classDef.getType()).append('\n');
+        if (classDef.getSuperclass() != null) {
+            text.append(classDef.getSuperclass()).append('\n');
+        }
+        for (String iface : classDef.getInterfaces()) {
+            text.append(iface).append('\n');
+        }
+        if (classDef.getSourceFile() != null) {
+            text.append(classDef.getSourceFile()).append('\n');
+        }
+        List<Field> fields = new ArrayList<>();
+        for (Field f : classDef.getStaticFields()) fields.add(f);
+        for (Field f : classDef.getInstanceFields()) fields.add(f);
+        for (Field field : fields) {
+            text.append(field.getName()).append(' ')
+                    .append(field.getType()).append('\n');
+            try {
+                if (field.getInitialValue()
+                        instanceof StringEncodedValue) {
+                    text.append(((StringEncodedValue)
+                            field.getInitialValue()).getValue())
+                            .append('\n');
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        List<Method> methods = new ArrayList<>();
+        for (Method m : classDef.getDirectMethods()) methods.add(m);
+        for (Method m : classDef.getVirtualMethods()) methods.add(m);
+        Set<String> opcodes = new LinkedHashSet<>();
+        for (Method method : methods) {
+            text.append(method.getName()).append('(');
+            for (MethodParameter param : method.getParameters()) {
+                text.append(param.getType());
+            }
+            text.append(')').append(method.getReturnType())
+                    .append('\n');
+            MethodImplementation impl = method.getImplementation();
+            if (impl == null) continue;
+            for (Instruction instruction : impl.getInstructions()) {
+                opcodes.add(instruction.getOpcode().name
+                        .toLowerCase(java.util.Locale.ROOT)
+                        .replace('_', '-'));
+                if (!(instruction instanceof ReferenceInstruction)) {
+                    continue;
+                }
+                Object ref = ((ReferenceInstruction) instruction)
+                        .getReference();
+                if (ref instanceof StringReference) {
+                    text.append(((StringReference) ref).getString())
+                            .append('\n');
+                } else if (ref instanceof MethodReference) {
+                    MethodReference mr = (MethodReference) ref;
+                    text.append(mr.getDefiningClass()).append("->")
+                            .append(mr.getName()).append('(');
+                    for (CharSequence param : mr.getParameterTypes()) {
+                        text.append(param);
+                    }
+                    text.append(')').append(mr.getReturnType())
+                            .append('\n');
+                } else if (ref instanceof FieldReference) {
+                    FieldReference fr = (FieldReference) ref;
+                    text.append(fr.getDefiningClass()).append("->")
+                            .append(fr.getName()).append(':')
+                            .append(fr.getType()).append('\n');
+                } else if (ref instanceof TypeReference) {
+                    text.append(((TypeReference) ref).getType())
+                            .append('\n');
+                }
+            }
+        }
+        for (String opcode : opcodes) text.append(opcode).append('\n');
+        String result = text.toString();
+        work.classIndexText.put(path, result);
+        return result;
+    }
+
+    private static final Set<String> ANCHOR_STOPWORDS =
+            new LinkedHashSet<>(Arrays.asList(
+                    "method", "field", "class", "super", "public",
+                    "private", "protected", "static", "final",
+                    "return", "void", "registers", "locals",
+                    "invoke", "virtual", "direct", "interface",
+                    "constructor", "abstract", "native", "synthetic",
+                    "bridge", "varargs", "strictfp", "annotation",
+                    "enum", "param", "prologue", "line", "source"));
+
+    /**
+     * Required literal anchors for a MATCH: quoted strings, type
+     * descriptors, ->member names, and called/declared method
+     * names. Empty list = cannot prefilter safely (alternation,
+     * generic pattern) -> all target classes are candidates.
+     * Conservative: an anchor must occur verbatim in the class
+     * index text for the regex/literal to possibly match.
+     */
+    static List<String> requiredAnchors(LainPatch.Step step) {
+        List<String> anchors = new ArrayList<>();
+        if (step == null || step.match == null) return anchors;
+        String match = step.match;
+        if (!step.regex) {
+            String longest = "";
+            for (String token : match.split("[^A-Za-z0-9_$/.-]+")) {
+                if (token.length() > longest.length()
+                        && !ANCHOR_STOPWORDS.contains(
+                                token.toLowerCase(
+                                        java.util.Locale.ROOT))) {
+                    longest = token;
+                }
+            }
+            if (longest.length() >= 4) anchors.add(longest);
+            return anchors;
+        }
+        if (match.contains("|")) return anchors;
+        Matcher quoted = Pattern.compile("\"([^\"]{3,})\"")
+                .matcher(match);
+        while (quoted.find()) addAnchor(anchors, quoted.group(1));
+        Matcher types = Pattern.compile("L[A-Za-z0-9_$/]+;")
+                .matcher(match);
+        while (types.find()) addAnchor(anchors, types.group());
+        Matcher members = Pattern.compile(
+                "->([A-Za-z_$][A-Za-z0-9_$]*)").matcher(match);
+        while (members.find()) addAnchor(anchors, members.group(1));
+        Matcher calls = Pattern.compile(
+                "([A-Za-z_$][A-Za-z0-9_$]{2,})\\\\s*\\\\(")
+                .matcher(match);
+        while (calls.find()) addAnchor(anchors, calls.group(1));
+        if (anchors.isEmpty()) {
+            String anchor = literalAnchor(step);
+            // Generic opcode/directive anchors (.method, invoke-)
+            // match nearly every class: useless as prefilter, and
+            // index text may not contain the directive form.
+            if (anchor != null && anchor.length() >= 6
+                    && !anchor.startsWith(".")
+                    && !anchor.endsWith("-")) {
+                anchors.add(anchor);
+            }
+        }
+        return anchors;
+    }
+
+    private static void addAnchor(List<String> anchors, String value) {
+        if (value == null) return;
+        String anchor = value.trim();
+        if (anchor.length() < 3) return;
+        if (ANCHOR_STOPWORDS.contains(
+                anchor.toLowerCase(java.util.Locale.ROOT))) return;
+        if (!anchors.contains(anchor)) anchors.add(anchor);
+    }
+
+    /**
+     * Candidate smali files for a target+step: prefilter target
+     * classes by anchors (and activity superclass when asked),
+     * disassemble only candidates not already cached/modified.
+     */
+    private static List<File> candidateFiles(Work work, String target,
+                                             LainPatch.Step effective,
+                                             boolean activitiesOnly)
+            throws Exception {
+        long started = System.currentTimeMillis();
+        Map<String, ClassDef> index = classIndex(work);
+        List<String> anchors = requiredAnchors(effective);
+        List<String> candidatePaths = new ArrayList<>();
+        int targetClasses = 0;
+        int scanned = 0;
+        for (Map.Entry<String, ClassDef> entry : index.entrySet()) {
+            checkAborted(work.deadlineMs);
+            String path = entry.getKey();
+            if (!targetMatchesClass(target, path)) continue;
+            if (activitiesOnly) {
+                String superclass = entry.getValue().getSuperclass();
+                if (superclass == null
+                        || !superclass.contains("Activity;")) {
+                    continue;
+                }
+            }
+            targetClasses++;
+            if (++scanned % 2000 == 0) {
+                progressAdd(work, 2000, "Prefiltering classes "
+                        + scanned + "/" + index.size());
+            }
+            File file = new File(work.smaliRoot, path + ".smali");
+            if (work.modifiedSmali.containsKey(file)) {
+                candidatePaths.add(path);
+                continue;
+            }
+            if (!anchors.isEmpty()) {
+                String text = classIndexText(work, path,
+                        entry.getValue());
+                boolean all = true;
+                for (String anchor : anchors) {
+                    if (!text.contains(anchor)) {
+                        all = false;
+                        break;
+                    }
+                }
+                if (!all) continue;
+            }
+            candidatePaths.add(path);
+        }
+        progressAdd(work, scanned % 2000, "Prefilter complete");
+        long prefilterMs = System.currentTimeMillis() - started;
+        disassembleCandidates(work, candidatePaths);
+        List<File> files = new ArrayList<>();
+        for (String path : candidatePaths) {
+            File file = new File(work.smaliRoot, path + ".smali");
+            if (file.isFile() || work.modifiedSmali.containsKey(file)) {
+                if (file.length() > MAX_WILDCARD_SMALI_BYTES
+                        && candidatePaths.size() > 1
+                        && !work.modifiedSmali.containsKey(file)) {
+                    continue;
+                }
+                files.add(file);
+            }
+        }
+        progress(work, "  candidates " + files.size() + "/"
+                + targetClasses + " class(es)"
+                + (anchors.isEmpty() ? " (no safe anchor, full scan)"
+                        : " anchors=" + anchors)
+                + ", prefilter " + prefilterMs + "ms, total "
+                + (System.currentTimeMillis() - started) + "ms");
+        return files;
+    }
+
+    /** Disassemble only candidate classes via a filtered DexFile;
+     *  already-cached candidate files are reused across patches. */
+    private static void disassembleCandidates(Work work,
+                                              List<String> paths)
+            throws Exception {
+        List<ClassDef> todo = new ArrayList<>();
+        Map<String, ClassDef> index = classIndex(work);
+        for (String path : paths) {
+            File file = new File(work.smaliRoot, path + ".smali");
+            if (file.isFile() && file.length() > 0) {
+                work.disassembledClasses.add(path);
+                continue;
+            }
+            ClassDef classDef = index.get(path);
+            if (classDef != null) todo.add(classDef);
+        }
+        if (todo.isEmpty()) return;
+        checkAborted(work.deadlineMs);
+        long started = System.currentTimeMillis();
+        progress(work, "  disassembling " + todo.size()
+                + " candidate class(es)...");
+        progressSegment(work, todo.size(),
+                Math.max(2000L, todo.size() * 3L),
+                "Disassembling " + todo.size() + " candidates");
+        BaksmaliOptions options = new BaksmaliOptions();
+        options.deodex = false;
+        options.implicitReferences = false;
+        options.parameterRegisters = true;
+        options.localsDirective = true;
+        options.sequentialLabels = true;
+        options.debugInfo = false;
+        options.codeOffsets = false;
+        options.accessorComments = false;
+        options.registerInfo = 0;
+        options.inlineResolver = null;
+        final List<ClassDef> classes = todo;
+        DexFile filtered = new DexFile() {
+            @Override public Set<? extends ClassDef> getClasses() {
+                return new LinkedHashSet<>(classes);
+            }
+            @Override public Opcodes getOpcodes() {
+                return Opcodes.forApi(28);
+            }
+        };
+        int jobs = Math.max(1, Math.min(4,
+                Runtime.getRuntime().availableProcessors() / 2));
+        boolean ok = Baksmali.disassembleDexFile(filtered,
+                work.smaliRoot, jobs, options);
+        checkAborted(work.deadlineMs);
+        progressAdd(work, todo.size(), "Candidates disassembled");
+        work.report.add("  Disassembled " + todo.size()
+                + " candidate(s): " + ok + " in "
+                + (System.currentTimeMillis() - started) + "ms");
+    }
+
+    /**
+     * Apply MATCH_REPLACE to candidate files in parallel (bounded,
+     * background priority), deterministic merge in file order.
+     * Returns {replacements, regexTimeouts}.
+     */
+    private static int[] applyToFiles(Work work, List<File> files,
+                                      LainPatch.Step effective)
+            throws Exception {
+        if (files.isEmpty()) return new int[]{0, 0};
+        progressSegment(work, files.size(),
+                Math.max(2000L, files.size() * 2L),
+                "Scanning " + files.size() + " candidate files");
+        int threads = Math.max(1, Math.min(4,
+                Runtime.getRuntime().availableProcessors() / 2));
+        ExecutorService pool = Executors.newFixedThreadPool(threads);
+        AtomicInteger done = new AtomicInteger();
+        try {
+            List<Future<ApplyResult>> futures = new ArrayList<>();
+            for (File file : files) {
+                final String content = work.modifiedSmali
+                        .containsKey(file)
+                        ? work.modifiedSmali.get(file) : null;
+                futures.add(pool.submit(new Callable<ApplyResult>() {
+                    @Override public ApplyResult call() throws Exception {
+                        try {
+                            Process.setThreadPriority(
+                                    Process.THREAD_PRIORITY_BACKGROUND);
+                        } catch (Throwable ignored) {
+                        }
+                        String text = content != null ? content
+                                : readText(file);
+                        return applyMatchReplace(text, effective,
+                                true, work.deadlineMs);
+                    }
+                }));
+            }
+            int replacements = 0;
+            int timeouts = 0;
+            for (int i = 0; i < files.size(); i++) {
+                checkAborted(work.deadlineMs);
+                try {
+                    ApplyResult result = futures.get(i).get();
+                    if (result.count > 0) {
+                        work.modifiedSmali.put(files.get(i),
+                                result.text);
+                        replacements += result.count;
+                    }
+                } catch (Exception e) {
+                    Throwable cause = e.getCause();
+                    if (cause instanceof BuildAborted) {
+                        throw (BuildAborted) cause;
+                    }
+                    if (cause instanceof RegexTimeout) timeouts++;
+                    else if (cause != null) {
+                        work.report.add("  scan failed "
+                                + files.get(i).getName() + ": "
+                                + cause.getMessage());
+                    }
+                }
+                if (done.incrementAndGet() % 200 == 0) {
+                    progressAdd(work, 200, "Scanning candidates "
+                            + done.get() + "/" + files.size());
+                }
+            }
+            progressAdd(work, files.size() % 200,
+                    "Candidate scan complete");
+            return new int[]{replacements, timeouts};
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    /** Legacy whole-dex disassembly, kept as fallback for
+     *  targetContent callers that need raw files. */
+    private static void ensureDisassembled(Work work, String target)
+            throws Exception {
+        candidateFiles(work, target, new LainPatch.Step(), false);
+    }
+
 
     static boolean targetMatchesClass(String target, String classPath) {
         String path = normalizeTarget(target);
