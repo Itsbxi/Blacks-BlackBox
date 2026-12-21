@@ -287,4 +287,68 @@ public class LainPatchTest {
         assertFalse(UniversalPatch.KEEP_SCREEN_ON.hasOverlayNeeds());
         assertTrue(UniversalPatch.KEEP_SCREEN_ON.overlaySteps().isEmpty());
     }
+
+    @Test
+    public void importedPatchNeedsDetection() {
+        String text = "[MATCH_REPLACE]\n"
+                + "TARGET:\n    smali/com/example/Main.smali\n"
+                + "MATCH:\n    invoke-virtual {p0}, "
+                + "Lcom/example/Main;->load()V\n"
+                + "REGEX:\n    false\n"
+                + "REPLACE:\n    nop\n"
+                + "[/MATCH_REPLACE]\n"
+                + "[ADD_FILES]\n"
+                + "SOURCE:\n    smali/com/patch/Helper.smali\n"
+                + "TARGET:\n    smali/com/patch/Helper.smali\n"
+                + "[/ADD_FILES]\n"
+                + "[ADD_FILES]\n"
+                + "SOURCE:\n    missing.dex\n"
+                + "TARGET:\n    missing.dex\n"
+                + "[/ADD_FILES]\n"
+                + "[MATCH_REPLACE]\n"
+                + "TARGET:\n    AndroidManifest.xml\n"
+                + "MATCH:\n    </application>\n"
+                + "REGEX:\n    false\n"
+                + "REPLACE:\n    <activity android:name="
+                + "\"com.patch.Helper\" />\\n</application>\n"
+                + "[/MATCH_REPLACE]\n"
+                + "[MATCH_REPLACE]\n"
+                + "TARGET:\n    resources.arsc\n"
+                + "MATCH:\n    x\n"
+                + "REGEX:\n    false\n"
+                + "REPLACE:\n    y\n"
+                + "[/MATCH_REPLACE]\n";
+        LainPatch patch = LainPatch.parse(text);
+        java.util.List<PatchNeeds.Need> needs = PatchNeeds.analyze(
+                patch, java.util.Collections.singletonList(
+                        "smali/com/patch/Helper.smali"));
+        // Smali overlay (guest-check), added smali (supplied),
+        // missing dex, manifest (guest-check), activity class
+        // (supplied by added smali), arsc (unsupported).
+        assertEquals(6, needs.size());
+        assertEquals(PatchNeeds.Kind.SMALI_OVERLAY, needs.get(0).kind);
+        assertEquals("com.example.Main", needs.get(0).guestClass);
+        assertEquals(PatchNeeds.Status.SUPPLIED, needs.get(1).status);
+        assertEquals(PatchNeeds.Kind.DEX, needs.get(2).kind);
+        assertEquals(PatchNeeds.Status.MISSING, needs.get(2).status);
+        assertEquals(PatchNeeds.Kind.MANIFEST, needs.get(3).kind);
+        assertEquals(PatchNeeds.Status.SUPPLIED, needs.get(4).status);
+        assertEquals(PatchNeeds.Kind.RESOURCES, needs.get(5).kind);
+        assertEquals(PatchNeeds.Status.UNSUPPORTED, needs.get(5).status);
+        assertTrue(PatchNeeds.summary(needs).contains("1 missing"));
+        // Guest check resolves the smali target; missing/unsupported
+        // steps are skipped, supplied/guest steps kept.
+        java.util.Set<String> classes = new java.util.HashSet<>(
+                java.util.Collections.singletonList("com.example.Main"));
+        java.util.Set<String> entries = new java.util.HashSet<>(
+                java.util.Collections.singletonList("AndroidManifest.xml"));
+        PatchNeeds.checkGuest(needs, classes, entries);
+        assertEquals(PatchNeeds.Status.SUPPLIED, needs.get(0).status);
+        assertEquals(PatchNeeds.Status.SUPPLIED, needs.get(3).status);
+        java.util.Set<LainPatch.Step> skip =
+                PatchNeeds.stepsToSkip(needs);
+        assertEquals(2, skip.size());
+        assertTrue(skip.contains(patch.steps.get(2)));
+        assertTrue(skip.contains(patch.steps.get(4)));
+    }
 }

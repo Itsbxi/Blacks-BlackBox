@@ -80,7 +80,7 @@ public final class DexOverlayBuilder {
      * before manifest meta-data/removal support) are rebuilt instead
      * of silently reused.
      */
-    static final int ENGINE_VERSION = 10;
+    static final int ENGINE_VERSION = 11;
 
     /** Serialises overlay work within this process; the file lock
      *  below serialises it across guest/UI processes. */
@@ -175,6 +175,8 @@ public final class DexOverlayBuilder {
     private static final class PatchSteps {
         PatchStore.PatchInfo info;
         List<LainPatch.Step> steps;
+        /** Parsed patch file (imported patches only). */
+        LainPatch parsed;
         /** Non-null for synthetic universal-patch overlay needs. */
         UniversalPatch.Definition universal;
     }
@@ -224,6 +226,7 @@ public final class DexOverlayBuilder {
                 PatchSteps entry = new PatchSteps();
                 entry.info = patchInfo;
                 entry.steps = patch.steps;
+                entry.parsed = patch;
                 patches.add(entry);
                 stepCount += patch.steps.size();
             }
@@ -771,6 +774,7 @@ public final class DexOverlayBuilder {
         long lastProgressFlushMs;
         Map<String, List<String>> dexClassPaths = new HashMap<>();
         Set<String> guestClasses;
+        Set<String> guestEntries;
     }
 
     private static void progress(Work work, String message) {
@@ -816,7 +820,11 @@ public final class DexOverlayBuilder {
                 filtered.steps = detectUniversalNeeds(work, patch);
                 executeSteps(work, filtered);
             } else {
-                executeSteps(work, patch);
+                PatchSteps filtered = new PatchSteps();
+                filtered.info = patch.info;
+                filtered.parsed = patch.parsed;
+                filtered.steps = detectImportedNeeds(work, patch);
+                executeSteps(work, filtered);
             }
         }
         if (work.manifestPatched != null) {
@@ -958,6 +966,76 @@ public final class DexOverlayBuilder {
             }
         }
         return kept;
+    }
+
+    /**
+     * Imported patch-file needs detection: analyze the patch's
+     * steps/rules/pack files, check each need against this guest
+     * (dex classes + APK entries, no disassembly), log
+     * detected/supplied/missing/unsupported, and drop steps that
+     * cannot possibly apply (missing pack file, guest class/entry
+     * absent, resources.arsc) so they neither waste a whole-dex
+     * scan nor fail silently. Everything the engine can supply
+     * itself (overlay dex assembly, manifest diff, asset/native/dex
+     * injection) is supplied automatically by the step executors.
+     */
+    private static List<LainPatch.Step> detectImportedNeeds(
+            Work work, PatchSteps patch) {
+        if (patch.parsed == null) return patch.steps;
+        List<PatchNeeds.Need> needs = PatchNeeds.analyze(patch.parsed,
+                PatchStore.listPackFiles(patch.info));
+        // Only pay the guest class scan when a need asks for it.
+        Set<String> classes = null;
+        Set<String> entries = null;
+        for (PatchNeeds.Need need : needs) {
+            if (need.status != PatchNeeds.Status.GUEST_CHECK) continue;
+            if (need.guestClass != null && classes == null) {
+                classes = guestClasses(work);
+            }
+            if (need.guestEntry != null && entries == null) {
+                entries = guestEntries(work);
+            }
+        }
+        List<String> lines = PatchNeeds.checkGuest(needs, classes,
+                entries);
+        work.report.add("  " + PatchNeeds.summary(needs));
+        work.report.addAll(lines);
+        Set<LainPatch.Step> skip = PatchNeeds.stepsToSkip(needs);
+        if (skip.isEmpty()) return patch.steps;
+        List<LainPatch.Step> kept = new ArrayList<>();
+        for (LainPatch.Step step : patch.steps) {
+            if (skip.contains(step)) {
+                work.report.add("  step skipped (need missing/"
+                        + "unsupported): " + step.describe());
+            } else {
+                kept.add(step);
+            }
+        }
+        return kept;
+    }
+
+    /** All entry names in the guest APK(s), without reading them. */
+    private static Set<String> guestEntries(Work work) {
+        if (work.guestEntries != null) return work.guestEntries;
+        Set<String> entries = new LinkedHashSet<>();
+        for (String apkPath : apkPaths(work.info)) {
+            File apk = new File(apkPath);
+            if (!apk.isFile()) continue;
+            try (ZipFile zip = new ZipFile(apk)) {
+                Enumeration<? extends ZipEntry> all = zip.entries();
+                while (all.hasMoreElements()) {
+                    ZipEntry entry = all.nextElement();
+                    if (!entry.isDirectory()) {
+                        entries.add(entry.getName());
+                    }
+                }
+            } catch (Throwable t) {
+                work.report.add("  guest entry scan failed for "
+                        + apk.getName() + ": " + t.getMessage());
+            }
+        }
+        work.guestEntries = entries;
+        return entries;
     }
 
     /** All class names in the guest dexes, without disassembly. */

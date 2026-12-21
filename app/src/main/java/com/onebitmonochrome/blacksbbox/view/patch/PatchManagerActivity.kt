@@ -27,6 +27,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import top.niunaijun.blackbox.core.patch.DexOverlayBuilder
+import top.niunaijun.blackbox.core.patch.PatchNeeds
 import top.niunaijun.blackbox.core.patch.PatchStore
 import top.niunaijun.blackbox.core.patch.UniversalPatch
 import top.niunaijun.blackbox.core.xposed.VirtualRootManager
@@ -206,6 +207,18 @@ class PatchManagerActivity : BaseActivity() {
             for (rule in parsed.rules) lines.add("✓ " + rule.describe())
             for (unsupported in parsed.unsupported) lines.add("⚠ $unsupported")
             for (error in parsed.errors) lines.add("✗ $error")
+            // Needs detection: what this patch file needs (smali,
+            // added files, manifest, dex, assets, libs, resources),
+            // what the pack/engine supplies, and what is missing or
+            // unsupported. Guest targets are checked at build time
+            // and logged in the apply log.
+            val needs = PatchNeeds.analyze(
+                parsed, PatchStore.listPackFiles(info)
+            )
+            if (needs.isNotEmpty()) {
+                lines.add(PatchNeeds.summary(needs))
+                for (need in needs) lines.add(need.line())
+            }
             lines
         } catch (t: Exception) {
             listOf("✗ ${t.message}")

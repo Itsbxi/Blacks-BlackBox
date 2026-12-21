@@ -158,6 +158,34 @@ public final class RuntimePatchEngine {
                 for (String error : patch.errors) {
                     report.add("  parse error: " + error);
                 }
+                // Needs detection: what this patch file needs, what
+                // the pack/engine supplies, and whether the guest
+                // classes its runtime hooks target actually exist.
+                // Overlay needs are checked in the overlay log.
+                List<PatchNeeds.Need> needs = PatchNeeds.analyze(patch,
+                        PatchStore.listPackFiles(info));
+                report.add("  " + PatchNeeds.summary(needs)
+                        + " (overlay needs checked in overlay log)");
+                for (PatchNeeds.Need need : needs) {
+                    if (need.kind != PatchNeeds.Kind.RUNTIME_HOOK
+                            && need.kind
+                                    != PatchNeeds.Kind.EXECUTE_DEX) {
+                        continue;
+                    }
+                    if (need.guestClass != null) {
+                        try {
+                            Class.forName(need.guestClass, false, loader);
+                            need.status = PatchNeeds.Status.SUPPLIED;
+                            need.detail = "guest has " + need.guestClass;
+                        } catch (Throwable missing) {
+                            need.status = PatchNeeds.Status.MISSING;
+                            need.detail = "guest has no class "
+                                    + need.guestClass
+                                    + "; hook will fail";
+                        }
+                    }
+                    report.add("  " + need.line());
+                }
                 for (LainPatch.Rule rule : patch.rules) {
                     if (rule.kind == LainPatch.Kind.OVERLAY
                             || rule.kind == LainPatch.Kind.ADD_DEX) {

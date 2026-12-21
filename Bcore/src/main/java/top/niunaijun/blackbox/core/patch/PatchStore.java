@@ -260,11 +260,42 @@ public final class PatchStore {
                 new File(dir, "meta.properties"))) {
             props.store(out, "LainPatch");
         }
+        List<String> packNames = new ArrayList<>();
+        for (String[] extra : extraFiles) packNames.add(extra[0]);
+        List<PatchNeeds.Need> needs = PatchNeeds.analyze(parsed, packNames);
         Log.i(TAG, "Imported patch '" + displayName + "' for user " + userId
                 + " " + packageName + ": " + parsed.rules.size() + " rules, "
                 + parsed.unsupported.size() + " unsupported, "
-                + parsed.errors.size() + " errors");
+                + parsed.errors.size() + " errors; "
+                + PatchNeeds.summary(needs));
+        for (PatchNeeds.Need need : needs) {
+            Log.i(TAG, "  " + need.line());
+        }
         return readInfo(dir);
+    }
+
+    /** Relative paths of the extra files in a patch pack. */
+    public static List<String> listPackFiles(PatchInfo info) {
+        List<String> result = new ArrayList<>();
+        if (info == null || info.dir == null) return result;
+        collectPackFiles(new File(info.dir, "files"), "", result);
+        Collections.sort(result);
+        return result;
+    }
+
+    private static void collectPackFiles(File dir, String prefix,
+                                         List<String> out) {
+        File[] children = dir == null ? null : dir.listFiles();
+        if (children == null) return;
+        for (File child : children) {
+            String path = prefix.isEmpty() ? child.getName()
+                    : prefix + "/" + child.getName();
+            if (child.isDirectory()) {
+                collectPackFiles(child, path, out);
+            } else {
+                out.add(path);
+            }
+        }
     }
 
     public static LainPatch loadPatch(PatchInfo info) throws IOException {
