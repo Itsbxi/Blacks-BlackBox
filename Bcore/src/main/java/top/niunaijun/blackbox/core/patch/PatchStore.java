@@ -459,7 +459,9 @@ public final class PatchStore {
                         + converted.translatedSteps
                         + " translated step(s), "
                         + converted.unsupportedPatches
-                        + " compiled patch(es) unsupported");
+                        + " compiled patch(es) unsupported"
+                        + (converted.explanation.isEmpty() ? ""
+                                : ": " + converted.explanation));
         props.setProperty("version", "");
         props.setProperty("targetPackage",
                 converted.compatiblePackages.contains(packageName)

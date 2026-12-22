@@ -55,6 +55,11 @@ public final class RevancedBundle {
         public final List<String> compatiblePackages = new ArrayList<>();
         public int translatedSteps;
         public int unsupportedPatches;
+        /** Per-patch unsupported explanation for the UI. */
+        public String explanation = "";
+        /** Fingerprint strings found in compiled patch dex. */
+        public final List<String> fingerprintStrings =
+                new ArrayList<>();
     }
 
     private RevancedBundle() {
@@ -117,6 +122,7 @@ public final class RevancedBundle {
         List<String> extensionDexes = new ArrayList<>();
         List<String> resourceFiles = new ArrayList<>();
         boolean hasCompiledPatches = false;
+        List<byte[]> compiledDexes = new ArrayList<>();
         long total = 0;
         int count = 0;
         try (ZipInputStream zip = new ZipInputStream(
@@ -167,6 +173,7 @@ public final class RevancedBundle {
                 } else if (base.matches("classes\\d*\\.dex")
                         || base.endsWith(".class")) {
                     hasCompiledPatches = true;
+                    if (base.endsWith(".dex")) compiledDexes.add(data);
                     // Keep for inspection; never executed.
                     out.files.put("bundle/" + name, data);
                 } else if (base.endsWith(".dex")) {
@@ -221,6 +228,7 @@ public final class RevancedBundle {
         }
         if (hasCompiledPatches) {
             out.unsupportedPatches = Math.max(1, out.patches.size());
+            analyzeCompiled(compiledDexes, out, text, bundleKind);
             text.append("# UNSUPPORTED: compiled bytecode/resource ")
                     .append("patches in this bundle are Kotlin code ")
                     .append("against the ").append(bundleKind)
@@ -263,6 +271,172 @@ public final class RevancedBundle {
         }
         out.patchText = text.toString();
         return out;
+    }
+
+
+    /**
+     * Inspect compiled patch dex string tables: fingerprint
+     * strings, smali snippets and referenced classes are listed
+     * per patch so the user sees exactly what the compiled patch
+     * would look for. This is analysis, not execution: arbitrary
+     * Kotlin patch code is never run or faked as translated.
+     * Declarative parts (extensions/resources) already became
+     * real steps; a patch whose name matches a LainPatch
+     * universal gets that equivalent named.
+     */
+    private static void analyzeCompiled(List<byte[]> dexes,
+                                        Converted out,
+                                        StringBuilder text,
+                                        String bundleKind) {
+        List<String> strings = new ArrayList<>();
+        for (byte[] dex : dexes) strings.addAll(dexStrings(dex));
+        List<String> snippets = new ArrayList<>();
+        for (String value : strings) {
+            String v = value.trim();
+            if (v.length() < 4 || v.length() > 300) continue;
+            if (v.contains("invoke-") || v.contains("const/")
+                    || v.contains("return-") || v.contains(".method")) {
+                if (snippets.size() < 12) snippets.add(v);
+                continue;
+            }
+            if (v.startsWith("L") && v.endsWith(";")) continue;
+            if (v.startsWith("app.morphe") || v.startsWith("app.revanced")
+                    || v.startsWith("kotlin") || v.startsWith("java/")
+                    || v.contains("$") && !v.contains(" ")) continue;
+            if (!out.fingerprintStrings.contains(v)
+                    && out.fingerprintStrings.size() < 40) {
+                out.fingerprintStrings.add(v);
+            }
+        }
+        StringBuilder explain = new StringBuilder();
+        text.append("# Compiled patch analysis: ")
+                .append(dexes.size()).append(" dex file(s), ")
+                .append(strings.size()).append(" strings, ")
+                .append(out.fingerprintStrings.size())
+                .append(" fingerprint-string hint(s)\n");
+        List<String> names = out.patches.isEmpty()
+                ? java.util.Collections.singletonList(
+                        "(unnamed compiled patch)")
+                : out.patches;
+        for (String patch : names) {
+            String universal = universalEquivalent(patch);
+            text.append("#  - '").append(patch)
+                    .append("': unsupported here - compiled ")
+                    .append(bundleKind)
+                    .append(" bytecode/resource patch (arbitrary")
+                    .append(" Kotlin against the patcher API);")
+                    .append(" not executed, not faked.");
+            if (universal != null) {
+                text.append(" Closest LainPatch equivalent: ")
+                        .append("universal patch '").append(universal)
+                        .append("' (Patch screen toggle, or ")
+                        .append("enableUniversal(\"").append(universal)
+                        .append("\") in Engine Editor).");
+            }
+            text.append('\n');
+            if (explain.length() < 400) {
+                if (explain.length() > 0) explain.append("; ");
+                explain.append(patch).append(" unsupported")
+                        .append(universal == null ? ""
+                                : " (try universal " + universal + ")");
+            }
+        }
+        if (!out.fingerprintStrings.isEmpty()) {
+            text.append("# Fingerprint strings the compiled ")
+                    .append("patch(es) search for:\n");
+            for (String hint : out.fingerprintStrings) {
+                text.append("#    \"")
+                        .append(hint.replace("\n", " "))
+                        .append("\"\n");
+            }
+        }
+        for (String snippet : snippets) {
+            text.append("# Smali snippet in compiled patch: ")
+                    .append(snippet.replace("\n", " | "))
+                    .append('\n');
+        }
+        out.explanation = explain.toString();
+    }
+
+    private static String universalEquivalent(String patch) {
+        String n = patch.toLowerCase(Locale.ROOT);
+        if (n.contains("ad")) return "remove_ads";
+        if (n.contains("track") || n.contains("analytics")
+                || n.contains("telemetry")) return "remove_tracking";
+        if (n.contains("screenshot")) return "allow_screenshots";
+        if (n.contains("license")) return "remove_license_check";
+        if (n.contains("signature")) return "remove_signature_check";
+        if (n.contains("root")) return "hide_root";
+        if (n.contains("integrity") || n.contains("safetynet")) {
+            return "remove_integrity_check";
+        }
+        if (n.contains("certificate") || n.contains("pinning")) {
+            return "disable_cert_pinning";
+        }
+        if (n.contains("backup")) return "allow_backup";
+        if (n.contains("debug")) return "debuggable";
+        if (n.contains("vibrat")) return "block_vibration";
+        if (n.contains("update")) return "block_update_prompts";
+        return null;
+    }
+
+    /** String table of a dex file (header string_ids, MUTF-8). */
+    static List<String> dexStrings(byte[] dex) {
+        List<String> out = new ArrayList<>();
+        if (dex == null || dex.length < 0x70
+                || dex[0] != 'd' || dex[1] != 'e' || dex[2] != 'x') {
+            return out;
+        }
+        int count = le32(dex, 0x38);
+        int offset = le32(dex, 0x3c);
+        if (count < 0 || count > 200000 || offset < 0) return out;
+        for (int i = 0; i < count; i++) {
+            int pos = offset + i * 4;
+            if (pos + 4 > dex.length) break;
+            int dataOff = le32(dex, pos);
+            if (dataOff < 0 || dataOff >= dex.length) continue;
+            int[] cursor = {dataOff};
+            readUleb128(dex, cursor); // utf16 length
+            StringBuilder value = new StringBuilder();
+            while (cursor[0] < dex.length) {
+                int b = dex[cursor[0]++] & 0xff;
+                if (b == 0) break;
+                if (b < 0x80) {
+                    value.append((char) b);
+                } else if ((b & 0xe0) == 0xc0
+                        && cursor[0] < dex.length) {
+                    int b2 = dex[cursor[0]++] & 0xff;
+                    value.append((char) (((b & 0x1f) << 6)
+                            | (b2 & 0x3f)));
+                } else if ((b & 0xf0) == 0xe0
+                        && cursor[0] + 1 < dex.length) {
+                    int b2 = dex[cursor[0]++] & 0xff;
+                    int b3 = dex[cursor[0]++] & 0xff;
+                    value.append((char) (((b & 0x0f) << 12)
+                            | ((b2 & 0x3f) << 6) | (b3 & 0x3f)));
+                } else {
+                    break;
+                }
+                if (value.length() > 2000) break;
+            }
+            if (value.length() > 0) out.add(value.toString());
+        }
+        return out;
+    }
+
+    private static int le32(byte[] data, int offset) {
+        if (offset + 4 > data.length) return -1;
+        return (data[offset] & 0xff)
+                | ((data[offset + 1] & 0xff) << 8)
+                | ((data[offset + 2] & 0xff) << 16)
+                | ((data[offset + 3] & 0xff) << 24);
+    }
+
+    private static void readUleb128(byte[] data, int[] cursor) {
+        while (cursor[0] < data.length) {
+            int b = data[cursor[0]++] & 0xff;
+            if ((b & 0x80) == 0) break;
+        }
     }
 
     private static String stripExt(String name) {

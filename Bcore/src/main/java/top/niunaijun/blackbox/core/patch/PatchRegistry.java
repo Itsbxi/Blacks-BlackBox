@@ -16,6 +16,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Patch Bundle Registry client
@@ -120,6 +121,11 @@ public final class PatchRegistry {
         }
     }
 
+    /** Download progress: bytes so far, total (-1 unknown). */
+    public interface ProgressListener {
+        void onProgress(long downloaded, long total);
+    }
+
     private PatchRegistry() {
     }
 
@@ -153,13 +159,20 @@ public final class PatchRegistry {
      */
     public static List<Bundle> fetchDiscovery(String bundleQuery)
             throws IOException {
+        return fetchDiscovery(bundleQuery, null, null);
+    }
+
+    public static List<Bundle> fetchDiscovery(
+            String bundleQuery, ProgressListener progress,
+            AtomicBoolean cancelled) throws IOException {
         StringBuilder url = new StringBuilder(API_BASE)
                 .append("/bundles?limit=100");
         if (bundleQuery != null && !bundleQuery.trim().isEmpty()) {
             url.append("&q=").append(
                     URLEncoder.encode(bundleQuery.trim(), "UTF-8"));
         }
-        byte[] body = httpGet(url.toString(), MAX_INDEX_BYTES);
+        byte[] body = httpGet(url.toString(), MAX_INDEX_BYTES,
+                progress, cancelled);
         return parseBundles(
                 new String(body, StandardCharsets.UTF_8), false);
     }
@@ -240,11 +253,20 @@ public final class PatchRegistry {
     public static PatchStore.PatchInfo downloadAndImport(
             Bundle bundle, int userId, String packageName)
             throws IOException {
+        return downloadAndImport(bundle, userId, packageName,
+                null, null);
+    }
+
+    public static PatchStore.PatchInfo downloadAndImport(
+            Bundle bundle, int userId, String packageName,
+            ProgressListener progress, AtomicBoolean cancelled)
+            throws IOException {
         if (!bundle.downloadUrl.startsWith("https://")) {
             throw new IOException("Refusing non-https bundle URL: "
                     + bundle.downloadUrl);
         }
-        byte[] bytes = httpGet(bundle.downloadUrl, MAX_BUNDLE_BYTES);
+        byte[] bytes = httpGet(bundle.downloadUrl, MAX_BUNDLE_BYTES,
+                progress, cancelled);
         if (!bundle.fileHash.isEmpty()) {
             String actual = sha256Hex(bytes);
             if (!actual.equalsIgnoreCase(bundle.fileHash.trim())) {
@@ -282,6 +304,13 @@ public final class PatchRegistry {
 
     private static byte[] httpGet(String url, long maxBytes)
             throws IOException {
+        return httpGet(url, maxBytes, null, null);
+    }
+
+    private static byte[] httpGet(String url, long maxBytes,
+                                  ProgressListener progress,
+                                  AtomicBoolean cancelled)
+            throws IOException {
         HttpURLConnection connection = (HttpURLConnection)
                 new URL(url).openConnection();
         connection.setConnectTimeout(15000);
@@ -295,12 +324,20 @@ public final class PatchRegistry {
             if (code < 200 || code >= 300) {
                 throw new IOException("HTTP " + code + " from " + url);
             }
+            long total = connection.getContentLengthLong();
+            if (progress != null) progress.onProgress(0, total);
             try (InputStream in = connection.getInputStream()) {
                 ByteArrayOutputStream out = new ByteArrayOutputStream();
                 byte[] buffer = new byte[16384];
                 int read;
                 while ((read = in.read(buffer)) != -1) {
+                    if (cancelled != null && cancelled.get()) {
+                        throw new IOException("Download cancelled");
+                    }
                     out.write(buffer, 0, read);
+                    if (progress != null) {
+                        progress.onProgress(out.size(), total);
+                    }
                     if (out.size() > maxBytes) {
                         throw new IOException("Download too large (> "
                                 + (maxBytes / 1024 / 1024) + " MB): "

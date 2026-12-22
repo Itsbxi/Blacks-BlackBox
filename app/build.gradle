@@ -210,4 +210,12 @@ dependencies {
     
     implementation 'androidx.work:work-runtime:2.7.1'
 
+    // Morphe Patcher (GPL-3.0, see THIRD_PARTY_NOTICES.md):
+    // the real upstream patching engine, embedded so compiled
+    // Morphe/ReVanced bundles can run on-device (ART mode, as
+    // Morphe Manager's fallback does) instead of being rebuilt
+    // from scratch. Maven Central + JitPack (smali) already in
+    // settings.gradle repositories.
+    implementation 'io.github.morpheapp:morphe-patcher:2.9.0'
+
 }

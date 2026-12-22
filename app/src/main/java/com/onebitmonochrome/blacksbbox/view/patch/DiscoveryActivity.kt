@@ -3,17 +3,28 @@ package com.onebitmonochrome.blacksbbox.view.patch
 import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.net.Uri
 import android.os.Bundle
+import android.text.InputType
+import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup
-import android.widget.Button
+import android.view.inputmethod.EditorInfo
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.lifecycle.lifecycleScope
 import com.onebitmonochrome.blacksbbox.view.base.BaseActivity
+import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -22,10 +33,11 @@ import top.niunaijun.blackbox.core.patch.PatchRegistry
 import top.niunaijun.blackbox.core.xposed.VirtualRootManager
 
 /**
- * Discovery: browse patch bundles and supported apps from the
- * Patch Bundle Registry (Morphe / ReVanced), filter by source,
- * bundle type, version and channel, search packages/bundles,
- * then download + import a bundle for the current clone.
+ * Discovery, matching the Patch Bundle Registry manager UI:
+ * dark rounded cards, segmented Bundles/Apps pill, outlined
+ * filter chips and search boxes, channel chips, bundle cards,
+ * with live registry-loading and per-bundle download progress
+ * (bar + percent + MB + cancel).
  */
 class DiscoveryActivity : BaseActivity() {
 
@@ -36,6 +48,7 @@ class DiscoveryActivity : BaseActivity() {
     private var bundles: List<PatchRegistry.Bundle> = emptyList()
     private var status: String = "Loading registry…"
     private var busy: Boolean = false
+    private var filtersOpen: Boolean = true
 
     private var appsTab: Boolean = false
     private var sourceFilter: String = ""
@@ -45,31 +58,90 @@ class DiscoveryActivity : BaseActivity() {
     private var packageQuery: String = ""
     private var bundleQuery: String = ""
 
+    // Live progress state (registry load or one bundle download).
+    private var progressKey: String = "" // "" none, "registry", else bundle key
+    private var progressDone: Long = 0
+    private var progressTotal: Long = -1
+    private var progressBarRef: ProgressBar? = null
+    private var progressTextRef: TextView? = null
+    private var lastProgressUi: Long = 0
+    private val cancelDownload = AtomicBoolean(false)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         userId = intent.getIntExtra(EXTRA_USER_ID, 0)
         packageName = intent.getStringExtra(EXTRA_PACKAGE) ?: ""
-        title = "Discovery"
-        packageQuery = packageName
+        window.statusBarColor = BG
+        window.navigationBarColor = BG
         container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            val pad = dp(20)
-            setPadding(pad, pad, pad, pad)
+            setBackgroundColor(BG)
+            setPadding(dp(16), dp(8), dp(16), dp(24))
         }
-        setContentView(ScrollView(this).apply { addView(container) })
+        setContentView(ScrollView(this).apply {
+            setBackgroundColor(BG)
+            addView(container)
+        })
         render()
         load()
     }
 
+    private fun bundleKey(b: PatchRegistry.Bundle): String =
+        b.downloadUrl.ifEmpty { b.title() }
+
+    private fun onProgress(key: String, done: Long, total: Long) {
+        progressKey = key
+        progressDone = done
+        progressTotal = total
+        val now = System.currentTimeMillis()
+        if (now - lastProgressUi < 120 && total <= 0 || done < total &&
+            now - lastProgressUi < 120
+        ) return
+        lastProgressUi = now
+        runOnUiThread {
+            val bar = progressBarRef ?: return@runOnUiThread
+            val label = progressTextRef ?: return@runOnUiThread
+            applyProgress(bar, label)
+        }
+    }
+
+    private fun applyProgress(bar: ProgressBar, label: TextView) {
+        if (progressTotal > 0) {
+            bar.isIndeterminate = false
+            bar.max = 100
+            val pct = (progressDone * 100 / progressTotal)
+                .toInt().coerceIn(0, 100)
+            bar.progress = pct
+            label.text = "$pct% · ${mb(progressDone)} / " +
+                "${mb(progressTotal)} MB"
+        } else {
+            bar.isIndeterminate = true
+            label.text = "${mb(progressDone)} MB downloaded…"
+        }
+    }
+
+    private fun mb(bytes: Long): String =
+        String.format(Locale.US, "%.1f", bytes / 1048576.0)
+
     private fun load() {
         if (busy) return
         busy = true
+        cancelDownload.set(false)
+        progressKey = "registry"
+        progressDone = 0
+        progressTotal = -1
         status = "Loading registry…"
         render()
         lifecycleScope.launch {
             try {
                 val fetched = withContext(Dispatchers.IO) {
-                    PatchRegistry.fetchDiscovery(bundleQuery)
+                    PatchRegistry.fetchDiscovery(
+                        bundleQuery,
+                        { done, total ->
+                            onProgress("registry", done, total)
+                        },
+                        cancelDownload
+                    )
                 }
                 bundles = fetched
                 status = "${fetched.size} bundle release(s) in registry"
@@ -79,6 +151,7 @@ class DiscoveryActivity : BaseActivity() {
                 status = "Registry failed: ${t.message ?: ""}"
             } finally {
                 busy = false
+                progressKey = ""
             }
             if (!isFinishing && !isDestroyed) render()
         }
@@ -111,125 +184,352 @@ class DiscoveryActivity : BaseActivity() {
         return out
     }
 
+    // ---- UI construction -------------------------------------------
+
     private fun render() {
         if (!::container.isInitialized) return
+        // Preserve typed search text across re-renders.
         container.removeAllViews()
-        container.addView(text("Discovery", 24f, bold = true, bottom = 4))
-        container.addView(text(
-            "Browse patch bundles and supported apps from the " +
-                "Patch Bundle Registry.", 14f, bottom = 12
-        ))
+        progressBarRef = null
+        progressTextRef = null
+        container.addView(topBar())
+        container.addView(headerCard())
+        container.addView(filterCard())
+        if (progressKey == "registry") {
+            container.addView(progressBlock("Loading registry…"))
+        }
+        container.addView(text(status, 13f, MUTED, top = 14, bottom = 4))
+        if (appsTab) renderApps() else renderBundles()
+    }
 
-        // Bundles / Apps tabs
-        val tabs = row()
-        tabs.addView(chip(if (!appsTab) "✓ Bundles" else "Bundles") {
+    private fun topBar(): LinearLayout {
+        val bar = row()
+        bar.gravity = Gravity.CENTER_VERTICAL
+        bar.addView(icon("←") { finish() })
+        bar.addView(TextView(this).apply {
+            text = "Discovery"
+            textSize = 22f
+            setTextColor(TEXT)
+            layoutParams = LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+            )
+        })
+        bar.addView(icon("↻") { load() })
+        bar.addView(icon("⧩") {
+            filtersOpen = !filtersOpen; render()
+        })
+        bar.addView(icon("🔗") { openUrl(PatchRegistry.CATALOG_URL) })
+        bar.addView(icon("◎") { openUrl(PatchRegistry.REGISTRY_URL) })
+        return bar
+    }
+
+    private fun openUrl(url: String) {
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+        } catch (t: Exception) {
+            Toast.makeText(this, url, Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun headerCard(): LinearLayout {
+        val card = card()
+        val inner = row()
+        inner.gravity = Gravity.CENTER_VERTICAL
+        inner.addView(GlobeView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(56), dp(56))
+            background = round(CARD_INNER, 28)
+        })
+        val texts = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), 0, 0, 0)
+        }
+        texts.addView(text("Discovery", 20f, TEXT, bold = true))
+        texts.addView(text(
+            "Browse patch bundles and supported apps from the " +
+                "Patch Bundle Registry.", 14f, MUTED, top = 4
+        ))
+        inner.addView(texts)
+        card.addView(inner)
+        return card
+    }
+
+    private fun filterCard(): LinearLayout {
+        val card = card()
+        // Segmented Bundles / Apps pill + filter / collapse icons.
+        val segRow = row()
+        segRow.gravity = Gravity.CENTER_VERTICAL
+        val pill = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            background = round(PILL_BG, 16)
+            setPadding(dp(5), dp(5), dp(5), dp(5))
+            layoutParams = LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+            )
+        }
+        pill.addView(segment("Bundles", !appsTab) {
             appsTab = false; render()
         })
-        tabs.addView(chip(if (appsTab) "✓ Apps" else "Apps") {
+        pill.addView(segment("Apps", appsTab) {
             appsTab = true; render()
         })
-        tabs.addView(chip("↻ Refresh") { load() })
-        container.addView(tabs)
+        segRow.addView(pill)
+        segRow.addView(icon("⧩") {
+            sourceFilter = ""; typeFilter = ""; versionFilter = ""
+            channel = "Latest"; render()
+        })
+        segRow.addView(icon(if (filtersOpen) "⌃" else "⌄") {
+            filtersOpen = !filtersOpen; render()
+        })
+        card.addView(segRow)
+        if (!filtersOpen) return card
 
-        // Filters
         val filters = row()
-        filters.addView(chip(filterLabel("Source", sourceFilter)) {
+        filters.setPadding(0, dp(16), 0, 0)
+        filters.addView(chip(filterLabel("Source", sourceFilter), false) {
             pick("Source", listOf("") + bundles.map { it.sourceName }
                 .filter { it.isNotEmpty() }.distinct().sorted()) {
                 sourceFilter = it; render()
             }
         })
-        filters.addView(chip(filterLabel("Bundle type", typeFilter)) {
+        filters.addView(chip(
+            filterLabel("Bundle type", typeFilter), false
+        ) {
             pick("Bundle type",
                 listOf("", "morphe", "revanced", ".mpp", ".rvp")) {
                 typeFilter = it; render()
             }
         })
-        container.addView(filters)
+        card.addView(filters)
         val filters2 = row()
-        filters2.addView(chip(filterLabel("Bundle version", versionFilter)) {
+        filters2.setPadding(0, dp(10), 0, 0)
+        filters2.addView(chip(
+            filterLabel("Bundle version", versionFilter), false
+        ) {
             pick("Bundle version", listOf("") + bundles.map { it.version }
                 .filter { it.isNotEmpty() }.distinct()) {
                 versionFilter = it; render()
             }
         })
-        container.addView(filters2)
+        card.addView(filters2)
 
-        val pkgSearch = EditText(this).apply {
-            hint = "Search packages"
-            setText(packageQuery)
-            setSingleLine(true)
-        }
-        container.addView(pkgSearch)
-        val bundleSearch = EditText(this).apply {
-            hint = "Search bundles"
-            setText(bundleQuery)
-            setSingleLine(true)
-        }
-        container.addView(bundleSearch)
-        container.addView(Button(this).apply {
-            text = "Search"
-            isEnabled = !busy
-            setOnClickListener {
-                packageQuery = pkgSearch.text.toString().trim()
-                bundleQuery = bundleSearch.text.toString().trim()
-                load()
-            }
+        card.addView(searchBox("Search packages", packageQuery) {
+            packageQuery = it; render()
+        })
+        card.addView(searchBox("Search bundles", bundleQuery) {
+            bundleQuery = it; load()
         })
 
-        // Channel chips
         val channels = row()
-        for (name in listOf("All", "Latest", "Release", "Pre-release")) {
-            channels.addView(chip(
-                if (channel == name) "✓ $name" else name
-            ) { channel = name; render() })
+        channels.setPadding(0, dp(16), 0, 0)
+        for (name in listOf("All", "Latest", "Release")) {
+            channels.addView(channelChip(name))
         }
-        container.addView(channels)
+        card.addView(channels)
+        val channels2 = row()
+        channels2.setPadding(0, dp(10), 0, 0)
+        channels2.addView(channelChip("Pre-release"))
+        card.addView(channels2)
+        return card
+    }
 
-        container.addView(text(status, 13f, top = 10, bottom = 4))
+    private fun segment(
+        label: String, selected: Boolean, onClick: () -> Unit
+    ): TextView = TextView(this).apply {
+        text = label
+        textSize = 16f
+        gravity = Gravity.CENTER
+        setTextColor(if (selected) TEXT else MUTED)
+        background = if (selected) round(PILL_SEL, 13) else null
+        setPadding(dp(8), dp(13), dp(8), dp(13))
+        layoutParams = LinearLayout.LayoutParams(
+            0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+        )
+        setOnClickListener { onClick() }
+    }
 
-        if (appsTab) {
-            val apps = filtered().flatMap { it.packages }
-                .groupingBy { it }.eachCount().entries
-                .sortedByDescending { it.value }
-            if (apps.isEmpty() && !busy) {
-                container.addView(text("No supported apps match.", 14f))
+    private fun channelChip(name: String): TextView =
+        chip(if (channel == name) "✓ $name" else name,
+            channel == name) { channel = name; render() }
+
+    private fun chip(
+        label: String, selected: Boolean, onClick: () -> Unit
+    ): TextView = TextView(this).apply {
+        text = label
+        textSize = 15f
+        setTextColor(if (selected) Color.WHITE else MUTED)
+        background = if (selected) round(BLUE, 10)
+            else outline(10)
+        setPadding(dp(18), dp(11), dp(18), dp(11))
+        layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { marginEnd = dp(10) }
+        setOnClickListener { onClick() }
+    }
+
+    private fun searchBox(
+        hintText: String, value: String, onSearch: (String) -> Unit
+    ): LinearLayout {
+        val box = row()
+        box.gravity = Gravity.CENTER_VERTICAL
+        box.background = outline(12)
+        box.setPadding(dp(16), dp(4), dp(12), dp(4))
+        box.layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, dp(62)
+        ).apply { topMargin = dp(16) }
+        box.addView(TextView(this).apply {
+            text = "⌕"
+            textSize = 22f
+            setTextColor(MUTED)
+            setPadding(0, 0, dp(12), 0)
+        })
+        val input = EditText(this).apply {
+            hint = hintText
+            setText(value)
+            setSingleLine(true)
+            setTextColor(TEXT)
+            setHintTextColor(MUTED)
+            textSize = 16f
+            background = null
+            inputType = InputType.TYPE_CLASS_TEXT
+            imeOptions = EditorInfo.IME_ACTION_SEARCH
+            layoutParams = LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+            )
+            setOnEditorActionListener { _, action, _ ->
+                if (action == EditorInfo.IME_ACTION_SEARCH) {
+                    onSearch(text.toString().trim()); true
+                } else false
             }
-            for ((pkg, count) in apps) {
-                container.addView(text(pkg, 16f, bold = true, top = 12))
-                container.addView(text(
-                    "$count bundle release(s)", 13f, bottom = 2
-                ))
-                container.addView(Button(this).apply {
-                    text = "Show bundles for $pkg"
-                    setOnClickListener {
-                        packageQuery = pkg
-                        appsTab = false
-                        render()
+            setOnFocusChangeListener { _, hasFocus ->
+                if (!hasFocus) {
+                    val typed = text.toString().trim()
+                    if (hintText.contains("packages")) {
+                        packageQuery = typed
+                    } else {
+                        bundleQuery = typed
                     }
-                })
+                }
             }
-            return
         }
+        box.addView(input)
+        return box
+    }
 
+    private fun progressBlock(title: String): LinearLayout {
+        val block = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(14), 0, 0)
+        }
+        block.addView(text(title, 14f, TEXT, bold = true, bottom = 6))
+        val bar = ProgressBar(
+            this, null, android.R.attr.progressBarStyleHorizontal
+        ).apply {
+            max = 100
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(8)
+            )
+        }
+        val label = text("", 13f, MUTED, top = 6)
+        progressBarRef = bar
+        progressTextRef = label
+        applyProgress(bar, label)
+        block.addView(bar)
+        val bottom = row()
+        bottom.gravity = Gravity.CENTER_VERTICAL
+        label.layoutParams = LinearLayout.LayoutParams(
+            0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+        )
+        bottom.addView(label)
+        bottom.addView(chip("Cancel", false) {
+            cancelDownload.set(true)
+            status = "Cancelling…"
+        })
+        block.addView(bottom)
+        return block
+    }
+
+    private fun renderApps() {
+        val apps = filtered().flatMap { it.packages }
+            .groupingBy { it }.eachCount().entries
+            .sortedByDescending { it.value }
+        if (apps.isEmpty() && !busy) {
+            container.addView(text("No supported apps match.", 14f, MUTED))
+        }
+        for ((pkg, count) in apps) {
+            val card = card()
+            card.addView(text(pkg, 16f, TEXT, bold = true))
+            card.addView(text(
+                "$count bundle release(s)", 13f, MUTED, top = 4
+            ))
+            card.setOnClickListener {
+                packageQuery = pkg
+                appsTab = false
+                render()
+            }
+            container.addView(card)
+        }
+    }
+
+    private fun renderBundles() {
         val results = filtered()
         container.addView(text(
-            "${results.size} bundle(s) shown", 13f, bottom = 4, bold = true
+            "${results.size} bundle(s) shown", 13f, MUTED,
+            bottom = 4, bold = true
         ))
         if (results.isEmpty() && !busy) {
             container.addView(text(
                 "No bundles match. Clear Search packages to browse all.",
-                14f
+                14f, MUTED
             ))
         }
         for (bundle in results) {
-            container.addView(text(bundle.title(), 16f, bold = true, top = 14))
-            container.addView(text(bundle.subtitle(), 12f, bottom = 4))
-            container.addView(Button(this).apply {
-                text = "Download + import ${bundle.fileName()}"
-                isEnabled = !busy
-                setOnClickListener { confirmImport(bundle) }
+            val card = card()
+            val head = row()
+            head.gravity = Gravity.CENTER_VERTICAL
+            head.addView(TextView(this).apply {
+                text = bundle.sourceName.firstOrNull()
+                    ?.uppercase() ?: "B"
+                textSize = 18f
+                gravity = Gravity.CENTER
+                setTextColor(TEXT)
+                background = round(CARD_INNER, 26)
+                layoutParams = LinearLayout.LayoutParams(dp(52), dp(52))
             })
+            val titles = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(14), 0, 0, 0)
+            }
+            titles.addView(text(bundle.title(), 17f, TEXT, bold = true))
+            titles.addView(text(
+                bundle.subtitle(), 12f, MUTED, top = 4
+            ))
+            head.addView(titles)
+            card.addView(head)
+            val downloading = progressKey == bundleKey(bundle)
+            if (downloading) {
+                card.addView(progressBlock(
+                    "Downloading ${bundle.fileName()}…"
+                ))
+            } else {
+                val button = TextView(this).apply {
+                    text = "Download + import"
+                    textSize = 15f
+                    gravity = Gravity.CENTER
+                    setTextColor(Color.WHITE)
+                    background = round(BLUE, 12)
+                    setPadding(dp(16), dp(13), dp(16), dp(13))
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { topMargin = dp(14) }
+                    isEnabled = !busy
+                    alpha = if (busy) 0.5f else 1f
+                    setOnClickListener { confirmImport(bundle) }
+                }
+                card.addView(button)
+            }
+            container.addView(card)
         }
     }
 
@@ -256,13 +556,21 @@ class DiscoveryActivity : BaseActivity() {
 
     private fun importBundle(bundle: PatchRegistry.Bundle) {
         busy = true
+        cancelDownload.set(false)
+        progressKey = bundleKey(bundle)
+        progressDone = 0
+        progressTotal = -1
         status = "Downloading ${bundle.fileName()}…"
         render()
         lifecycleScope.launch {
             try {
                 val info = withContext(Dispatchers.IO) {
                     val imported = PatchRegistry.downloadAndImport(
-                        bundle, userId, packageName
+                        bundle, userId, packageName,
+                        { done, total ->
+                            onProgress(bundleKey(bundle), done, total)
+                        },
+                        cancelDownload
                     )
                     if (!VirtualRootManager.isEnabledSafe(
                             userId, packageName
@@ -286,6 +594,7 @@ class DiscoveryActivity : BaseActivity() {
                 status = "Import failed: ${t.message ?: ""}"
             } finally {
                 busy = false
+                progressKey = ""
             }
             if (!isFinishing && !isDestroyed) render()
         }
@@ -307,6 +616,16 @@ class DiscoveryActivity : BaseActivity() {
     private fun filterLabel(name: String, value: String): String =
         if (value.isEmpty()) name else "$name: $value"
 
+    private fun card(): LinearLayout = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        background = round(CARD, 24)
+        setPadding(dp(20), dp(20), dp(20), dp(20))
+        layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(16) }
+    }
+
     private fun row(): LinearLayout = LinearLayout(this).apply {
         orientation = LinearLayout.HORIZONTAL
         layoutParams = LinearLayout.LayoutParams(
@@ -315,32 +634,83 @@ class DiscoveryActivity : BaseActivity() {
         )
     }
 
-    private fun chip(label: String, onClick: () -> Unit): Button =
-        Button(this).apply {
-            text = label
+    private fun icon(glyph: String, onClick: () -> Unit): TextView =
+        TextView(this).apply {
+            text = glyph
+            textSize = 20f
+            gravity = Gravity.CENTER
+            setTextColor(TEXT)
+            layoutParams = LinearLayout.LayoutParams(dp(46), dp(52))
             setOnClickListener { onClick() }
         }
 
     private fun text(
         value: String,
         size: Float,
+        color: Int,
         top: Int = 0,
         bottom: Int = 0,
         bold: Boolean = false
     ): TextView = TextView(this).apply {
         text = value
         textSize = size
+        setTextColor(color)
         if (bold) setTypeface(typeface, Typeface.BOLD)
         setPadding(0, dp(top), 0, dp(bottom))
-        setTextIsSelectable(true)
     }
+
+    private fun round(color: Int, radiusDp: Int): GradientDrawable =
+        GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(radiusDp).toFloat()
+            setColor(color)
+        }
+
+    private fun outline(radiusDp: Int): GradientDrawable =
+        GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(radiusDp).toFloat()
+            setColor(Color.TRANSPARENT)
+            setStroke(dp(1), STROKE)
+        }
 
     private fun dp(value: Int): Int =
         (value * resources.displayMetrics.density).toInt()
 
+    /** Globe glyph drawn, not emoji: circle + meridians. */
+    private class GlobeView(context: Context) : View(context) {
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(190, 196, 205)
+            style = Paint.Style.STROKE
+            strokeWidth = 3f
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            val cx = width / 2f
+            val cy = height / 2f
+            val r = minOf(width, height) / 2f - 14f
+            canvas.drawCircle(cx, cy, r, paint)
+            canvas.drawLine(cx - r, cy, cx + r, cy, paint)
+            canvas.drawOval(
+                cx - r * 0.45f, cy - r, cx + r * 0.45f, cy + r, paint
+            )
+            canvas.drawLine(cx, cy - r, cx, cy + r, paint)
+        }
+    }
+
     companion object {
         private const val EXTRA_USER_ID = "userID"
         private const val EXTRA_PACKAGE = "packageName"
+        private val BG = Color.rgb(11, 13, 16)
+        private val CARD = Color.rgb(21, 24, 30)
+        private val CARD_INNER = Color.rgb(38, 42, 50)
+        private val PILL_BG = Color.rgb(28, 32, 39)
+        private val PILL_SEL = Color.rgb(47, 54, 70)
+        private val STROKE = Color.rgb(58, 63, 71)
+        private val TEXT = Color.rgb(232, 235, 240)
+        private val MUTED = Color.rgb(154, 160, 170)
+        private val BLUE = Color.rgb(10, 77, 140)
 
         fun start(context: Context, userId: Int, packageName: String) {
             context.startActivity(
