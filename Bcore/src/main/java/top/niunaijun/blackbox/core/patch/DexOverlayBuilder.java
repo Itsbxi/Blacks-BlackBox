@@ -2350,7 +2350,7 @@ public final class DexOverlayBuilder {
      * match: escapes of punctuation unescape (example\\.com ->
      * example.com, \\/ -> /, \\" -> "), character classes and
      * class escapes (\\d, \\w, ...) break runs, and a char made
-     * optional by ?/*/{0,..} is dropped from its run. Anchoring
+     * optional by ?, star or {0,..} is dropped from its run. Anchoring
      * on the raw pattern text instead (example\\.com) never
      * occurs in index text and wrongly dropped every class.
      */
