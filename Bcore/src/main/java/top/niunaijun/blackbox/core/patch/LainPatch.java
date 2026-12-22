@@ -206,16 +206,40 @@ public final class LainPatch {
 
             if (line.startsWith("[") && line.endsWith("]")
                     && line.length() > 2
-                    && isKnownSection(line.substring(1,
-                            line.length() - 1).trim())) {
+                    && (isKnownSection(line.substring(1,
+                            line.length() - 1).trim())
+                            || (isClosingTag(line)
+                            && !(block != null
+                            && ("MATCH".equals(blockKey)
+                            || "REPLACE".equals(blockKey))
+                            && hasContent(block, blockKey))))) {
                 String tag = normalizeSection(line.substring(1,
                         line.length() - 1).trim());
+                // TARGET:\n[LAUNCHER_ACTIVITIES] is a pseudo-
+                // target value inside MATCH_REPLACE (APK Editor
+                // form), not a new section: swallowing it as a
+                // header orphaned the MATCH/REPLACE that follow
+                // into a launcher block and left the original
+                // MATCH_REPLACE empty ("skipped: empty MATCH").
+                if (block != null && "TARGET".equals(blockKey)
+                        && !hasContent(block, "TARGET")
+                        && (tag.equals("LAUNCHER_ACTIVITIES")
+                                || tag.equals("ACTIVITIES"))) {
+                    appendBlockValue(block, "TARGET", line);
+                    continue;
+                }
                 if (tag.startsWith("/")) {
+                    // Closing tag: ends the open block/meta and
+                    // never creates a step of its own. A stray
+                    // or mismatched closer is simply ignored
+                    // after closing whatever is open.
                     if (block != null) {
                         patch.finishBlock(section, block);
                         block = null;
                         blockKey = null;
                     }
+                    patch.flushMeta(section, meta);
+                    meta.setLength(0);
                     section = "";
                     continue;
                 }
@@ -448,11 +472,31 @@ public final class LainPatch {
 
     /** [MATCH-REPLACE], [FIND_REPLACE], [REPLACE] etc. all mean
      *  the APK Editor [MATCH_REPLACE] block. */
+    /** Any "[/...]" / "[END ...]" line is a closing tag, even
+     *  for a section name we do not know: it ends the open
+     *  block instead of becoming value content or a new step. */
+    private static boolean isClosingTag(String line) {
+        String inner = line.substring(1, line.length() - 1).trim();
+        return inner.startsWith("/")
+                || inner.toUpperCase(Locale.ROOT).startsWith("END_")
+                || inner.toUpperCase(Locale.ROOT).startsWith("END ");
+    }
+
     private static String normalizeSection(String tag) {
-        String name = tag.toUpperCase(Locale.ROOT)
+        String name = tag.trim().toUpperCase(Locale.ROOT)
                 .replace('-', '_').replace(' ', '_');
-        boolean closing = name.startsWith("/");
-        if (closing) name = name.substring(1);
+        // Closing variants: [/X], [/ X], [ /X ], [//X],
+        // [END_X], [END X] all close section X.
+        boolean closing = false;
+        while (name.startsWith("/") || name.startsWith("_")) {
+            if (name.startsWith("/")) closing = true;
+            name = name.substring(1);
+        }
+        if (name.startsWith("END_")) {
+            closing = true;
+            name = name.substring(4);
+        }
+        while (name.startsWith("_")) name = name.substring(1);
         switch (name) {
             case "REPLACE":
             case "FIND_REPLACE":
@@ -616,6 +660,24 @@ public final class LainPatch {
     }
 
     private void finishBlock(String section, Map<String, String> block) {
+        // MATCH_REPLACE whose TARGET is the pseudo-target
+        // [LAUNCHER_ACTIVITIES] / [ACTIVITIES] (inline or on
+        // the line after TARGET:) is a launcher-activities
+        // edit: retag the step so the overlay builder and
+        // needs detection run it against Activity classes
+        // instead of looking for a file by that name.
+        if (section.equals("MATCH_REPLACE")
+                || section.equals("MATCH_ASSIGN")
+                || section.equals("MATCH_GOTO")) {
+            String target = firstLine(value(block, "TARGET"))
+                    .toUpperCase(Locale.ROOT)
+                    .replace("[", "").replace("]", "").trim()
+                    .replace('-', '_').replace(' ', '_');
+            if (target.equals("LAUNCHER_ACTIVITIES")
+                    || target.equals("ACTIVITIES")) {
+                section = target;
+            }
+        }
         Step step = new Step();
         step.type = section;
         step.name = value(block, "NAME");

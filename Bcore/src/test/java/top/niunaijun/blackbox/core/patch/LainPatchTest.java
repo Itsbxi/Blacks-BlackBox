@@ -696,6 +696,87 @@ public class LainPatchTest {
     }
 
     @Test
+    public void launcherTargetInsideMatchReplaceParses() {
+        // Alert Dialog patch (build-79/80 screenshots): the
+        // MATCH_REPLACE target is the pseudo-target
+        // [LAUNCHER_ACTIVITIES] on the line after TARGET:.
+        // It must be taken as the target value, not a new
+        // section that orphans MATCH/REPLACE and leaves an
+        // empty MATCH_REPLACE ("skipped: empty MATCH").
+        // Closing [/SECTION] tags end blocks, never create
+        // steps. Exact shape: 1 launcher edit + 4 ADD_FILES.
+        String text = "[MATCH_REPLACE]\n"
+                + "NAME:\n    Alert Dialog With Image View\n"
+                + "TARGET:\n    [LAUNCHER_ACTIVITIES]\n"
+                + "MATCH:\n"
+                + "    (\\.method .* onCreate\\(Landroid/os/"
+                + "Bundle;\\)V\\s+\\.locals \\d+)\n"
+                + "REGEX:\n    true\n"
+                + "REPLACE:\n"
+                + "    ${GROUP1}\\n"
+                + "    invoke-static {p0}, "
+                + "LFirstRunModDialog;->show(Landroid/app/"
+                + "Activity;)V\n"
+                + "[/MATCH_REPLACE]\n"
+                + "[ADD_FILES]\nSOURCE:\n"
+                + "    FirstRunModDialog.smali\nTARGET:\n"
+                + "    smali/FirstRunModDialog.smali\n"
+                + "[/ADD_FILES]\n"
+                + "[ADD_FILES]\nSOURCE:\n"
+                + "    FirstRunModDialog$100000000.smali\n"
+                + "TARGET:\n"
+                + "    smali/FirstRunModDialog$100000000.smali\n"
+                + "[/ADD_FILES]\n"
+                + "[ADD_FILES]\nSOURCE:\n"
+                + "    FirstRunModDialog$100000001.smali\n"
+                + "TARGET:\n"
+                + "    smali/FirstRunModDialog$100000001.smali\n"
+                + "[/ADD_FILES]\n"
+                + "[ADD_FILES]\nSOURCE:\n    frSplash.png\n"
+                + "TARGET:\n    assets/frSplash.png\n"
+                + "[/ADD_FILES]\n";
+        LainPatch patch = LainPatch.parse(text);
+        assertTrue(patch.errors.toString(), patch.errors.isEmpty());
+        assertEquals(5, patch.steps.size());
+        assertEquals("LAUNCHER_ACTIVITIES",
+                patch.steps.get(0).type);
+        assertTrue(patch.steps.get(0).regex);
+        assertTrue(patch.steps.get(0).match,
+                patch.steps.get(0).match.contains("onCreate"));
+        assertTrue(patch.steps.get(0).replace,
+                patch.steps.get(0).replace
+                        .contains("${GROUP1}"));
+        for (int i = 1; i < 5; i++) {
+            assertEquals("ADD_FILES", patch.steps.get(i).type);
+        }
+        // Needs: no empty/unsupported step from closing tags.
+        java.util.List<PatchNeeds.Need> needs = PatchNeeds.analyze(
+                patch, java.util.Arrays.asList(
+                        "FirstRunModDialog.smali",
+                        "FirstRunModDialog$100000000.smali",
+                        "FirstRunModDialog$100000001.smali",
+                        "frSplash.png"));
+        assertTrue(PatchNeeds.summary(needs),
+                PatchNeeds.summary(needs)
+                        .contains("0 unsupported"));
+        // Closing-tag variants and stray closers create
+        // no steps and no errors.
+        LainPatch variants = LainPatch.parse(
+                "[/MATCH_REPLACE]\n"
+                + "[MATCH_REPLACE]\n"
+                + "TARGET: smali/com/example/A.smali\n"
+                + "MATCH: nop\nREPLACE: return-void\n"
+                + "[/ MATCH_REPLACE]\n"
+                + "[ADD_FILES]\nSOURCE: a.smali\n"
+                + "TARGET: smali/a.smali\n"
+                + "[END_ADD_FILES]\n"
+                + "[//ADD_FILES]\n");
+        assertTrue(variants.errors.toString(),
+                variants.errors.isEmpty());
+        assertEquals(2, variants.steps.size());
+    }
+
+    @Test
     public void overlayProgressPercentMonotonic() {
         assertEquals(0, DexOverlayBuilder.percentFor(0, 1000, 0));
         assertEquals(25, DexOverlayBuilder.percentFor(250, 1000, 0));
