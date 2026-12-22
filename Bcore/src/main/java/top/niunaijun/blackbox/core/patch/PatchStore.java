@@ -59,6 +59,12 @@ public final class PatchStore {
         public int errorCount;
         public long importedAt;
         public File dir;
+        /** Original .mpp/.rvp bundle file name in files/, or "". */
+        public String bundleFile = "";
+        /** Compiled patches the bundle declares (selection UI). */
+        public final List<String> declaredPatches = new ArrayList<>();
+        /** User-selected compiled patches; empty = bundle defaults. */
+        public final List<String> selectedPatches = new ArrayList<>();
     }
 
 
@@ -268,6 +274,27 @@ public final class PatchStore {
         info.unsupportedCount = parseInt(props.getProperty("unsupportedCount"), 0);
         info.errorCount = parseInt(props.getProperty("errorCount"), 0);
         info.importedAt = parseLong(props.getProperty("importedAt"), 0L);
+        info.bundleFile = props.getProperty("bundleFile", "");
+        for (String name : props.getProperty("declaredPatches", "")
+                .split("\n")) {
+            if (!name.trim().isEmpty()) {
+                info.declaredPatches.add(name.trim());
+            }
+        }
+        File selection = new File(patchDir, "morphe-selection.txt");
+        if (selection.isFile()) {
+            try {
+                String text = new String(readAll(
+                        new FileInputStream(selection),
+                        MAX_PATCH_TEXT_BYTES), StandardCharsets.UTF_8);
+                for (String name : text.split("\n")) {
+                    if (!name.trim().isEmpty()) {
+                        info.selectedPatches.add(name.trim());
+                    }
+                }
+            } catch (IOException ignored) {
+            }
+        }
         return info;
     }
 
@@ -299,7 +326,7 @@ public final class PatchStore {
         if (RevancedBundle.isBundle(all, sourceName)) {
             RevancedBundle.Converted converted = RevancedBundle
                     .convert(all, sourceName, packageName);
-            return importConverted(converted, sourceName, userId,
+            return importConverted(converted, all, sourceName, userId,
                     packageName);
         }
         String patchText = null;
@@ -423,7 +450,8 @@ public final class PatchStore {
 
     /** Store a converted Morphe/ReVanced bundle as a patch. */
     private static PatchInfo importConverted(
-            RevancedBundle.Converted converted, String sourceName,
+            RevancedBundle.Converted converted, byte[] bundleBytes,
+            String sourceName,
             int userId, String packageName) throws IOException {
         LainPatch parsed = LainPatch.parse(converted.patchText);
         String displayName = converted.name.isEmpty()
@@ -443,6 +471,15 @@ public final class PatchStore {
         }
         writeBytes(new File(dir, "patch.txt"),
                 converted.patchText.getBytes(StandardCharsets.UTF_8));
+        // Keep the original bundle: the embedded Morphe Patcher
+        // runs its compiled patches at overlay-build time.
+        String bundleExt = sourceName != null && sourceName
+                .toLowerCase(Locale.ROOT).endsWith(".rvp")
+                ? ".rvp" : ".mpp";
+        String bundleFile = "bundle" + bundleExt;
+        File bundleOut = new File(new File(dir, "files"), bundleFile);
+        bundleOut.getParentFile().mkdirs();
+        writeBytes(bundleOut, bundleBytes);
         for (java.util.Map.Entry<String, byte[]> file
                 : converted.files.entrySet()) {
             File out = safeChild(new File(dir, "files"), file.getKey());
@@ -457,9 +494,8 @@ public final class PatchStore {
         props.setProperty("description",
                 converted.patches.size() + " declared patch(es), "
                         + converted.translatedSteps
-                        + " translated step(s), "
-                        + converted.unsupportedPatches
-                        + " compiled patch(es) unsupported"
+                        + " translated step(s), compiled patches run "
+                        + "via embedded Morphe Patcher at overlay build"
                         + (converted.explanation.isEmpty() ? ""
                                 : ": " + converted.explanation));
         props.setProperty("version", "");
@@ -471,8 +507,10 @@ public final class PatchStore {
         props.setProperty("enabled", "true");
         props.setProperty("ruleCount",
                 String.valueOf(parsed.rules.size()));
-        props.setProperty("unsupportedCount",
-                String.valueOf(converted.unsupportedPatches));
+        props.setProperty("unsupportedCount", "0");
+        props.setProperty("bundleFile", bundleFile);
+        props.setProperty("declaredPatches",
+                String.join("\n", converted.patches));
         props.setProperty("errorCount",
                 String.valueOf(parsed.errors.size()));
         props.setProperty("importedAt",
@@ -616,6 +654,31 @@ public final class PatchStore {
         int newline = value.indexOf('\n');
         return (newline < 0 ? value : value.substring(0, newline))
                 .trim();
+    }
+
+    /** Original bundle file for a Morphe/ReVanced patch, or null. */
+    public static File bundleFile(PatchInfo info) {
+        if (info == null || info.dir == null
+                || info.bundleFile == null
+                || info.bundleFile.isEmpty()) {
+            return null;
+        }
+        File file = safeChild(new File(info.dir, "files"),
+                info.bundleFile);
+        return file != null && file.isFile() ? file : null;
+    }
+
+    /** Persist compiled-patch selection (empty = bundle defaults). */
+    public static void setSelectedPatches(File patchDir,
+                                          List<String> names)
+            throws IOException {
+        File file = new File(patchDir, "morphe-selection.txt");
+        if (names == null || names.isEmpty()) {
+            file.delete();
+            return;
+        }
+        writeBytes(file, (String.join("\n", names) + "\n")
+                .getBytes(StandardCharsets.UTF_8));
     }
 
     public static LainPatch loadPatch(PatchInfo info) throws IOException {

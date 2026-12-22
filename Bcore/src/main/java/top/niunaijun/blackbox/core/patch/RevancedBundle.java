@@ -227,18 +227,18 @@ public final class RevancedBundle {
             }
         }
         if (hasCompiledPatches) {
-            out.unsupportedPatches = Math.max(1, out.patches.size());
+            out.unsupportedPatches = 0;
             analyzeCompiled(compiledDexes, out, text, bundleKind);
-            text.append("# UNSUPPORTED: compiled bytecode/resource ")
+            text.append("# Compiled bytecode/resource ")
                     .append("patches in this bundle are Kotlin code ")
-                    .append("against the ").append(bundleKind)
-                    .append(" patcher API (fingerprints / instruction ")
-                    .append("rewriting). LainPatch does not embed that ")
-                    .append("patcher, so those patches are listed above ")
-                    .append("but not executed. Declarative parts below ")
-                    .append("do apply; recreate a patch as an ")
-                    .append("engine-script universal / matchReplace ")
-                    .append("rule to run it here.\n");
+                    .append("for ").append(bundleKind)
+                    .append(" bundles (fingerprints / instruction ")
+                    .append("rewriting) at overlay build. ")
+                    .append("Selected patches are listed above; ")
+                    .append("empty selection = bundle defaults. Declarative parts below ")
+                    .append("are the fallback if the engine cannot run; ")
+                    .append("failures are logged in the overlay log, ")
+                    .append("never faked as success.\n");
         }
         text.append('\n');
 
@@ -264,7 +264,7 @@ public final class RevancedBundle {
             out.files.put("lainbox-bundle.txt",
                     ("Imported " + bundleKind + " bundle " + out.name
                             + "\nDeclared patches: " + out.patches
-                            + "\nCompiled patches unsupported; see "
+                            + "\nCompiled patches run via embedded Morphe Patcher; see "
                             + "patch.txt comments.\n")
                             .getBytes(StandardCharsets.UTF_8));
             out.translatedSteps = 1;
@@ -321,11 +321,11 @@ public final class RevancedBundle {
         for (String patch : names) {
             String universal = universalEquivalent(patch);
             text.append("#  - '").append(patch)
-                    .append("': unsupported here - compiled ")
+                    .append("': runs via embedded Morphe Patcher - compiled ")
                     .append(bundleKind)
                     .append(" bytecode/resource patch (arbitrary")
                     .append(" Kotlin against the patcher API);")
-                    .append(" not executed, not faked.");
+                    .append(" executed at overlay build.");
             if (universal != null) {
                 text.append(" Closest LainPatch equivalent: ")
                         .append("universal patch '").append(universal)
@@ -336,7 +336,7 @@ public final class RevancedBundle {
             text.append('\n');
             if (explain.length() < 400) {
                 if (explain.length() > 0) explain.append("; ");
-                explain.append(patch).append(" unsupported")
+                explain.append(patch).append(" via Morphe Patcher")
                         .append(universal == null ? ""
                                 : " (try universal " + universal + ")");
             }

@@ -876,6 +876,42 @@ class PatchManagerActivity : BaseActivity() {
             ))
         }
 
+        // Morphe/ReVanced bundle: compiled-patch selection.
+        // Empty selection = bundle defaults (runner decides).
+        if (info.bundleFile.isNotEmpty() &&
+            info.declaredPatches.isNotEmpty()
+        ) {
+            row.addView(textView(
+                "Compiled patches (embedded Morphe Patcher; " +
+                    "none checked = bundle defaults):",
+                13f, bottomPad = 2, startPad = 8, bold = true
+            ))
+            val selected = info.selectedPatches.toMutableSet()
+            for (patchName in info.declaredPatches) {
+                row.addView(CheckBox(this).apply {
+                    text = patchName
+                    isChecked = patchName in selected
+                    setOnCheckedChangeListener { _, checked ->
+                        if (checked) selected.add(patchName)
+                        else selected.remove(patchName)
+                        val snapshot = selected.toList()
+                        lifecycleScope.launch {
+                            withContext(Dispatchers.IO) {
+                                PatchStore.setSelectedPatches(
+                                    info.dir, snapshot
+                                )
+                            }
+                            Toast.makeText(
+                                this@PatchManagerActivity,
+                                "Selection saved — Build overlay now",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    }
+                })
+            }
+        }
+
         val actions = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
         }

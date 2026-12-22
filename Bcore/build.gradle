@@ -148,7 +148,8 @@ tasks.register('buildPatchEngineDex') {
             include '*.class'
             exclude 'PatchEngine.class', 'PatchEngine$*.class',
                     'PatchEngineUpdater.class',
-                    'PatchEngineUpdater$*.class'
+                    'PatchEngineUpdater$*.class',
+                    'MorpheBridge.class', 'MorpheBridge$*.class'
         }.files.sort()
         if (inputs.isEmpty()) {
             throw new GradleException('no patch engine classes to dex')

@@ -276,7 +276,9 @@ public final class PatchEngineUpdater {
                     && !name.startsWith(
                             PATCH_PACKAGE + "PatchEngine$")
                     && !name.startsWith(
-                            PATCH_PACKAGE + "PatchEngineUpdater")) {
+                            PATCH_PACKAGE + "PatchEngineUpdater")
+                    && !name.startsWith(
+                            PATCH_PACKAGE + "MorpheBridge")) {
                 synchronized (lockFor(name)) {
                     Class<?> loaded = findLoadedClass(name);
                     if (loaded == null) {

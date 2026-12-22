@@ -263,15 +263,29 @@ etc. in the engine script works via hot update alone.
 **Morphe (.mpp) / ReVanced (.rvp) bundles** import from Add patch
 file (and Engine Editor Import): metadata (`patches.json` /
 `patches-list.json`) is read, declared patches and compatible
-packages are listed, extension dexes (`.rve`) become ADD_FILES dex
-injection, bundled `res/`/`assets/` become ADD_FILES, and an
-embedded `patch.txt` is used as-is. Compiled bytecode/resource
-patches are arbitrary Kotlin code against the upstream patcher API
-(fingerprints/instruction rewriting, GPL-3.0); LainPatch does not
-embed/copy that patcher, so those patches are reported
-**unsupported** in the generated patch.txt instead of silently
-dropped — recreate one as an engine-script universal/matchReplace
-rule to run it here. Bundles over the 20 MB pack cap are rejected.
+packages are listed, and the original bundle is kept in the patch
+pack. At overlay-build time the embedded Morphe Patcher engine
+(`io.github.morpheapp:morphe-patcher:2.9.0`, Maven Central,
+GPL-3.0 + Section 7 branding conditions, see
+`THIRD_PARTY_NOTICES.md`) runs the selected compiled patches
+(Patch screen checkboxes; none checked = bundle defaults) against
+the guest base APK on-device under ART (Morphe Manager's fallback
+mode; its default embedded HotSpot JVM is not shipped). Patched
+dex is injected ahead of the guest classloader, patched resources
+(`resources.arsc` + `res/`/`assets/`) join the overlay zip, and a
+changed manifest is diffed into the virtual package manager — no
+APK rebuild or re-sign, guest APK untouched. Progress, per-patch
+OK/FAILED, and heap size log to the overlay log; cancel/deadline
+and heap/size guards refuse early instead of OOM-crashing, and any
+engine failure falls back to the bundle's declarative steps
+(extension dexes, bundled res/assets) with the reason logged,
+never faked as success. Limits: split APKs are not merged (base
+APK only, logged), deleted resource entries can only be shadowed,
+and heavy bundles may still OOM under ART — use Build overlay now
+from the Patch screen so progress/cancel are visible. ReVanced's
+patcher is GitHub-Packages-only (token required), so Morphe's fork
+is the embedded one; .rvp bundles run through it too. Bundles over
+the 20 MB pack cap are rejected.
 
 **Patch Bundle Registry** (https://github.com/Jman-Github/Patch-Bundle-Registry,
 catalog https://patch-bundles.jmancentral.com): the Patch screen has a
@@ -285,3 +299,16 @@ above. Provenance (source, release, download URL, hash) is written to
 `registry-source.txt` next to the imported patch. The registry catalog
 is Unlicense and stores metadata only; bundle binaries and licenses
 remain their publishers'. UI section needs the v22 APK once.
+
+
+## Discovery UI + download progress (engine v24)
+
+Discovery matches the registry manager photo: top bar (back,
+refresh, filter, catalog, GitHub), rounded dark cards, globe
+header card, segmented Bundles/Apps pill with filter-clear and
+collapse, outlined Source/Bundle type/Bundle version chips,
+outlined rounded Search packages / Search bundles boxes, channel
+chips (All / ✓ Latest blue / Release / Pre-release), and bundle
+cards. Registry loading and each bundle download show a live
+horizontal progress bar with percent and MB (indeterminate when
+the server sends no length) plus Cancel.

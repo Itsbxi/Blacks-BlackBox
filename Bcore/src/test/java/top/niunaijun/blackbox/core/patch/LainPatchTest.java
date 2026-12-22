@@ -1266,9 +1266,9 @@ public class LainPatchTest {
                 converted.patches.contains("Hide ads"));
         assertTrue(converted.compatiblePackages
                 .contains("com.example.app"));
-        assertEquals(2, converted.unsupportedPatches);
+        assertEquals(0, converted.unsupportedPatches);
         assertEquals(2, converted.translatedSteps);
-        assertTrue(converted.patchText.contains("UNSUPPORTED"));
+        assertTrue(converted.patchText.contains("embedded Morphe Patcher"));
         assertTrue(converted.files.containsKey("extensions/shared.rve.dex")
                 || converted.files.containsKey("extensions/shared.dex"));
         LainPatch parsed = LainPatch.parse(converted.patchText);

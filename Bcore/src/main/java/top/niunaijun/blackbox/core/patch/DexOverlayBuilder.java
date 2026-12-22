@@ -115,7 +115,7 @@ public final class DexOverlayBuilder {
      * before manifest meta-data/removal support) are rebuilt instead
      * of silently reused.
      */
-    static final int ENGINE_VERSION = 24;
+    static final int ENGINE_VERSION = 25;
 
     /** Serialises overlay work within this process; the file lock
      *  below serialises it across guest/UI processes. */
@@ -888,6 +888,21 @@ public final class DexOverlayBuilder {
     private static void applyOutputs(File cacheDir, ClassLoader loader,
                                      Context context,
                                      List<String> report) throws Exception {
+        // Morphe patched dex first (full guest replacements);
+        // LainPatch overlay.dex injected after it wins on overlap.
+        File morpheDexDir = new File(cacheDir, "morphe-dex");
+        File[] morpheDex = morpheDexDir.listFiles();
+        if (morpheDex != null) {
+            Arrays.sort(morpheDex);
+            for (File dex : morpheDex) {
+                if (dex.getName().endsWith(".dex")) {
+                    RuntimePatchEngine.injectDexFile(context, loader, dex);
+                    report.add("Morphe patched dex prepended: "
+                            + dex.getName() + " (" + dex.length()
+                            + " bytes)");
+                }
+            }
+        }
         File overlayDex = new File(cacheDir, "overlay.dex");
         if (overlayDex.isFile() && overlayDex.length() > 0) {
             RuntimePatchEngine.injectDexFile(context, loader, overlayDex);
@@ -1156,6 +1171,48 @@ public final class DexOverlayBuilder {
                 filtered.universal = patch.universal;
                 filtered.steps = detectUniversalNeeds(work, patch);
                 executeSteps(work, filtered);
+            } else if (MorpheOverlay.isBundle(patch.info)) {
+                // Compiled Morphe/ReVanced bundle: run the embedded
+                // Morphe Patcher on the guest APK and fold patched
+                // dex/resources/manifest into this overlay. Only on
+                // engine failure do the declarative steps run.
+                String[] manifestOut = new String[2];
+                boolean ran = MorpheOverlay.run(info, patch.info,
+                        cacheDir, work.overlayEntries, manifestOut,
+                        new MorpheOverlay.Host() {
+                            @Override public void log(String line) {
+                                progress(work, line);
+                            }
+                            @Override public void progress(
+                                    String phase, int percent) {
+                                int shown = Math.max(percent,
+                                        work.progressLastPercent);
+                                work.progressLastPercent = shown;
+                                setProgress(shown, shown, 0L, phase,
+                                        "building");
+                            }
+                            @Override public boolean cancelled() {
+                                return CANCEL_REQUESTED.get();
+                            }
+                            @Override public long deadlineMs() {
+                                return deadlineMs;
+                            }
+                        });
+                if (manifestOut[1] != null) {
+                    if (work.manifestPatched != null) {
+                        progress(work, "  Morphe manifest overrides "
+                                + "earlier manifest patch in this build");
+                    }
+                    work.manifestOriginal = manifestOut[0];
+                    work.manifestPatched = manifestOut[1];
+                }
+                if (!ran) {
+                    PatchSteps filtered = new PatchSteps();
+                    filtered.info = patch.info;
+                    filtered.parsed = patch.parsed;
+                    filtered.steps = detectImportedNeeds(work, patch);
+                    executeSteps(work, filtered);
+                }
             } else {
                 PatchSteps filtered = new PatchSteps();
                 filtered.info = patch.info;
@@ -1208,7 +1265,22 @@ public final class DexOverlayBuilder {
                     "Assembling overlay dex (" + inputs.size()
                             + " classes)");
             cacheDir.mkdirs();
-            File overlayDex = new File(cacheDir, "overlay.dex");
+            // Morphe patched dex first (full guest replacements);
+        // LainPatch overlay.dex injected after it wins on overlap.
+        File morpheDexDir = new File(cacheDir, "morphe-dex");
+        File[] morpheDex = morpheDexDir.listFiles();
+        if (morpheDex != null) {
+            Arrays.sort(morpheDex);
+            for (File dex : morpheDex) {
+                if (dex.getName().endsWith(".dex")) {
+                    RuntimePatchEngine.injectDexFile(context, loader, dex);
+                    report.add("Morphe patched dex prepended: "
+                            + dex.getName() + " (" + dex.length()
+                            + " bytes)");
+                }
+            }
+        }
+        File overlayDex = new File(cacheDir, "overlay.dex");
             SmaliOptions options = new SmaliOptions();
             options.outputDexFile = overlayDex.getAbsolutePath();
             options.apiLevel = 28;
@@ -4020,6 +4092,11 @@ public final class DexOverlayBuilder {
             }
             File patchFile = new File(patch.info.dir, "patch.txt");
             digest.update(readBytes(patchFile));
+            File selection = new File(patch.info.dir,
+                    "morphe-selection.txt");
+            if (selection.isFile()) {
+                digest.update(readBytes(selection));
+            }
             // Pack files affect output too.
             List<File> packFiles = new ArrayList<>();
             collectFiles(new File(patch.info.dir, "files"), packFiles);
