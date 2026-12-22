@@ -46,19 +46,34 @@ import com.android.tools.smali.baksmali.Baksmali;
 import com.android.tools.smali.baksmali.BaksmaliOptions;
 import com.android.tools.smali.dexlib2.DexFileFactory;
 import com.android.tools.smali.dexlib2.Opcodes;
+import com.android.tools.smali.dexlib2.iface.Annotation;
+import com.android.tools.smali.dexlib2.iface.AnnotationElement;
 import com.android.tools.smali.dexlib2.iface.ClassDef;
+import com.android.tools.smali.dexlib2.iface.ExceptionHandler;
+import com.android.tools.smali.dexlib2.iface.TryBlock;
 import com.android.tools.smali.dexlib2.iface.DexFile;
 import com.android.tools.smali.dexlib2.iface.Field;
 import com.android.tools.smali.dexlib2.iface.Method;
 import com.android.tools.smali.dexlib2.iface.MethodImplementation;
 import com.android.tools.smali.dexlib2.iface.MethodParameter;
 import com.android.tools.smali.dexlib2.iface.instruction.Instruction;
+import com.android.tools.smali.dexlib2.iface.instruction.DualReferenceInstruction;
 import com.android.tools.smali.dexlib2.iface.instruction.ReferenceInstruction;
+import com.android.tools.smali.dexlib2.iface.reference.CallSiteReference;
 import com.android.tools.smali.dexlib2.iface.reference.FieldReference;
+import com.android.tools.smali.dexlib2.iface.reference.MethodHandleReference;
+import com.android.tools.smali.dexlib2.iface.reference.MethodProtoReference;
 import com.android.tools.smali.dexlib2.iface.reference.MethodReference;
 import com.android.tools.smali.dexlib2.iface.reference.StringReference;
 import com.android.tools.smali.dexlib2.iface.reference.TypeReference;
+import com.android.tools.smali.dexlib2.iface.value.AnnotationEncodedValue;
+import com.android.tools.smali.dexlib2.iface.value.ArrayEncodedValue;
+import com.android.tools.smali.dexlib2.iface.value.EncodedValue;
+import com.android.tools.smali.dexlib2.iface.value.EnumEncodedValue;
+import com.android.tools.smali.dexlib2.iface.value.FieldEncodedValue;
+import com.android.tools.smali.dexlib2.iface.value.MethodEncodedValue;
 import com.android.tools.smali.dexlib2.iface.value.StringEncodedValue;
+import com.android.tools.smali.dexlib2.iface.value.TypeEncodedValue;
 import com.android.tools.smali.smali.Smali;
 import com.android.tools.smali.smali.SmaliOptions;
 
@@ -97,7 +112,7 @@ public final class DexOverlayBuilder {
      * before manifest meta-data/removal support) are rebuilt instead
      * of silently reused.
      */
-    static final int ENGINE_VERSION = 14;
+    static final int ENGINE_VERSION = 15;
 
     /** Serialises overlay work within this process; the file lock
      *  below serialises it across guest/UI processes. */
@@ -1921,6 +1936,13 @@ public final class DexOverlayBuilder {
                                          ClassDef classDef) {
         String cached = work.classIndexText.get(path);
         if (cached != null) return cached;
+        String result = classIndexText(classDef);
+        work.classIndexText.put(path, result);
+        return result;
+    }
+
+    /** Index text for one class (see above); split out for tests. */
+    static String classIndexText(ClassDef classDef) {
         StringBuilder text = new StringBuilder(1024);
         // Directive markers guaranteed in baksmali output with our
         // options, so generic patterns (.method, .field, ...)
@@ -1936,6 +1958,7 @@ public final class DexOverlayBuilder {
         if (classDef.getSourceFile() != null) {
             text.append(classDef.getSourceFile()).append('\n');
         }
+        appendAnnotations(text, classDef.getAnnotations());
         List<Field> fields = new ArrayList<>();
         for (Field f : classDef.getStaticFields()) fields.add(f);
         for (Field f : classDef.getInstanceFields()) fields.add(f);
@@ -1943,13 +1966,9 @@ public final class DexOverlayBuilder {
         for (Field field : fields) {
             text.append(field.getName()).append(' ')
                     .append(field.getType()).append('\n');
+            appendAnnotations(text, field.getAnnotations());
             try {
-                if (field.getInitialValue()
-                        instanceof StringEncodedValue) {
-                    text.append(((StringEncodedValue)
-                            field.getInitialValue()).getValue())
-                            .append('\n');
-                }
+                appendEncodedValue(text, field.getInitialValue(), 0);
             } catch (Throwable ignored) {
             }
         }
@@ -1969,8 +1988,33 @@ public final class DexOverlayBuilder {
             }
             text.append(')').append(method.getReturnType())
                     .append('\n');
+            appendAnnotations(text, method.getAnnotations());
+            for (MethodParameter param : method.getParameters()) {
+                appendAnnotations(text, param.getAnnotations());
+                if (param.getName() != null) {
+                    text.append(param.getName()).append('\n');
+                }
+            }
             MethodImplementation impl = method.getImplementation();
             if (impl == null) continue;
+            // .catch/.catchall exception types appear in smali
+            // text but in no instruction reference; without them
+            // an anchor on the caught type dropped the class.
+            try {
+                for (TryBlock tryBlock : impl.getTryBlocks()) {
+                    for (ExceptionHandler handler
+                            : tryBlock.getExceptionHandlers()) {
+                        if (handler.getExceptionType() == null) {
+                            text.append(".catchall\n");
+                        } else {
+                            text.append(".catch ")
+                                    .append(handler.getExceptionType())
+                                    .append('\n');
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
             for (Instruction instruction : impl.getInstructions()) {
                 opcodes.add(instruction.getOpcode().name
                         .toLowerCase(java.util.Locale.ROOT)
@@ -1978,35 +2022,117 @@ public final class DexOverlayBuilder {
                 if (!(instruction instanceof ReferenceInstruction)) {
                     continue;
                 }
-                Object ref = ((ReferenceInstruction) instruction)
-                        .getReference();
-                if (ref instanceof StringReference) {
-                    text.append(((StringReference) ref).getString())
-                            .append('\n');
-                } else if (ref instanceof MethodReference) {
-                    MethodReference mr = (MethodReference) ref;
-                    text.append(mr.getDefiningClass()).append("->")
-                            .append(mr.getName()).append('(');
-                    for (CharSequence param : mr.getParameterTypes()) {
-                        text.append(param);
-                    }
-                    text.append(')').append(mr.getReturnType())
-                            .append('\n');
-                } else if (ref instanceof FieldReference) {
-                    FieldReference fr = (FieldReference) ref;
-                    text.append(fr.getDefiningClass()).append("->")
-                            .append(fr.getName()).append(':')
-                            .append(fr.getType()).append('\n');
-                } else if (ref instanceof TypeReference) {
-                    text.append(((TypeReference) ref).getType())
-                            .append('\n');
+                appendReference(text,
+                        ((ReferenceInstruction) instruction)
+                                .getReference());
+                if (instruction instanceof DualReferenceInstruction) {
+                    appendReference(text,
+                            ((DualReferenceInstruction) instruction)
+                                    .getReference2());
                 }
             }
         }
         for (String opcode : opcodes) text.append(opcode).append('\n');
-        String result = text.toString();
-        work.classIndexText.put(path, result);
-        return result;
+        return text.toString();
+    }
+
+    /** Every reference kind an instruction can carry, so no type
+     *  that appears in smali text is missing from the index. */
+    private static void appendReference(StringBuilder text,
+                                        Object ref) {
+        if (ref instanceof StringReference) {
+            text.append(((StringReference) ref).getString())
+                    .append('\n');
+        } else if (ref instanceof MethodReference) {
+            MethodReference mr = (MethodReference) ref;
+            text.append(mr.getDefiningClass()).append("->")
+                    .append(mr.getName()).append('(');
+            for (CharSequence param : mr.getParameterTypes()) {
+                text.append(param);
+            }
+            text.append(')').append(mr.getReturnType()).append('\n');
+        } else if (ref instanceof FieldReference) {
+            FieldReference fr = (FieldReference) ref;
+            text.append(fr.getDefiningClass()).append("->")
+                    .append(fr.getName()).append(':')
+                    .append(fr.getType()).append('\n');
+        } else if (ref instanceof TypeReference) {
+            text.append(((TypeReference) ref).getType()).append('\n');
+        } else if (ref instanceof MethodProtoReference) {
+            MethodProtoReference proto = (MethodProtoReference) ref;
+            text.append('(');
+            for (CharSequence param : proto.getParameterTypes()) {
+                text.append(param);
+            }
+            text.append(')').append(proto.getReturnType())
+                    .append('\n');
+        } else if (ref instanceof MethodHandleReference) {
+            appendReference(text, ((MethodHandleReference) ref)
+                    .getMemberReference());
+        } else if (ref instanceof CallSiteReference) {
+            CallSiteReference call = (CallSiteReference) ref;
+            text.append(call.getMethodName()).append('\n');
+            appendReference(text, call.getMethodProto());
+            for (EncodedValue arg : call.getExtraArguments()) {
+                appendEncodedValue(text, arg, 0);
+            }
+        }
+    }
+
+    /** .annotation types/elements (class/field/method/param):
+     *  in smali text, in no instruction reference. */
+    private static void appendAnnotations(StringBuilder text,
+            java.util.Set<? extends Annotation> annotations) {
+        if (annotations == null) return;
+        for (Annotation annotation : annotations) {
+            text.append(".annotation ")
+                    .append(annotation.getType()).append('\n');
+            for (AnnotationElement element
+                    : annotation.getElements()) {
+                text.append(element.getName()).append(' ');
+                appendEncodedValue(text, element.getValue(), 0);
+            }
+        }
+    }
+
+    /** Encoded values recursively: string/type/enum/field/method
+     *  refs and nested annotation/array values all carry types
+     *  or strings that smali text shows. */
+    private static void appendEncodedValue(StringBuilder text,
+                                           EncodedValue value,
+                                           int depth) {
+        if (value == null || depth > 8) return;
+        if (value instanceof StringEncodedValue) {
+            text.append(((StringEncodedValue) value).getValue())
+                    .append('\n');
+        } else if (value instanceof TypeEncodedValue) {
+            text.append(((TypeEncodedValue) value).getValue())
+                    .append('\n');
+        } else if (value instanceof EnumEncodedValue) {
+            appendReference(text,
+                    ((EnumEncodedValue) value).getValue());
+        } else if (value instanceof FieldEncodedValue) {
+            appendReference(text,
+                    ((FieldEncodedValue) value).getValue());
+        } else if (value instanceof MethodEncodedValue) {
+            appendReference(text,
+                    ((MethodEncodedValue) value).getValue());
+        } else if (value instanceof AnnotationEncodedValue) {
+            AnnotationEncodedValue nested =
+                    (AnnotationEncodedValue) value;
+            text.append(".subannotation ")
+                    .append(nested.getType()).append('\n');
+            for (AnnotationElement element : nested.getElements()) {
+                text.append(element.getName()).append(' ');
+                appendEncodedValue(text, element.getValue(),
+                        depth + 1);
+            }
+        } else if (value instanceof ArrayEncodedValue) {
+            for (EncodedValue item
+                    : ((ArrayEncodedValue) value).getValue()) {
+                appendEncodedValue(text, item, depth + 1);
+            }
+        }
     }
 
     private static final Set<String> ANCHOR_STOPWORDS =
@@ -2219,17 +2345,108 @@ public final class DexOverlayBuilder {
             "throw", "monitor-", "array-length", "packed-switch",
             "sparse-switch"};
 
+    /**
+     * Literal runs a regex fragment guarantees verbatim in any
+     * match: escapes of punctuation unescape (example\\.com ->
+     * example.com, \\/ -> /, \\" -> "), character classes and
+     * class escapes (\\d, \\w, ...) break runs, and a char made
+     * optional by ?/*/{0,..} is dropped from its run. Anchoring
+     * on the raw pattern text instead (example\\.com) never
+     * occurs in index text and wrongly dropped every class.
+     */
+    static List<String> literalRuns(String fragment) {
+        List<String> runs = new ArrayList<>();
+        StringBuilder run = new StringBuilder();
+        int i = 0;
+        while (i < fragment.length()) {
+            char c = fragment.charAt(i);
+            if (c == '\\' && i + 1 < fragment.length()) {
+                char e = fragment.charAt(i + 1);
+                if (e == 'n') { run.append('\n'); i += 2; continue; }
+                if (e == 't') { run.append('\t'); i += 2; continue; }
+                if (e == 'r') { run.append('\r'); i += 2; continue; }
+                if (e == 'f') { run.append('\f'); i += 2; continue; }
+                if (e == 'x' && i + 3 < fragment.length()) {
+                    try {
+                        run.append((char) Integer.parseInt(
+                                fragment.substring(i + 2, i + 4), 16));
+                        i += 4;
+                        continue;
+                    } catch (NumberFormatException ignored) {
+                    }
+                }
+                if (e == 'u' && i + 5 < fragment.length()) {
+                    try {
+                        run.append((char) Integer.parseInt(
+                                fragment.substring(i + 2, i + 6), 16));
+                        i += 6;
+                        continue;
+                    } catch (NumberFormatException ignored) {
+                    }
+                }
+                if (Character.isLetterOrDigit(e)) {
+                    // \d \w \s \b \1 ...: not a literal.
+                    if (run.length() > 0) {
+                        runs.add(run.toString());
+                        run.setLength(0);
+                    }
+                    i += 2;
+                    continue;
+                }
+                run.append(e);
+                i += 2;
+                continue;
+            }
+            if (c == '?' || c == '*'
+                    || (c == '{' && fragment.startsWith("{0", i))) {
+                // Previous char optional: not guaranteed.
+                if (run.length() > 0) {
+                    run.setLength(run.length() - 1);
+                }
+                if (run.length() > 0) runs.add(run.toString());
+                run.setLength(0);
+                i++;
+                continue;
+            }
+            if ("+[](){}|^$.".indexOf(c) >= 0) {
+                if (run.length() > 0) {
+                    runs.add(run.toString());
+                    run.setLength(0);
+                }
+                if (c == '[') {
+                    int end = fragment.indexOf(']', i);
+                    i = end < 0 ? fragment.length() : end + 1;
+                } else {
+                    i++;
+                }
+                continue;
+            }
+            run.append(c);
+            i++;
+        }
+        if (run.length() > 0) runs.add(run.toString());
+        return runs;
+    }
+
     /** Anchors from group-free pattern text. */
     private static List<String> extractAnchors(String text) {
         List<String> anchors = new ArrayList<>();
-        Matcher quoted = Pattern.compile("\"([^\"]{3,})\"")
+        Matcher quoted = Pattern.compile(
+                "\"((?:\\\\.|[^\"\\\\]){3,}?)\"")
                 .matcher(text);
-        while (quoted.find()) addAnchor(anchors, quoted.group(1));
+        while (quoted.find()) {
+            for (String run : literalRuns(quoted.group(1))) {
+                addAnchor(anchors, run.trim());
+            }
+        }
+        // Escaped slashes (Landroid\/os\/Bundle;) are the same
+        // type in smali/index text.
+        String unslashed = text.replace("\\/", "/");
         Matcher types = Pattern.compile("L[A-Za-z0-9_$/]+;")
-                .matcher(text);
+                .matcher(unslashed);
         while (types.find()) addAnchor(anchors, types.group());
         Matcher members = Pattern.compile(
-                "->([A-Za-z_$][A-Za-z0-9_$]*)").matcher(text);
+                "->([A-Za-z_$][A-Za-z0-9_$]*)").matcher(unslashed);
         while (members.find()) addAnchor(anchors, members.group(1));
         // Match a call name in pattern text: name\s*\( or name\(
         // (the pattern text itself contains backslash escapes;

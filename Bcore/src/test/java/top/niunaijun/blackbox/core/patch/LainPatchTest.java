@@ -244,6 +244,78 @@ public class LainPatchTest {
     }
 
     @Test
+    public void escapedQuotedAnchorsUnescape() {
+        // example\.com in the regex is example.com in smali and
+        // in the index; anchoring on the raw escape dropped all.
+        LainPatch.Step step = manifestStep(
+                "const-string v0, \"https://example\\.com/path\"",
+                "", true);
+        java.util.List<String> anchors =
+                DexOverlayBuilder.requiredAnchors(step);
+        assertTrue(anchors.toString(),
+                anchors.contains("https://example.com/path"));
+        assertFalse(anchors.toString().contains("\\."));
+        // Escaped slashes in a type descriptor.
+        step = manifestStep(
+                "check-cast v0, Landroid\\/os\\/Bundle;", "", true);
+        assertTrue(DexOverlayBuilder.requiredAnchors(step)
+                .contains("Landroid/os/Bundle;"));
+        // Optional char and class escape break literal runs.
+        assertEquals(java.util.Arrays.asList("exampl", ".com"),
+                DexOverlayBuilder.literalRuns("example?\\.com"));
+        assertEquals(java.util.Arrays.asList("code-", "-end"),
+                DexOverlayBuilder.literalRuns("code-\\d+-end"));
+    }
+
+    @Test
+    public void indexTextCoversAnnotationsAndCatchTypes() {
+        com.android.tools.smali.dexlib2.immutable.ImmutableAnnotation
+                ann = new com.android.tools.smali.dexlib2.immutable
+                .ImmutableAnnotation(1, "Lcom/example/Marker;",
+                java.util.Collections.singleton(
+                new com.android.tools.smali.dexlib2.immutable
+                .ImmutableAnnotationElement("value",
+                new com.android.tools.smali.dexlib2.immutable.value
+                .ImmutableTypeEncodedValue(
+                        "Lcom/example/Target;"))));
+        com.android.tools.smali.dexlib2.immutable
+                .ImmutableMethodImplementation impl =
+                new com.android.tools.smali.dexlib2.immutable
+                .ImmutableMethodImplementation(1,
+                java.util.Collections.emptyList(),
+                java.util.Collections.singletonList(
+                new com.android.tools.smali.dexlib2.immutable
+                .ImmutableTryBlock(0, 1,
+                java.util.Arrays.asList(
+                new com.android.tools.smali.dexlib2.immutable
+                .ImmutableExceptionHandler(
+                        "Ljava/io/IOException;", 1),
+                new com.android.tools.smali.dexlib2.immutable
+                .ImmutableExceptionHandler(null, 2)))),
+                java.util.Collections.emptyList());
+        com.android.tools.smali.dexlib2.immutable.ImmutableMethod
+                method = new com.android.tools.smali.dexlib2
+                .immutable.ImmutableMethod("Lcom/example/A;", "run",
+                java.util.Collections.emptyList(), "V", 1,
+                java.util.Collections.singleton(ann), impl);
+        com.android.tools.smali.dexlib2.immutable.ImmutableClassDef
+                def = new com.android.tools.smali.dexlib2.immutable
+                .ImmutableClassDef("Lcom/example/A;", 1,
+                "Ljava/lang/Object;",
+                java.util.Collections.emptyList(), null,
+                java.util.Collections.singleton(ann),
+                java.util.Collections.emptyList(),
+                java.util.Collections.emptyList(),
+                java.util.Collections.singletonList(method),
+                java.util.Collections.emptyList());
+        String text = DexOverlayBuilder.classIndexText(def);
+        assertTrue(text, text.contains("Lcom/example/Marker;"));
+        assertTrue(text, text.contains("Lcom/example/Target;"));
+        assertTrue(text, text.contains("Ljava/io/IOException;"));
+        assertTrue(text, text.contains(".catchall"));
+    }
+
+    @Test
     public void storeDiffRecordsMetaLauncherRemovalAndRemoved()
             throws Exception {
         String original = "<manifest>\n    <application>\n"
