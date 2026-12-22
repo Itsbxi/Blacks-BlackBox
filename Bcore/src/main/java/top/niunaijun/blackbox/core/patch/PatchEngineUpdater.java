@@ -19,6 +19,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.List;
 import java.util.Properties;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -249,8 +250,22 @@ public final class PatchEngineUpdater {
 
     /** Child-first for patch-package classes except stable host API. */
     private static final class ChildFirstLoader extends DexClassLoader {
+        // Android ClassLoader has no getClassLoadingLock; per-name locks.
+        private final ConcurrentHashMap<String, Object> classLocks =
+                new ConcurrentHashMap<>();
+
         ChildFirstLoader(String dexPath, ClassLoader parent) {
             super(dexPath, null, null, parent);
+        }
+
+        private Object lockFor(String name) {
+            Object lock = classLocks.get(name);
+            if (lock == null) {
+                Object fresh = new Object();
+                lock = classLocks.putIfAbsent(name, fresh);
+                if (lock == null) lock = fresh;
+            }
+            return lock;
         }
 
         @Override
@@ -262,7 +277,7 @@ public final class PatchEngineUpdater {
                             PATCH_PACKAGE + "PatchEngine$")
                     && !name.startsWith(
                             PATCH_PACKAGE + "PatchEngineUpdater")) {
-                synchronized (getClassLoadingLock(name)) {
+                synchronized (lockFor(name)) {
                     Class<?> loaded = findLoadedClass(name);
                     if (loaded == null) {
                         try {
