@@ -2001,7 +2001,8 @@ public final class DexOverlayBuilder {
             // text but in no instruction reference; without them
             // an anchor on the caught type dropped the class.
             try {
-                for (TryBlock tryBlock : impl.getTryBlocks()) {
+                for (TryBlock<? extends ExceptionHandler> tryBlock
+                        : impl.getTryBlocks()) {
                     for (ExceptionHandler handler
                             : tryBlock.getExceptionHandlers()) {
                         if (handler.getExceptionType() == null) {
