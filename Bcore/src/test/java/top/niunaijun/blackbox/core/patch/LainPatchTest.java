@@ -502,9 +502,13 @@ public class LainPatchTest {
                 + "TARGET:\n    smali/.smali\n"
                 + "[/ADD_FILES]\n";
         LainPatch patch = LainPatch.parse(text);
-        // Empty-TARGET block creates no step, only an error note.
-        assertEquals(2, patch.steps.size());
-        assertTrue(patch.errors.toString().contains("empty TARGET"));
+        // Empty-TARGET block defaults to all smali, no error.
+        assertEquals(3, patch.steps.size());
+        assertTrue(patch.errors.toString(),
+                patch.errors.isEmpty());
+        assertEquals(LainPatch.DEFAULT_SMALI_TARGET,
+                patch.steps.get(1).target);
+        assertTrue(patch.steps.get(1).targetDefaulted);
         LainPatch.Step step = patch.steps.get(0);
         assertTrue(step.regex);
         assertTrue(step.match, step.match.contains(
@@ -538,6 +542,76 @@ public class LainPatchTest {
             }
         }
         assertTrue(needs.toString(), resolved);
+    }
+
+    @Test
+    public void emptyTargetDefaultsAndAliasKeys() {
+        // Build-74 screenshot case: one MATCH_REPLACE block had
+        // no TARGET and showed as missing/unsupported while the
+        // other wildcard steps were fine. It must default to
+        // smali*/*.smali; FILE:/PATH: alias targets must parse.
+        String text = "[MATCH_REPLACE]\n"
+                + "MATCH:\n    const/4 v0, 0x0\n"
+                + "REGEX:\n    false\n"
+                + "REPLACE:\n    const/4 v0, 0x1\n"
+                + "[/MATCH_REPLACE]\n"
+                + "[MATCH_REPLACE]\n"
+                + "FILE: smali/com/example/A.smali\n"
+                + "MATCH:\n    nop\n"
+                + "REGEX:\n    false\n"
+                + "REPLACE:\n    return-void\n"
+                + "[/MATCH_REPLACE]\n"
+                + "[MATCH_REPLACE]\n"
+                + "PATH=smali/com/example/B.smali\n"
+                + "MATCH:\n    nop\n"
+                + "REGEX:\n    false\n"
+                + "REPLACE:\n    return-void\n"
+                + "[/MATCH_REPLACE]\n"
+                + "[MATCH_ASSIGN]\n"
+                + "MATCH:\n    \"premium\"(\\w+)\n"
+                + "REGEX:\n    true\n"
+                + "ASSIGN:\n    VAR=${GROUP1}\n"
+                + "[/MATCH_ASSIGN]\n";
+        LainPatch patch = LainPatch.parse(text);
+        assertTrue(patch.errors.toString(), patch.errors.isEmpty());
+        assertEquals(4, patch.steps.size());
+        assertEquals(LainPatch.DEFAULT_SMALI_TARGET,
+                patch.steps.get(0).target);
+        assertTrue(patch.steps.get(0).targetDefaulted);
+        assertEquals("smali/com/example/A.smali",
+                patch.steps.get(1).target);
+        assertFalse(patch.steps.get(1).targetDefaulted);
+        assertEquals("smali/com/example/B.smali",
+                patch.steps.get(2).target);
+        assertEquals(LainPatch.DEFAULT_SMALI_TARGET,
+                patch.steps.get(3).target);
+        assertTrue(patch.steps.get(3).targetDefaulted);
+        // Overlay rule carries the defaulted wildcard target.
+        boolean overlayDefaulted = false;
+        for (LainPatch.Rule rule : patch.rules) {
+            if (rule.kind == LainPatch.Kind.OVERLAY
+                    && LainPatch.DEFAULT_SMALI_TARGET.equals(
+                            rule.overlayTarget)) {
+                overlayDefaulted = true;
+            }
+        }
+        assertTrue(overlayDefaulted);
+        // Needs: guest-checked smali overlay noting the default,
+        // never missing/unsupported for the empty TARGET.
+        java.util.List<PatchNeeds.Need> needs = PatchNeeds.analyze(
+                patch, java.util.Collections.<String>emptyList());
+        assertEquals(PatchNeeds.Kind.SMALI_OVERLAY,
+                needs.get(0).kind);
+        assertEquals(PatchNeeds.Status.GUEST_CHECK,
+                needs.get(0).status);
+        assertTrue(needs.get(0).detail,
+                needs.get(0).detail.contains("defaulted to "
+                        + LainPatch.DEFAULT_SMALI_TARGET));
+        assertTrue(PatchNeeds.summary(needs),
+                PatchNeeds.summary(needs).contains("0 missing"));
+        assertTrue(PatchNeeds.summary(needs),
+                PatchNeeds.summary(needs)
+                        .contains("0 unsupported"));
     }
 
     @Test

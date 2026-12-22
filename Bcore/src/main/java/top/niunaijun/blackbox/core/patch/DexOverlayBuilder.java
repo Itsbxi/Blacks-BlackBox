@@ -112,7 +112,7 @@ public final class DexOverlayBuilder {
      * before manifest meta-data/removal support) are rebuilt instead
      * of silently reused.
      */
-    static final int ENGINE_VERSION = 15;
+    static final int ENGINE_VERSION = 16;
 
     /** Serialises overlay work within this process; the file lock
      *  below serialises it across guest/UI processes. */
@@ -1275,6 +1275,14 @@ public final class DexOverlayBuilder {
         }
         List<String> lines = PatchNeeds.checkGuest(needs, classes,
                 entries);
+        for (LainPatch.Step step : patch.steps) {
+            if (step.targetDefaulted) {
+                work.report.add("  [" + step.type + "] TARGET empty"
+                        + " in patch; defaulted to "
+                        + LainPatch.DEFAULT_SMALI_TARGET
+                        + " (all smali)");
+            }
+        }
         work.report.add("  " + PatchNeeds.summary(needs));
         work.report.addAll(lines);
         Set<LainPatch.Step> skip = PatchNeeds.stepsToSkip(needs);

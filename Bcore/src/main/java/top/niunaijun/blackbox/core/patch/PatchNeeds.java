@@ -254,13 +254,11 @@ public final class PatchNeeds {
                                             Set<String> addedClasses,
                                             List<Need> needs) {
         if (target.isEmpty()) {
-            Need need = new Need(Kind.UNSUPPORTED,
-                    "MATCH_REPLACE with empty TARGET",
-                    Status.MISSING);
-            need.step = step;
-            need.detail = "patch block has no TARGET; step skipped";
-            needs.add(need);
-            return;
+            // Parser normally defaults this; treat a synthetic
+            // empty target the same way instead of unsupported.
+            target = LainPatch.DEFAULT_SMALI_TARGET;
+            step.target = target;
+            step.targetDefaulted = true;
         }
         String path = target.replace('\\', '/');
         if (path.contains("AndroidManifest")) {
@@ -316,6 +314,11 @@ public final class PatchNeeds {
                             + "overlay dex shadowing it"
                     : "wildcard target: engine disassembles the guest "
                             + "dexes and applies to matching classes";
+            if (step.targetDefaulted) {
+                need.detail = "TARGET empty in patch; defaulted to "
+                        + LainPatch.DEFAULT_SMALI_TARGET
+                        + " (all smali); " + need.detail;
+            }
             needs.add(need);
             return;
         }

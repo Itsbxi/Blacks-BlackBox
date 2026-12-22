@@ -141,6 +141,8 @@ public final class LainPatch {
         public boolean extract;
         public String assign = "";
         public String gotoName = "";
+        /** True when TARGET was empty and defaulted to all smali. */
+        public boolean targetDefaulted;
         /** Set only for synthetic universal-patch overlay steps. */
         public UniversalPatch.Need universalNeed;
 
@@ -246,10 +248,26 @@ public final class LainPatch {
                     String key = keyMatcher.group(1)
                             .toUpperCase(Locale.ROOT);
                     String inline = keyMatcher.group(2).trim();
+                    // Some patch writers name the target field
+                    // FILE:/PATH:/etc. instead of TARGET:. Accept
+                    // those aliases, but only before MATCH/REPLACE
+                    // content starts, so a "path: ..." line inside
+                    // a regex/smali value stays content.
+                    if (isTargetAlias(key, section)) {
+                        if (block.containsKey("MATCH")
+                                || block.containsKey("REPLACE")) {
+                            keyLine = false;
+                        } else {
+                            key = "TARGET";
+                        }
+                    }
                     // A line like "MATCH: ..." inside an open
                     // MATCH/REPLACE value is content, not a new
                     // field, when that field is already set.
-                    if (!inline.isEmpty() && block.containsKey(key)
+                    if (!keyLine) {
+                        // Alias key inside MATCH/REPLACE content.
+                    } else if (!inline.isEmpty()
+                            && block.containsKey(key)
                             && ("MATCH".equals(blockKey)
                                     || "REPLACE".equals(blockKey))) {
                         keyLine = false;
@@ -299,10 +317,44 @@ public final class LainPatch {
     }
 
     private static final Pattern BLOCK_KEY = Pattern.compile(
-            "(?i)^(NAME|TARGET|MATCH|REGEX|REPLACE|SOURCE|EXTRACT|ASSIGN|"
-                    + "GOTO|SCRIPT|SMALI_NEEDED|MAIN_CLASS|ENTRANCE|PARAM|"
-                    + "FROM|TO|ACTION)"
+            "(?i)^(NAME|TARGET|TARGETS|TARGET_FILE|TARGET_PATH|FILE|"
+                    + "FILES|FILE_PATH|FILENAME|FILE_NAME|PATH|DEST|"
+                    + "DESTINATION|MATCH|REGEX|REPLACE|SOURCE|EXTRACT|"
+                    + "ASSIGN|GOTO|SCRIPT|SMALI_NEEDED|MAIN_CLASS|"
+                    + "ENTRANCE|PARAM|FROM|TO|ACTION)"
                     + "\\s*[:=]\\s*(.*)$");
+
+    /** Field names some patches use instead of TARGET:. FILE:/
+     *  PATH: only count in match/remove blocks, where the file
+     *  named is the one being edited; in ADD_FILES a FILE: field
+     *  would more likely name the source. */
+    private static boolean isTargetAlias(String key, String section) {
+        switch (key) {
+            case "TARGETS":
+            case "TARGET_FILE":
+            case "TARGET_PATH":
+            case "DEST":
+            case "DESTINATION":
+                return true;
+            case "FILE":
+            case "FILES":
+            case "FILE_PATH":
+            case "FILENAME":
+            case "FILE_NAME":
+            case "PATH":
+                return section.equals("MATCH_REPLACE")
+                        || section.equals("MATCH_ASSIGN")
+                        || section.equals("MATCH_GOTO")
+                        || section.equals("REMOVE_FILES");
+            default:
+                return false;
+        }
+    }
+
+    /** Default target for a MATCH_* block with no TARGET field:
+     *  APK Editor patches that omit it mean "search all smali",
+     *  same as an explicit smali* wildcard. */
+    static final String DEFAULT_SMALI_TARGET = "smali*/*.smali";
 
     private static boolean isRuleBlock(String section) {
         switch (section) {
@@ -399,9 +451,8 @@ public final class LainPatch {
             case "MATCH_REPLACE":
             case "MATCH_ASSIGN":
             case "MATCH_GOTO":
-                if (firstLine(step.target).isEmpty()) {
-                    return "empty TARGET";
-                }
+                // Empty TARGET is defaulted to all smali in
+                // finishBlock, never an error by itself.
                 return step.match.isEmpty() ? "empty MATCH" : null;
             case "LAUNCHER_ACTIVITIES":
             case "ACTIVITIES":
@@ -437,6 +488,18 @@ public final class LainPatch {
         step.extract = "true".equalsIgnoreCase(firstLine(value(block, "EXTRACT")));
         step.assign = value(block, "ASSIGN");
         step.gotoName = firstLine(value(block, "GOTO"));
+        if (firstLine(step.target).isEmpty()
+                && !step.match.isEmpty()
+                && (section.equals("MATCH_REPLACE")
+                        || section.equals("MATCH_ASSIGN")
+                        || section.equals("MATCH_GOTO"))) {
+            // No TARGET (and no FILE:/PATH: alias): the patch
+            // means search every smali class. Default instead
+            // of reporting the rule unsupported; the needs log
+            // and overlay log both note the defaulted target.
+            step.target = DEFAULT_SMALI_TARGET;
+            step.targetDefaulted = true;
+        }
         String invalid = invalidStepReason(section, step);
         if (invalid != null) {
             // Never create a step with an empty target/source:
@@ -456,7 +519,7 @@ public final class LainPatch {
                 + (ruleName.isEmpty() ? "" : " " + ruleName);
         switch (section) {
             case "MATCH_REPLACE":
-                translateMatchReplace(label, block);
+                translateMatchReplace(label, block, step);
                 break;
             case "ADD_FILES": {
                 String source = firstLine(value(block, "SOURCE"));
@@ -649,13 +712,14 @@ public final class LainPatch {
      * message so the user can see exactly what did not apply.
      */
     private void translateMatchReplace(String label,
-                                       Map<String, String> block) {
-        String target = firstLine(value(block, "TARGET"));
-        boolean regex = "true".equalsIgnoreCase(
-                firstLine(value(block, "REGEX")));
-        String match = regex ? value(block, "MATCH")
-                : unescape(value(block, "MATCH"));
-        String replace = unescape(value(block, "REPLACE"));
+                                       Map<String, String> block,
+                                       Step step) {
+        // Use the step's effective fields so an alias target
+        // (FILE:/PATH:) or a defaulted wildcard target reaches
+        // the overlay rule, not just the script step.
+        String target = firstLine(step.target);
+        String match = step.match;
+        String replace = step.replace;
 
         String className = classNameFromSmaliTarget(target);
         MethodSig sig = findMethodSig(replace);
