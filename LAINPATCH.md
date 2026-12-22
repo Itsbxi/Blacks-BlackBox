@@ -312,3 +312,17 @@ chips (All / ✓ Latest blue / Release / Pre-release), and bundle
 cards. Registry loading and each bundle download show a live
 horizontal progress bar with percent and MB (indeterminate when
 the server sends no length) plus Cancel.
+
+## Corrupted patch auto-repair (engine v26)
+
+A saved `patch.txt` that is binary (old zip-as-text imports) no
+longer fails the whole script. On load it is regenerated from the
+pack/bundle bytes themselves or the stored original bundle in
+`files/` (declared Morphe patch names are re-read from bundle
+metadata — `patches-list.json` `packageName` shape included — or
+derived from compiled patch class names, then replaced with the
+Morphe loader's real names on the Patch screen). The corrupt
+original is quarantined as `patch.txt.corrupt-*`, never deleted.
+If nothing can regenerate it, a safe placeholder is written, the
+patch is skipped with a **Re-import patch file** button on the
+Patch screen, and other patches/universals still apply.

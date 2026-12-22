@@ -90,6 +90,14 @@ public final class PatchEngineImpl implements PatchEngine {
             info.id = patchDir == null ? "" : patchDir.getName();
             info.dir = patchDir;
             LainPatch parsed = PatchStore.loadPatch(info);
+            if (info.repairStatus != null
+                    && !info.repairStatus.isEmpty()) {
+                lines.add(info.repairStatus);
+            }
+            if (info.needsReimport) {
+                lines.add("⚠ This patch is skipped until you"
+                        + " re-import it (button below).");
+            }
             for (LainPatch.Rule rule : parsed.rules) {
                 lines.add("✓ " + rule.describe());
             }

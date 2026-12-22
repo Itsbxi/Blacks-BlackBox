@@ -65,6 +65,10 @@ public final class PatchStore {
         public final List<String> declaredPatches = new ArrayList<>();
         /** User-selected compiled patches; empty = bundle defaults. */
         public final List<String> selectedPatches = new ArrayList<>();
+        /** Auto-repair outcome for a corrupted patch.txt, or "". */
+        public String repairStatus = "";
+        /** True when patch.txt was quarantined; user must re-import. */
+        public boolean needsReimport;
     }
 
 
@@ -275,6 +279,9 @@ public final class PatchStore {
         info.errorCount = parseInt(props.getProperty("errorCount"), 0);
         info.importedAt = parseLong(props.getProperty("importedAt"), 0L);
         info.bundleFile = props.getProperty("bundleFile", "");
+        info.repairStatus = props.getProperty("repairStatus", "");
+        info.needsReimport = Boolean.parseBoolean(
+                props.getProperty("needsReimport", "false"));
         for (String name : props.getProperty("declaredPatches", "")
                 .split("\n")) {
             if (!name.trim().isEmpty()) {
@@ -397,7 +404,9 @@ public final class PatchStore {
         // Re-importing the same patch replaces it instead of stacking
         // duplicate enabled copies that double-apply.
         for (PatchInfo existing : list(userId, packageName)) {
-            if (existing.name.equals(displayName)) {
+            // Re-import also clears quarantined corrupted patches.
+            if (existing.name.equals(displayName)
+                    || existing.needsReimport) {
                 deleteRecursively(existing.dir);
             }
         }
@@ -459,7 +468,9 @@ public final class PatchStore {
                         : sourceName)
                 : converted.name;
         for (PatchInfo existing : list(userId, packageName)) {
-            if (existing.name.equals(displayName)) {
+            // Re-import also clears quarantined corrupted patches.
+            if (existing.name.equals(displayName)
+                    || existing.needsReimport) {
                 deleteRecursively(existing.dir);
             }
         }
@@ -681,13 +692,293 @@ public final class PatchStore {
                 .getBytes(StandardCharsets.UTF_8));
     }
 
+    /** Persist real declared patch names (from Morphe loader). */
+    public static void setDeclaredPatches(File patchDir,
+                                          List<String> names) {
+        if (patchDir == null || names == null || names.isEmpty()) {
+            return;
+        }
+        try {
+            Properties props = loadMeta(patchDir);
+            props.setProperty("declaredPatches",
+                    String.join("\n", names));
+            storeMeta(patchDir, props);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static Properties loadMeta(File patchDir) {
+        Properties props = new Properties();
+        File metaFile = new File(patchDir, "meta.properties");
+        if (metaFile.isFile()) {
+            try (InputStream in = new FileInputStream(metaFile)) {
+                props.load(in);
+            } catch (IOException ignored) {
+            }
+        }
+        return props;
+    }
+
+    private static void storeMeta(File patchDir, Properties props)
+            throws IOException {
+        try (FileOutputStream out = new FileOutputStream(
+                new File(patchDir, "meta.properties"))) {
+            props.store(out, "LainPatch");
+        }
+    }
+
+    /** Fill empty info fields from meta (preview passes bare info). */
+    private static void fillFromMeta(PatchInfo info) {
+        if (info == null || info.dir == null) return;
+        Properties props = loadMeta(info.dir);
+        if (info.name == null || info.name.isEmpty()) {
+            info.name = props.getProperty("name", info.dir.getName());
+        }
+        if (info.author == null || info.author.isEmpty()) {
+            info.author = props.getProperty("author", "");
+        }
+        if (info.description == null || info.description.isEmpty()) {
+            info.description = props.getProperty("description", "");
+        }
+        if (info.sourceName == null || info.sourceName.isEmpty()) {
+            info.sourceName = props.getProperty("sourceName", "");
+        }
+        if (info.targetPackage == null
+                || info.targetPackage.isEmpty()) {
+            info.targetPackage =
+                    props.getProperty("targetPackage", "");
+        }
+        if (info.bundleFile == null || info.bundleFile.isEmpty()) {
+            info.bundleFile = props.getProperty("bundleFile", "");
+        }
+        if (info.declaredPatches.isEmpty()) {
+            for (String name : props.getProperty(
+                    "declaredPatches", "").split("\n")) {
+                if (!name.trim().isEmpty()) {
+                    info.declaredPatches.add(name.trim());
+                }
+            }
+        }
+        if (info.repairStatus == null
+                || info.repairStatus.isEmpty()) {
+            info.repairStatus =
+                    props.getProperty("repairStatus", "");
+        }
+        info.needsReimport = info.needsReimport
+                || Boolean.parseBoolean(
+                        props.getProperty("needsReimport", "false"));
+    }
+
+    private static String guestPackageOf(PatchInfo info) {
+        if (info.targetPackage != null
+                && !info.targetPackage.isEmpty()
+                && !"*".equals(info.targetPackage)) {
+            return info.targetPackage;
+        }
+        // dir = lainpatch/<userId>/<package>/<patchId>
+        try {
+            File parent = info.dir.getParentFile();
+            return parent == null ? "" : parent.getName();
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    /**
+     * Auto-repair a corrupted (binary) patch.txt — e.g. an old
+     * zip-as-text import saved the whole pack as patch.txt.
+     * Regenerates from, in order: the binary bytes themselves if
+     * they are a zip pack / Morphe bundle, the stored original
+     * bundle in files/, or any bundle-like file in files/.
+     * If nothing can regenerate it, the binary is quarantined to
+     * patch.txt.corrupt-* and a safe placeholder is written with
+     * needsReimport set, so the patch is skipped with a clear
+     * prompt instead of failing the whole script. Returns the
+     * repaired/placeholder text; never throws for binary input.
+     */
+    private static String repairBinaryPatch(PatchInfo info,
+                                            byte[] corrupt) {
+        String guest = guestPackageOf(info);
+        String regenerated = null;
+        String how = "";
+        RevancedBundle.Converted converted = null;
+        // 1) The corrupt bytes are themselves a pack/bundle.
+        try {
+            if (RevancedBundle.isBundle(corrupt, info.sourceName)) {
+                converted = RevancedBundle.convert(corrupt,
+                        info.sourceName == null
+                                || info.sourceName.isEmpty()
+                                ? "bundle.mpp" : info.sourceName,
+                        guest);
+                regenerated = converted.patchText;
+                how = "regenerated from the bundle saved as patch.txt";
+                // Keep the original bundle for the Morphe runner.
+                String ext = info.sourceName != null
+                        && info.sourceName.toLowerCase(Locale.ROOT)
+                                .endsWith(".rvp") ? ".rvp" : ".mpp";
+                File bundleOut = new File(new File(info.dir, "files"),
+                        "bundle" + ext);
+                bundleOut.getParentFile().mkdirs();
+                writeBytes(bundleOut, corrupt);
+                info.bundleFile = "bundle" + ext;
+            } else if (isZipPack(corrupt)) {
+                regenerated = extractEditorText(corrupt).text;
+                how = "extracted patch.txt from the zip pack saved"
+                        + " as patch.txt";
+            }
+        } catch (Throwable ignored) {
+            regenerated = null;
+        }
+        // 2) Stored original bundle / bundle-like pack file.
+        if (regenerated == null) {
+            List<File> candidates = new ArrayList<>();
+            File stored = bundleFile(info);
+            if (stored != null) candidates.add(stored);
+            File filesDir = new File(info.dir, "files");
+            List<String> packFiles = new ArrayList<>();
+            collectPackFiles(filesDir, "", packFiles);
+            for (String rel : packFiles) {
+                String lower = rel.toLowerCase(Locale.ROOT);
+                if (lower.endsWith(".mpp") || lower.endsWith(".rvp")
+                        || lower.endsWith(".zip")) {
+                    File f = safeChild(filesDir, rel);
+                    if (f != null && f.isFile()
+                            && !candidates.contains(f)) {
+                        candidates.add(f);
+                    }
+                }
+            }
+            for (File candidate : candidates) {
+                try {
+                    byte[] bytes;
+                    try (InputStream in =
+                                 new FileInputStream(candidate)) {
+                        bytes = readAll(in, MAX_PACK_BYTES);
+                    }
+                    if (RevancedBundle.isBundle(bytes,
+                            candidate.getName())) {
+                        converted = RevancedBundle.convert(bytes,
+                                candidate.getName(), guest);
+                        regenerated = converted.patchText;
+                        how = "regenerated from stored bundle "
+                                + candidate.getName();
+                        if (info.bundleFile == null
+                                || info.bundleFile.isEmpty()) {
+                            info.bundleFile = candidate.getName()
+                                    .startsWith("bundle.")
+                                    ? candidate.getName() : "";
+                        }
+                        break;
+                    }
+                    if (isZipPack(bytes)) {
+                        regenerated = extractEditorText(bytes).text;
+                        how = "extracted patch.txt from stored pack "
+                                + candidate.getName();
+                        break;
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+        // Quarantine the corrupt bytes either way (never delete).
+        String quarantineName = "patch.txt.corrupt-"
+                + Long.toString(System.currentTimeMillis(), 36);
+        try {
+            writeBytes(new File(info.dir, quarantineName), corrupt);
+        } catch (Throwable ignored) {
+        }
+        boolean repaired = regenerated != null
+                && !regenerated.trim().isEmpty();
+        String text = repaired ? regenerated
+                : "# LainPatch: this patch.txt was corrupted"
+                        + " (binary content) and could not be"
+                        + " regenerated.\n"
+                        + "# Original quarantined as "
+                        + quarantineName + ".\n"
+                        + "# Re-import the patch file from the"
+                        + " Patch screen to restore it.\n"
+                        + "[NAME]\n" + info.name + "\n";
+        info.needsReimport = !repaired;
+        info.repairStatus = repaired
+                ? "⚠ patch.txt was corrupted (binary); auto-repaired: "
+                        + how + ". Original quarantined as "
+                        + quarantineName + "."
+                : "⚠ patch.txt was corrupted (binary) and could not"
+                        + " be regenerated; quarantined as "
+                        + quarantineName
+                        + ". Tap Re-import patch file to restore it."
+                        + " This patch is skipped; others still apply.";
+        try {
+            writeBytes(new File(info.dir, "patch.txt"),
+                    text.getBytes(StandardCharsets.UTF_8));
+            Properties props = loadMeta(info.dir);
+            props.setProperty("repairStatus", info.repairStatus);
+            props.setProperty("needsReimport",
+                    String.valueOf(info.needsReimport));
+            if (info.bundleFile != null
+                    && !info.bundleFile.isEmpty()) {
+                props.setProperty("bundleFile", info.bundleFile);
+            }
+            if (converted != null) {
+                if (!converted.patches.isEmpty()) {
+                    info.declaredPatches.clear();
+                    info.declaredPatches.addAll(converted.patches);
+                    props.setProperty("declaredPatches",
+                            String.join("\n", converted.patches));
+                }
+                info.description = converted.patches.size()
+                        + " declared patch(es), "
+                        + converted.translatedSteps
+                        + " translated step(s), compiled patches run"
+                        + " via embedded Morphe Patcher at overlay"
+                        + " build"
+                        + (converted.explanation.isEmpty() ? ""
+                                : ": " + converted.explanation);
+                props.setProperty("description", info.description);
+                if (info.author == null || info.author.isEmpty()) {
+                    info.author = converted.author;
+                    props.setProperty("author", info.author);
+                }
+            }
+            LainPatch parsed = LainPatch.parse(text);
+            info.ruleCount = parsed.rules.size();
+            props.setProperty("ruleCount",
+                    String.valueOf(parsed.rules.size()));
+            storeMeta(info.dir, props);
+        } catch (Throwable t) {
+            Log.w(TAG, "Patch auto-repair write failed", t);
+        }
+        Log.w(TAG, "Patch '" + info.name + "': " + info.repairStatus);
+        return text;
+    }
+
     public static LainPatch loadPatch(PatchInfo info) throws IOException {
+        fillFromMeta(info);
         File patchFile = new File(info.dir, "patch.txt");
         byte[] bytes;
         try (InputStream in = new FileInputStream(patchFile)) {
-            bytes = readAll(in, MAX_PATCH_TEXT_BYTES);
+            // Read up to pack size: a corrupted patch.txt may be a
+            // whole zip/bundle saved as text, which repair needs.
+            bytes = readAll(in, MAX_PACK_BYTES);
         }
-        return LainPatch.parse(decodeTextImport(bytes, "Saved patch.txt"));
+        String text;
+        try {
+            if (bytes.length > MAX_PATCH_TEXT_BYTES) {
+                throw new IOException("Saved patch.txt is too large"
+                        + " (binary content?)");
+            }
+            text = decodeTextImport(bytes, "Saved patch.txt");
+            // A previously quarantined placeholder stays flagged
+            // until the user re-imports a real patch file.
+            if (!info.needsReimport
+                    && info.repairStatus != null
+                    && info.repairStatus.contains("auto-repaired")) {
+                // Keep the repair note visible in preview/log.
+            }
+        } catch (IOException binary) {
+            text = repairBinaryPatch(info, bytes);
+        }
+        return LainPatch.parse(text);
     }
 
     public static void setEnabled(int userId, String packageName,

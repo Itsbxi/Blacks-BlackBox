@@ -9,8 +9,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
@@ -76,9 +74,7 @@ public final class RevancedBundle {
         try {
             for (String entry : entryNames(bytes)) {
                 String base = base(entry).toLowerCase(Locale.ROOT);
-                if (base.equals("patches.json")
-                        || base.equals("patches-list.json")
-                        || base.equals("patches-bundle.json")) {
+                if (isMetadataName(base)) {
                     return true;
                 }
             }
@@ -118,6 +114,7 @@ public final class RevancedBundle {
             throws IOException {
         Converted out = new Converted();
         String metadataJson = null;
+        List<String> metadataJsons = new ArrayList<>();
         String embeddedPatchText = null;
         List<String> extensionDexes = new ArrayList<>();
         List<String> resourceFiles = new ArrayList<>();
@@ -141,10 +138,17 @@ public final class RevancedBundle {
                 }
                 String lower = name.toLowerCase(Locale.ROOT);
                 String base = base(lower);
-                if (base.equals("patches.json")
-                        || base.equals("patches-list.json")) {
-                    metadataJson = new String(data,
+                if (isMetadataName(base)) {
+                    String json = new String(data,
                             StandardCharsets.UTF_8);
+                    // Prefer patches-list/patches.json over bundle
+                    // download metadata when both are present.
+                    if (metadataJson == null
+                            || base.contains("list")
+                            || base.equals("patches.json")) {
+                        metadataJson = json;
+                    }
+                    metadataJsons.add(json);
                     out.files.put(name, data);
                 } else if (base.equals("patch.txt")) {
                     embeddedPatchText = PatchStore.decodeTextImport(
@@ -186,8 +190,14 @@ public final class RevancedBundle {
             }
         }
 
-        if (metadataJson != null) {
-            parseMetadata(metadataJson, out);
+        for (String json : metadataJsons) {
+            parseMetadata(json, out);
+        }
+        if (out.patches.isEmpty() && hasCompiledPatches) {
+            // Many .mpp bundles carry no patches-list.json inside
+            // (it lives in the source repo); derive display names
+            // from compiled patch class names in the dex.
+            out.patches.addAll(patchNamesFromDex(compiledDexes));
         }
         String bundleKind = sourceName != null
                 && sourceName.toLowerCase(Locale.ROOT).endsWith(".mpp")
@@ -316,7 +326,7 @@ public final class RevancedBundle {
                 .append(" fingerprint-string hint(s)\n");
         List<String> names = out.patches.isEmpty()
                 ? java.util.Collections.singletonList(
-                        "(unnamed compiled patch)")
+                        "(compiled patch; name not in bundle metadata — open Patch screen after import for Morphe loader names)")
                 : out.patches;
         for (String patch : names) {
             String universal = universalEquivalent(patch);
@@ -458,56 +468,346 @@ public final class RevancedBundle {
         return out.toByteArray();
     }
 
-    // ---- Metadata (tiny tolerant JSON field extraction) ----------
-    // patches.json shape (ReVanced/Morphe): array of objects with
-    // name, description, use, compatiblePackages[{name, versions}]
-    // or compatiblePackages as strings; patches-list.json wraps it
-    // as {patches: [...]} / {version, patches:[...]}. We only need
-    // names + compatible package names, so extract those fields
-    // without a JSON dependency (unit tests run on plain JVM).
+    // ---- Metadata (tolerant JSON extraction) --------------------
+    // Shapes seen in the wild:
+    //  patches.json:      [{name, description, use,
+    //                       compatiblePackages:[{name: pkg, versions}]}]
+    //  patches-list.json: {version, patches:[{name, description,
+    //                       default, category, compatiblePackages:
+    //                       [{packageName, name: "YouTube", targets}],
+    //                       options:[{key, title}]}]}
+    //  patches-bundle.json: {version, download_url, ...} (no names)
+    // A tiny JSON parser walks the real structure so compatible
+    // app names / option titles are never mistaken for patches.
+
+    private static boolean isMetadataName(String base) {
+        return base.equals("patches.json")
+                || base.equals("patches-list.json")
+                || base.equals("patches-bundle.json")
+                || base.equals("patch-list.json")
+                || base.equals("patches_list.json")
+                || base.equals("bundle.json")
+                || base.equals("metadata.json");
+    }
 
     private static void parseMetadata(String json, Converted out) {
-        // Patch names: "name": "..." but compatiblePackages entries
-        // also use "name" for the package. Split roughly by patch
-        // objects: names that look like packages go to compatible.
-        Matcher names = Pattern.compile(
-                "\"name\"\\s*:\\s*\"([^\"]+)\"").matcher(json);
-        while (names.find()) {
-            String value = unescape(names.group(1)).trim();
-            if (value.isEmpty()) continue;
-            if (looksLikePackage(value)) {
-                if (!out.compatiblePackages.contains(value)) {
-                    out.compatiblePackages.add(value);
+        Object root;
+        try {
+            root = new JsonParser(json).parseValue();
+        } catch (Throwable t) {
+            return;
+        }
+        List<Object> patchObjects = new ArrayList<>();
+        collectPatchObjects(root, patchObjects);
+        for (Object item : patchObjects) {
+            if (!(item instanceof Map)) continue;
+            Map<?, ?> patch = (Map<?, ?>) item;
+            Object name = patch.get("name");
+            if (name == null) name = patch.get("patchName");
+            if (name == null) name = patch.get("title");
+            if (name instanceof String) {
+                String value = ((String) name).trim();
+                if (!value.isEmpty() && !looksLikePackage(value)
+                        && !out.patches.contains(value)) {
+                    out.patches.add(value);
                 }
-            } else if (!out.patches.contains(value)) {
-                out.patches.add(value);
+            }
+            Object compat = patch.get("compatiblePackages");
+            if (compat == null) compat = patch.get("compatibility");
+            collectCompatible(compat, out);
+        }
+        // Root-level compatible list (some bundle metadata).
+        if (root instanceof Map) {
+            collectCompatible(
+                    ((Map<?, ?>) root).get("compatiblePackages"), out);
+        }
+    }
+
+    private static void collectPatchObjects(Object node,
+                                            List<Object> out) {
+        if (node instanceof List) {
+            for (Object item : (List<?>) node) {
+                if (item instanceof Map) {
+                    Map<?, ?> map = (Map<?, ?>) item;
+                    if (map.containsKey("name")
+                            || map.containsKey("patchName")
+                            || map.containsKey("compatiblePackages")
+                            || map.containsKey("compatibility")) {
+                        out.add(item);
+                    } else {
+                        collectPatchObjects(item, out);
+                    }
+                }
+            }
+        } else if (node instanceof Map) {
+            Map<?, ?> map = (Map<?, ?>) node;
+            Object patches = map.get("patches");
+            if (patches != null) {
+                collectPatchObjects(patches, out);
+            } else if (map.containsKey("name")
+                    && (map.containsKey("description")
+                    || map.containsKey("compatiblePackages")
+                    || map.containsKey("compatibility")
+                    || map.containsKey("default")
+                    || map.containsKey("use"))) {
+                out.add(node);
             }
         }
-        Matcher compat = Pattern.compile(
-                "\"compatiblePackages\"\\s*:\\s*\\[([^\\]]*)\\]")
-                .matcher(json);
-        while (compat.find()) {
-            Matcher strings = Pattern.compile("\"([^\"]+)\"")
-                    .matcher(compat.group(1));
-            while (strings.find()) {
-                String value = unescape(strings.group(1)).trim();
+    }
+
+    private static void collectCompatible(Object compat,
+                                          Converted out) {
+        if (compat instanceof List) {
+            for (Object item : (List<?>) compat) {
+                collectCompatible(item, out);
+            }
+        } else if (compat instanceof Map) {
+            Map<?, ?> map = (Map<?, ?>) compat;
+            Object pkg = map.get("packageName");
+            if (pkg == null) pkg = map.get("package");
+            if (pkg == null) {
+                Object name = map.get("name");
+                if (name instanceof String
+                        && looksLikePackage((String) name)) {
+                    pkg = name;
+                }
+            }
+            if (pkg instanceof String) {
+                String value = ((String) pkg).trim();
                 if (looksLikePackage(value)
                         && !out.compatiblePackages.contains(value)) {
                     out.compatiblePackages.add(value);
                 }
             }
+        } else if (compat instanceof String) {
+            String value = ((String) compat).trim();
+            if (looksLikePackage(value)
+                    && !out.compatiblePackages.contains(value)) {
+                out.compatiblePackages.add(value);
+            }
         }
-        // A patch named like a package would be misfiled above;
-        // acceptable for a listing, and compatible list is the
-        // safety-relevant one.
     }
 
     private static boolean looksLikePackage(String value) {
-        return value.matches("[a-z][a-z0-9_]*(\\.[a-z0-9_]+){2,}");
+        return value != null && value.matches(
+                "[a-z][a-z0-9_]*(\\.[a-z0-9_]+){2,}");
     }
 
-    private static String unescape(String value) {
-        return value.replace("\\\"", "\"").replace("\\\\", "\\")
-                .replace("\\/", "/").replace("\\n", " ");
+    /**
+     * Display names from compiled patch classes, e.g.
+     * Lapp/.../HideAdsPatch; -> "Hide ads". Selection matching in
+     * the runner is normalized, and the Patch screen replaces
+     * these with the Morphe loader's real names when available.
+     */
+    static List<String> patchNamesFromDex(List<byte[]> dexes) {
+        List<String> names = new ArrayList<>();
+        for (byte[] dex : dexes) {
+            for (String value : dexStrings(dex)) {
+                if (!value.startsWith("L") || !value.endsWith(";")
+                        || value.contains("$")) {
+                    continue;
+                }
+                String simple = value.substring(
+                        value.lastIndexOf('/') + 1,
+                        value.length() - 1);
+                if (!simple.endsWith("Patch")
+                        || simple.length() <= "Patch".length()) {
+                    continue;
+                }
+                String lower = simple.toLowerCase(Locale.ROOT);
+                if (lower.contains("abstract")
+                        || lower.contains("base")
+                        || lower.contains("shared")
+                        || lower.contains("library")
+                        || lower.contains("util")
+                        || lower.contains("fingerprint")
+                        || lower.equals("patch")
+                        || lower.equals("bytecodepatch")
+                        || lower.equals("resourcepatch")
+                        || lower.equals("rawresourcepatch")) {
+                    continue;
+                }
+                String display = humanize(simple.substring(0,
+                        simple.length() - "Patch".length()));
+                if (!display.isEmpty() && !names.contains(display)) {
+                    names.add(display);
+                }
+                if (names.size() >= 200) return names;
+            }
+        }
+        java.util.Collections.sort(names);
+        return names;
+    }
+
+    private static String humanize(String camel) {
+        String spaced = camel
+                .replaceAll("(?<=[a-z0-9])(?=[A-Z])", " ")
+                .replaceAll("(?<=[A-Z])(?=[A-Z][a-z])", " ")
+                .replace('_', ' ').trim();
+        if (spaced.isEmpty()) return "";
+        // Sentence case, keeping acronyms (e.g. "Hide ADS" -> ads
+        // only when the whole word is not a known acronym length).
+        String[] words = spaced.split(" ");
+        StringBuilder out = new StringBuilder();
+        for (int i = 0; i < words.length; i++) {
+            String word = words[i];
+            if (i == 0) {
+                out.append(Character.toUpperCase(word.charAt(0)));
+                if (word.length() > 1) {
+                    out.append(word.substring(1));
+                }
+            } else if (word.length() <= 3
+                    && word.equals(word.toUpperCase(Locale.ROOT))) {
+                out.append(' ').append(word);
+            } else {
+                out.append(' ')
+                        .append(Character.toLowerCase(word.charAt(0)));
+                if (word.length() > 1) {
+                    out.append(word.substring(1));
+                }
+            }
+        }
+        return out.toString();
+    }
+
+    /** Minimal JSON parser: Map/List/String/Boolean/Double/null. */
+    private static final class JsonParser {
+        private final String text;
+        private int pos;
+
+        JsonParser(String text) {
+            this.text = text == null ? "" : text;
+        }
+
+        Object parseValue() {
+            skipWs();
+            Object value = readValue();
+            return value;
+        }
+
+        private void skipWs() {
+            while (pos < text.length()
+                    && Character.isWhitespace(text.charAt(pos))) {
+                pos++;
+            }
+        }
+
+        private Object readValue() {
+            skipWs();
+            if (pos >= text.length()) return null;
+            char c = text.charAt(pos);
+            if (c == '{') return readObject();
+            if (c == '[') return readArray();
+            if (c == '"') return readString();
+            if (text.startsWith("true", pos)) {
+                pos += 4;
+                return Boolean.TRUE;
+            }
+            if (text.startsWith("false", pos)) {
+                pos += 5;
+                return Boolean.FALSE;
+            }
+            if (text.startsWith("null", pos)) {
+                pos += 4;
+                return null;
+            }
+            int start = pos;
+            while (pos < text.length()
+                    && "-+0123456789.eE".indexOf(text.charAt(pos)) >= 0) {
+                pos++;
+            }
+            try {
+                return Double.parseDouble(text.substring(start, pos));
+            } catch (NumberFormatException e) {
+                return null;
+            }
+        }
+
+        private Map<String, Object> readObject() {
+            Map<String, Object> map = new LinkedHashMap<>();
+            pos++; // {
+            skipWs();
+            if (pos < text.length() && text.charAt(pos) == '}') {
+                pos++;
+                return map;
+            }
+            while (pos < text.length()) {
+                skipWs();
+                String key = readString();
+                skipWs();
+                if (pos < text.length() && text.charAt(pos) == ':') {
+                    pos++;
+                }
+                map.put(key, readValue());
+                skipWs();
+                if (pos < text.length() && text.charAt(pos) == ',') {
+                    pos++;
+                } else {
+                    if (pos < text.length()
+                            && text.charAt(pos) == '}') pos++;
+                    break;
+                }
+            }
+            return map;
+        }
+
+        private List<Object> readArray() {
+            List<Object> list = new ArrayList<>();
+            pos++; // [
+            skipWs();
+            if (pos < text.length() && text.charAt(pos) == ']') {
+                pos++;
+                return list;
+            }
+            while (pos < text.length()) {
+                list.add(readValue());
+                skipWs();
+                if (pos < text.length() && text.charAt(pos) == ',') {
+                    pos++;
+                } else {
+                    if (pos < text.length()
+                            && text.charAt(pos) == ']') pos++;
+                    break;
+                }
+            }
+            return list;
+        }
+
+        private String readString() {
+            if (pos >= text.length() || text.charAt(pos) != '"') {
+                return "";
+            }
+            pos++;
+            StringBuilder out = new StringBuilder();
+            while (pos < text.length()) {
+                char c = text.charAt(pos++);
+                if (c == '"') break;
+                if (c == '\\' && pos < text.length()) {
+                    char esc = text.charAt(pos++);
+                    switch (esc) {
+                        case 'n': out.append('\n'); break;
+                        case 't': out.append('\t'); break;
+                        case 'r': out.append('\r'); break;
+                        case 'b': out.append('\b'); break;
+                        case 'f': out.append('\f'); break;
+                        case 'u':
+                            if (pos + 4 <= text.length()) {
+                                try {
+                                    out.append((char) Integer.parseInt(
+                                            text.substring(pos, pos + 4),
+                                            16));
+                                } catch (NumberFormatException ignored) {
+                                }
+                                pos += 4;
+                            }
+                            break;
+                        default: out.append(esc); break;
+                    }
+                } else {
+                    out.append(c);
+                }
+            }
+            return out.toString();
+        }
     }
 }

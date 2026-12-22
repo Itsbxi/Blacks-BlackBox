@@ -115,7 +115,7 @@ public final class DexOverlayBuilder {
      * before manifest meta-data/removal support) are rebuilt instead
      * of silently reused.
      */
-    static final int ENGINE_VERSION = 25;
+    static final int ENGINE_VERSION = 26;
 
     /** Serialises overlay work within this process; the file lock
      *  below serialises it across guest/UI processes. */
@@ -375,11 +375,27 @@ public final class DexOverlayBuilder {
             } catch (Throwable ignored) {
             }
             List<PatchSteps> patches = new ArrayList<>();
+            List<String> loadNotes = new ArrayList<>();
             int stepCount = 0;
             for (PatchStore.PatchInfo patchInfo
                     : PatchStore.list(userId, packageName)) {
                 if (!patchInfo.enabled) continue;
-                LainPatch patch = PatchStore.loadPatch(patchInfo);
+                LainPatch patch;
+                try {
+                    patch = PatchStore.loadPatch(patchInfo);
+                } catch (Throwable t) {
+                    // One broken patch must not fail the whole
+                    // script / block the other patches.
+                    loadNotes.add("Patch '" + patchInfo.name
+                            + "' skipped: cannot load ("
+                            + t.getMessage() + ")");
+                    continue;
+                }
+                if (patchInfo.repairStatus != null
+                        && !patchInfo.repairStatus.isEmpty()) {
+                    loadNotes.add("Patch '" + patchInfo.name + "': "
+                            + patchInfo.repairStatus);
+                }
                 if (patch.steps.isEmpty()) continue;
                 PatchSteps entry = new PatchSteps();
                 entry.info = patchInfo;
@@ -438,7 +454,18 @@ public final class DexOverlayBuilder {
                 patches.add(entry);
                 stepCount += scriptSteps.size();
             }
-            if (patches.isEmpty()) return;
+            if (patches.isEmpty()) {
+                if (!loadNotes.isEmpty()) {
+                    report.add("[" + new java.util.Date()
+                            + "] LainPatch for " + packageName
+                            + " (user " + userId + "), engine v"
+                            + ENGINE_VERSION);
+                    report.addAll(loadNotes);
+                    report.add("No overlay steps to build; other"
+                            + " patches/universals are unaffected.");
+                }
+                return;
+            }
             progressReset("Starting overlay build");
             CANCEL_REQUESTED.set(false);
             BUILDING.set(true);
@@ -448,6 +475,7 @@ public final class DexOverlayBuilder {
                     + userId + "): " + stepCount + " step(s) from "
                     + patches.size() + " patch(es), engine v"
                     + ENGINE_VERSION);
+            report.addAll(loadNotes);
             for (String error : script.errors) {
                 report.add("engine-script error: " + error);
             }

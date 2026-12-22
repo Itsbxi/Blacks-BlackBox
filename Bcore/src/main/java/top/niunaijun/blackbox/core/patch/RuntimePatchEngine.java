@@ -164,6 +164,10 @@ public final class RuntimePatchEngine {
                 report.add("Patch '" + info.name + "'"
                         + (info.author.isEmpty() ? "" : " by " + info.author)
                         + ": " + patch.rules.size() + " rule(s)");
+                if (info.repairStatus != null
+                        && !info.repairStatus.isEmpty()) {
+                    report.add("  " + info.repairStatus);
+                }
                 for (String unsupported : patch.unsupported) {
                     report.add("  unsupported: " + unsupported);
                 }

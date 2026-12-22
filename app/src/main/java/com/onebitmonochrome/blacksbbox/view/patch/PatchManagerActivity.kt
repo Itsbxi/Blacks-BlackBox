@@ -262,8 +262,34 @@ class PatchManagerActivity : BaseActivity() {
         val rootEnabled = VirtualRootManager.isEnabledSafe(userId, packageName)
         val universalEnabled =
             PatchStore.enabledUniversalPatches(userId, packageName).toSet()
-        val patches = PatchStore.list(userId, packageName).map { info ->
-            val lines = previewLines(info)
+        val patches = PatchStore.list(userId, packageName).map { listed ->
+            val lines = previewLines(listed)
+            // Preview may auto-repair a corrupted patch.txt and
+            // update meta (declared patches, needsReimport):
+            // re-read so the row shows the repaired state.
+            var info = PatchStore.list(userId, packageName)
+                .firstOrNull { it.id == listed.id } ?: listed
+            // Real compiled-patch names from the Morphe loader
+            // (bundle metadata often has none inside the .mpp).
+            val bundle = PatchStore.bundleFile(info)
+            if (bundle != null) {
+                try {
+                    val realNames = MorphePatcherRunner
+                        .loadPatchNames(bundle)
+                    if (realNames.isNotEmpty() &&
+                        realNames != info.declaredPatches
+                    ) {
+                        PatchStore.setDeclaredPatches(
+                            info.dir, realNames
+                        )
+                        info = PatchStore.list(userId, packageName)
+                            .firstOrNull { it.id == listed.id }
+                            ?: info
+                    }
+                } catch (t: Exception) {
+                    // Keep metadata/dex-derived names.
+                }
+            }
             LoadedPatch(
                 info,
                 lines.filter { !it.startsWith(ADD_FILE_PREFIX) },
@@ -910,6 +936,23 @@ class PatchManagerActivity : BaseActivity() {
                     }
                 })
             }
+        }
+
+        if (info.needsReimport) {
+            row.addView(Button(this).apply {
+                text = "↻ Re-import patch file"
+                setOnClickListener {
+                    importPatch.launch(
+                        arrayOf("application/zip", "text/plain", "*/*")
+                    )
+                }
+            })
+            row.addView(textView(
+                "patch.txt was corrupted and quarantined. " +
+                    "Pick the original patch/bundle file to " +
+                    "restore this patch; other patches still apply.",
+                12f, bottomPad = 6, startPad = 8
+            ))
         }
 
         val actions = LinearLayout(this).apply {

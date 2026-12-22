@@ -366,6 +366,13 @@ class EngineEditorActivity : BaseActivity() {
             val text = withContext(Dispatchers.IO) {
                 if (target.second.isFile) {
                     try {
+                        if (!target.third) {
+                            // Auto-repair a corrupted binary
+                            // patch.txt before showing it.
+                            val info = PatchStore.PatchInfo()
+                            info.dir = target.second.parentFile
+                            PatchStore.loadPatch(info)
+                        }
                         PatchStore.decodeTextImport(
                             target.second.readBytes(), target.first
                         )

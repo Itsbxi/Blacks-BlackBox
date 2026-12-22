@@ -103,7 +103,13 @@ object MorphePatcherRunner : MorpheBridge.Runner {
             all.filter { it.default }.toSet()
                 .ifEmpty { all }
         } else {
-            all.filter { it.name in selectedPatches }.toSet()
+            // Names may come from dex class-name derivation
+            // ("Hide ads") vs the loader's real name ("Hide Ads"):
+            // match normalized so selection still works.
+            fun norm(name: String?) = name.orEmpty().lowercase()
+                .replace(Regex("[^a-z0-9]"), "")
+            val wanted = selectedPatches.map { norm(it) }.toSet()
+            all.filter { norm(it.name) in wanted }.toSet()
         }
         if (selected.isEmpty()) {
             throw IllegalStateException(

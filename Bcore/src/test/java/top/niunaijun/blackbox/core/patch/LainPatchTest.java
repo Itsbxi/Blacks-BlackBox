@@ -1316,4 +1316,136 @@ public class LainPatchTest {
         assertTrue(bundle.subtitle().contains(
                 "https://github.com/KyVexo/farotv-patches"));
     }
+
+    @Test
+    public void corruptedPatchAutoRepairAndQuarantine()
+            throws Exception {
+        // Bundle saved as patch.txt (zip-as-text): regenerates.
+        java.io.ByteArrayOutputStream bos =
+                new java.io.ByteArrayOutputStream();
+        java.util.zip.ZipOutputStream zip =
+                new java.util.zip.ZipOutputStream(bos);
+        zip.putNextEntry(new java.util.zip.ZipEntry(
+                "patches-list.json"));
+        zip.write(("{\"version\":\"0.8.0\",\"patches\":[{"
+                + "\"name\":\"Hide ads\",\"description\":\"x\","
+                + "\"default\":true,\"compatiblePackages\":[{"
+                + "\"packageName\":\"com.zhiliaoapp.musically\","
+                + "\"name\":\"TikTok\",\"targets\":[]}]}]}")
+                .getBytes("UTF-8"));
+        zip.closeEntry();
+        zip.putNextEntry(new java.util.zip.ZipEntry("classes.dex"));
+        zip.write(new byte[]{0x64, 0x65, 0x78, 0x0a});
+        zip.closeEntry();
+        zip.close();
+        java.io.File dir = java.nio.file.Files.createTempDirectory(
+                "lainpatch-repair").toFile();
+        java.io.File patchDir = new java.io.File(dir,
+                "0/com.zhiliaoapp.musically/patches-0-8-0-dev-1");
+        patchDir.mkdirs();
+        java.nio.file.Files.write(
+                new java.io.File(patchDir, "patch.txt").toPath(),
+                bos.toByteArray());
+        java.util.Properties props = new java.util.Properties();
+        props.setProperty("name", "patches-0.8.0-dev.1");
+        props.setProperty("author", "Morphe bundle");
+        props.setProperty("sourceName", "patches-0.8.0-dev.1.mpp");
+        try (java.io.FileOutputStream out =
+                     new java.io.FileOutputStream(
+                             new java.io.File(patchDir,
+                                     "meta.properties"))) {
+            props.store(out, "test");
+        }
+        PatchStore.PatchInfo info = new PatchStore.PatchInfo();
+        info.dir = patchDir;
+        info.name = "patches-0.8.0-dev.1";
+        LainPatch repaired = PatchStore.loadPatch(info);
+        assertFalse(info.needsReimport);
+        assertTrue(info.repairStatus, info.repairStatus
+                .contains("auto-repaired"));
+        assertTrue(info.declaredPatches.toString(),
+                info.declaredPatches.contains("Hide ads"));
+        assertEquals("bundle.mpp", info.bundleFile);
+        assertTrue(new java.io.File(patchDir,
+                "files/bundle.mpp").isFile());
+        String text = new String(java.nio.file.Files.readAllBytes(
+                new java.io.File(patchDir, "patch.txt").toPath()),
+                "UTF-8");
+        assertTrue(text, text.contains("Hide ads"));
+        assertTrue(repaired.steps.size() >= 1);
+        boolean quarantined = false;
+        for (java.io.File f : patchDir.listFiles()) {
+            if (f.getName().startsWith("patch.txt.corrupt-")) {
+                quarantined = true;
+            }
+        }
+        assertTrue(quarantined);
+
+        // Binary with no bundle/pack to regenerate from:
+        // quarantined placeholder, needsReimport, no throw.
+        java.io.File dir2 = new java.io.File(dir,
+                "0/com.example.app/broken");
+        dir2.mkdirs();
+        java.nio.file.Files.write(
+                new java.io.File(dir2, "patch.txt").toPath(),
+                new byte[]{0x7F, 'E', 'L', 'F', 0, 1, (byte) 0xFF});
+        PatchStore.PatchInfo info2 = new PatchStore.PatchInfo();
+        info2.dir = dir2;
+        info2.name = "broken";
+        LainPatch placeholder = PatchStore.loadPatch(info2);
+        assertTrue(info2.needsReimport);
+        assertTrue(info2.repairStatus, info2.repairStatus
+                .contains("Re-import"));
+        assertTrue(placeholder.steps.isEmpty());
+        // Second load (placeholder text) stays flagged.
+        PatchStore.PatchInfo info3 = new PatchStore.PatchInfo();
+        info3.dir = dir2;
+        PatchStore.loadPatch(info3);
+        assertTrue(info3.needsReimport);
+    }
+
+    @Test
+    public void morpheNamesFromDexClasses() throws Exception {
+        // Minimal dex string table with patch class descriptors.
+        String[] strings = {
+                "Lapp/morphe/patches/HideAdsPatch;",
+                "Lapp/morphe/patches/SponsorBlockPatch;",
+                "Lapp/morphe/patches/shared/BasePatch;",
+                "Ljava/lang/String;"};
+        java.io.ByteArrayOutputStream dex =
+                new java.io.ByteArrayOutputStream();
+        byte[] header = new byte[0x70];
+        header[0] = 'd'; header[1] = 'e'; header[2] = 'x';
+        header[3] = '\n';
+        int stringIdsOff = 0x70;
+        int dataOff = stringIdsOff + strings.length * 4;
+        putLe32(header, 0x38, strings.length);
+        putLe32(header, 0x3c, stringIdsOff);
+        dex.write(header);
+        java.io.ByteArrayOutputStream data =
+                new java.io.ByteArrayOutputStream();
+        for (String value : strings) {
+            byte[] id = new byte[4];
+            putLe32(id, 0, dataOff + data.size());
+            dex.write(id);
+            data.write(value.length());
+            data.write(value.getBytes("UTF-8"));
+            data.write(0);
+        }
+        dex.write(data.toByteArray());
+        java.util.List<String> names = RevancedBundle
+                .patchNamesFromDex(java.util.Collections
+                        .singletonList(dex.toByteArray()));
+        assertTrue(names.toString(), names.contains("Hide ads"));
+        assertTrue(names.toString(),
+                names.contains("Sponsor block"));
+        assertEquals(2, names.size());
+    }
+
+    private static void putLe32(byte[] out, int offset, int value) {
+        out[offset] = (byte) value;
+        out[offset + 1] = (byte) (value >> 8);
+        out[offset + 2] = (byte) (value >> 16);
+        out[offset + 3] = (byte) (value >> 24);
+    }
 }
