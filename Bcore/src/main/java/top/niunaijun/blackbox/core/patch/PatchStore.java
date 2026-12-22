@@ -9,6 +9,9 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -56,6 +59,136 @@ public final class PatchStore {
         public int errorCount;
         public long importedAt;
         public File dir;
+    }
+
+
+    /** Result of decoding a file picked in the Engine Editor. */
+    public static final class EditorImport {
+        public final String text;
+        public final boolean fromZipPack;
+        public final List<String> packFiles;
+
+        EditorImport(String text, boolean fromZipPack,
+                     List<String> packFiles) {
+            this.text = text;
+            this.fromZipPack = fromZipPack;
+            this.packFiles = packFiles;
+        }
+    }
+
+    /** True for a real zip container (local header / empty / spanned). */
+    public static boolean isZipPack(byte[] bytes) {
+        return bytes != null && bytes.length >= 4
+                && bytes[0] == 'P' && bytes[1] == 'K'
+                && ((bytes[2] == 3 && bytes[3] == 4)
+                || (bytes[2] == 5 && bytes[3] == 6)
+                || (bytes[2] == 7 && bytes[3] == 8));
+    }
+
+    /**
+     * Strictly decode imported text. Binary content (a zip picked
+     * as text, an image, a dex, ...) is rejected with a clear
+     * error instead of being loaded into the editor as garbage
+     * replacement characters and later parsed as an empty patch.
+     */
+    public static String decodeTextImport(byte[] bytes, String what)
+            throws IOException {
+        if (bytes == null || bytes.length == 0) {
+            throw new IOException(what + " is empty");
+        }
+        if (isZipPack(bytes)) {
+            throw new IOException(what + " is a zip pack, not text");
+        }
+        String text;
+        try {
+            text = StandardCharsets.UTF_8.newDecoder()
+                    .onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT)
+                    .decode(ByteBuffer.wrap(bytes)).toString();
+        } catch (CharacterCodingException e) {
+            throw new IOException(what + " is not text (binary content); "
+                    + "pick a patch .zip pack or a plain .txt file");
+        }
+        if (text.startsWith("\uFEFF")) text = text.substring(1);
+        int controls = 0;
+        int replacements = 0;
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c == '\uFFFD') replacements++;
+            if ((c < 0x20 && c != '\n' && c != '\r' && c != '\t')
+                    || c == 0x7F) {
+                controls++;
+            }
+        }
+        if (controls > 0 || replacements > Math.max(4, text.length() / 100)) {
+            throw new IOException(what + " is not text (binary content); "
+                    + "pick a patch .zip pack or a plain .txt file");
+        }
+        return text;
+    }
+
+    /** Same binary guard for text already in the editor. */
+    public static void requireText(String text, String what)
+            throws IOException {
+        if (text == null || text.trim().isEmpty()) return;
+        decodeTextImport(text.getBytes(StandardCharsets.UTF_8), what);
+        if (text.trim().startsWith("PK\u0003\u0004")) {
+            throw new IOException(what + " looks like a zip pack, not text");
+        }
+    }
+
+    /**
+     * Decode a file picked in the Engine Editor: a zip / APK
+     * Editor pack yields its patch.txt plus the pack file list;
+     * anything else must be plain text or it is rejected.
+     */
+    public static EditorImport extractEditorText(byte[] bytes)
+            throws IOException {
+        if (!isZipPack(bytes)) {
+            return new EditorImport(
+                    decodeTextImport(bytes, "Imported file"), false,
+                    Collections.<String>emptyList());
+        }
+        String patchText = null;
+        int patchDepth = Integer.MAX_VALUE;
+        List<String> packFiles = new ArrayList<>();
+        long total = 0;
+        int count = 0;
+        try (ZipInputStream zip = new ZipInputStream(
+                new ByteArrayInputStream(bytes))) {
+            ZipEntry entry;
+            while ((entry = zip.getNextEntry()) != null) {
+                if (entry.isDirectory()) continue;
+                if (++count > 512) {
+                    throw new IOException("Patch pack has too many files");
+                }
+                String name = entry.getName().replace('\\', '/');
+                byte[] entryBytes = readAll(zip, MAX_PACK_BYTES);
+                total += entryBytes.length;
+                if (total > MAX_PACK_BYTES) {
+                    throw new IOException(
+                            "Patch pack is too large when unpacked");
+                }
+                String base = name.substring(name.lastIndexOf('/') + 1);
+                int depth = name.length() - name.replace("/", "").length();
+                if (base.equalsIgnoreCase("patch.txt")
+                        && depth < patchDepth) {
+                    if (entryBytes.length > MAX_PATCH_TEXT_BYTES) {
+                        throw new IOException("patch.txt is too large");
+                    }
+                    patchText = decodeTextImport(entryBytes, "patch.txt");
+                    patchDepth = depth;
+                } else {
+                    packFiles.add(name);
+                }
+            }
+        }
+        if (patchText == null) {
+            throw new IOException("No patch.txt found in the zip pack "
+                    + "(files: " + packFiles + ")");
+        }
+        Collections.sort(packFiles);
+        return new EditorImport(patchText, true, packFiles);
     }
 
     private PatchStore() {
@@ -158,7 +291,7 @@ public final class PatchStore {
         String patchText = null;
         List<String[]> extraFiles = new ArrayList<>(); // name, base64-less raw marker
         List<byte[]> extraBytes = new ArrayList<>();
-        if (all.length >= 2 && all[0] == 'P' && all[1] == 'K') {
+        if (isZipPack(all)) {
             try (ZipInputStream zip = new ZipInputStream(
                     new ByteArrayInputStream(all))) {
                 ZipEntry entry;
@@ -184,7 +317,7 @@ public final class PatchStore {
                         if (bytes.length > MAX_PATCH_TEXT_BYTES) {
                             throw new IOException("patch.txt is too large");
                         }
-                        patchText = new String(bytes, StandardCharsets.UTF_8);
+                        patchText = decodeTextImport(bytes, "patch.txt");
                     } else {
                         extraFiles.add(new String[]{entryName});
                         extraBytes.add(bytes);
@@ -198,7 +331,7 @@ public final class PatchStore {
             if (all.length > MAX_PATCH_TEXT_BYTES) {
                 throw new IOException("Patch file is too large");
             }
-            patchText = new String(all, StandardCharsets.UTF_8);
+            patchText = decodeTextImport(all, "Patch file");
         }
 
         if (patchText.trim().isEmpty()) {
@@ -304,7 +437,7 @@ public final class PatchStore {
         try (InputStream in = new FileInputStream(patchFile)) {
             bytes = readAll(in, MAX_PATCH_TEXT_BYTES);
         }
-        return LainPatch.parse(new String(bytes, StandardCharsets.UTF_8));
+        return LainPatch.parse(decodeTextImport(bytes, "Saved patch.txt"));
     }
 
     public static void setEnabled(int userId, String packageName,

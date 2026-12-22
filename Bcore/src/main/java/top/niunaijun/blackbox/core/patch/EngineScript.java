@@ -149,6 +149,13 @@ public final class EngineScript {
     public static Script parse(String text) {
         Script script = new Script();
         script.text = text == null ? "" : text;
+        try {
+            PatchStore.requireText(script.text, "Engine script");
+        } catch (Exception e) {
+            script.errors.add(e.getMessage()
+                    + " — Reset restores the bundled template");
+            return script;
+        }
         List<Token> tokens;
         try {
             tokens = tokenize(script.text, script.errors);

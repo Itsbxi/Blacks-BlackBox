@@ -6,6 +6,7 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.net.Uri
 import android.os.Bundle
+import android.provider.OpenableColumns
 import android.text.Editable
 import android.text.Spannable
 import android.text.TextWatcher
@@ -23,7 +24,10 @@ import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.lifecycle.lifecycleScope
 import com.onebitmonochrome.blacksbbox.view.base.BaseActivity
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.InputStream
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -54,6 +58,8 @@ class EngineEditorActivity : BaseActivity() {
     private var targets: List<Triple<String, File, Boolean>> = emptyList()
     private var currentTarget = 0
     private var highlighting = false
+    private var pendingStatus: String? = null
+    private var loadGeneration = 0
 
     private val exportFile = registerForActivityResult(
         ActivityResultContracts.CreateDocument("text/plain")
@@ -80,16 +86,85 @@ class EngineEditorActivity : BaseActivity() {
         if (uri == null) return@registerForActivityResult
         lifecycleScope.launch {
             try {
-                val text = withContext(Dispatchers.IO) {
+                val name = queryDisplayName(uri) ?: "patch.txt"
+                // Read bytes first: a zip / APK Editor pack must
+                // never be decoded as text into the editor.
+                val bytes = withContext(Dispatchers.IO) {
                     contentResolver.openInputStream(uri)?.use { input ->
-                        input.readBytes().toString(Charsets.UTF_8)
+                        readCapped(input, 20L * 1024 * 1024)
                     } ?: throw IllegalStateException("cannot open file")
                 }
-                setEditorText(text)
-                status.text = "Imported — Validate, then Save / Apply"
+                val extracted = withContext(Dispatchers.IO) {
+                    PatchStore.extractEditorText(bytes)
+                }
+                if (!extracted.fromZipPack) {
+                    setEditorText(extracted.text)
+                    status.text = "Imported $name — Validate, " +
+                        "then Save / Apply"
+                    return@launch
+                }
+                // Zip pack: import it properly so its extra files
+                // (smali, assets, ...) are kept, then edit the
+                // extracted patch.txt as that patch's target.
+                val filesLine = if (extracted.packFiles.isEmpty()) {
+                    "no extra files"
+                } else {
+                    "pack files: " +
+                        extracted.packFiles.joinToString(", ")
+                }
+                try {
+                    val info = withContext(Dispatchers.IO) {
+                        PatchStore.importPatch(
+                            ByteArrayInputStream(bytes), name,
+                            userId, packageName
+                        )
+                    }
+                    pendingStatus = "Imported zip pack ${info.name}: " +
+                        "patch.txt extracted, $filesLine. " +
+                        "Validate, then Save / Apply"
+                    loadTargets(info.id)
+                } catch (t: Exception) {
+                    setEditorText(extracted.text)
+                    status.text = "Zip pack: patch.txt extracted " +
+                        "($filesLine) but pack not imported: " +
+                        "${t.message}. Showing patch.txt only — " +
+                        "do not Save over the engine script."
+                }
             } catch (t: Exception) {
+                status.text = "✗ import rejected: ${t.message}"
                 toast("Import failed: ${t.message}")
             }
+        }
+    }
+
+    private fun readCapped(input: InputStream, maxBytes: Long): ByteArray {
+        val out = ByteArrayOutputStream()
+        val buffer = ByteArray(8192)
+        var total = 0L
+        while (true) {
+            val read = input.read(buffer)
+            if (read == -1) break
+            total += read
+            if (total > maxBytes) {
+                throw IllegalStateException(
+                    "file too large (limit ${maxBytes / (1024 * 1024)} MB)"
+                )
+            }
+            out.write(buffer, 0, read)
+        }
+        return out.toByteArray()
+    }
+
+    private fun queryDisplayName(uri: Uri): String? {
+        return try {
+            contentResolver.query(
+                uri, arrayOf(OpenableColumns.DISPLAY_NAME),
+                null, null, null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) cursor.getString(0) else null
+            }
+        } catch (t: Exception) {
+            null
         }
     }
 
@@ -198,7 +273,7 @@ class EngineEditorActivity : BaseActivity() {
         loadTargets()
     }
 
-    private fun loadTargets() {
+    private fun loadTargets(selectPatchId: String? = null) {
         lifecycleScope.launch {
             val loaded = withContext(Dispatchers.IO) {
                 val list = ArrayList<Triple<String, File, Boolean>>()
@@ -246,17 +321,44 @@ class EngineEditorActivity : BaseActivity() {
                     ) = Unit
                 }
             )
-            currentTarget = 0
+            val selectIndex = if (selectPatchId == null) {
+                0
+            } else {
+                loaded.indexOfFirst {
+                    !it.third && it.second.parentFile?.name == selectPatchId
+                }.takeIf { it >= 0 } ?: 0
+            }
+            currentTarget = selectIndex
+            if (selectIndex != 0) {
+                targetSpinner.setSelection(selectIndex)
+            }
             loadCurrent()
         }
     }
 
     private fun loadCurrent() {
         val target = targets.getOrNull(currentTarget) ?: return
+        val generation = ++loadGeneration
         lifecycleScope.launch {
+            var loadError: String? = null
             val text = withContext(Dispatchers.IO) {
                 if (target.second.isFile) {
-                    target.second.readText(Charsets.UTF_8)
+                    try {
+                        PatchStore.decodeTextImport(
+                            target.second.readBytes(), target.first
+                        )
+                    } catch (t: Exception) {
+                        // A binary file saved by an older build
+                        // must not come back as editor garbage.
+                        loadError = t.message
+                        if (target.third) {
+                            PatchEngineUpdater
+                                .engine(this@EngineEditorActivity)
+                                .defaultScript()
+                        } else {
+                            ""
+                        }
+                    }
                 } else if (target.third) {
                     PatchEngineUpdater.engine(this@EngineEditorActivity)
                         .defaultScript()
@@ -264,10 +366,21 @@ class EngineEditorActivity : BaseActivity() {
                     ""
                 }
             }
+            if (generation != loadGeneration) return@launch
             setEditorText(text)
-            status.text = PatchEngineUpdater.describe(
-                this@EngineEditorActivity
-            ) + " · editing ${target.first}"
+            val pending = pendingStatus
+            pendingStatus = null
+            status.text = when {
+                loadError != null ->
+                    "✗ saved ${target.first} rejected: $loadError. " +
+                        "Showing " +
+                        (if (target.third) "bundled template" else "empty") +
+                        " — Save / Apply or Reset to replace it."
+                pending != null -> pending
+                else -> PatchEngineUpdater.describe(
+                    this@EngineEditorActivity
+                ) + " · editing ${target.first}"
+            }
         }
     }
 
@@ -278,32 +391,41 @@ class EngineEditorActivity : BaseActivity() {
         editor.text?.let { highlight(it) }
     }
 
+    /** Real-parser validation lines for either target kind. */
+    private fun validationLines(
+        target: Triple<String, File, Boolean>, text: String
+    ): List<String> {
+        try {
+            PatchStore.requireText(text, target.first)
+        } catch (t: Exception) {
+            return listOf("✗ ${t.message}")
+        }
+        val engine = PatchEngineUpdater.engine(this@EngineEditorActivity)
+        return if (target.third) {
+            engine.validateScript(text)
+        } else {
+            val tmp = File(cacheDir, "patch-validate")
+            tmp.mkdirs()
+            File(tmp, "patch.txt").writeText(text, Charsets.UTF_8)
+            val preview = engine.previewLines(tmp)
+            val errors = preview.filter {
+                it.startsWith("✗") &&
+                    !it.contains("need unsupported")
+            }
+            if (errors.isEmpty()) {
+                listOf("✓ patch.txt OK") + preview
+            } else {
+                errors + preview
+            }
+        }
+    }
+
     private fun validate() {
         val target = targets.getOrNull(currentTarget) ?: return
         val text = editor.text.toString()
         lifecycleScope.launch {
             val lines = withContext(Dispatchers.IO) {
-                val engine = PatchEngineUpdater.engine(
-                    this@EngineEditorActivity
-                )
-                if (target.third) {
-                    engine.validateScript(text)
-                } else {
-                    // Validate patch.txt through the real parser by
-                    // previewing a temp copy of the patch dir shape.
-                    val tmp = File(cacheDir, "patch-validate")
-                    tmp.mkdirs()
-                    File(tmp, "patch.txt").writeText(
-                        text, Charsets.UTF_8
-                    )
-                    val preview = engine.previewLines(tmp)
-                    val errors = preview.filter { it.startsWith("✗") }
-                    if (errors.isEmpty()) {
-                        listOf("✓ patch.txt OK") + preview
-                    } else {
-                        errors + preview
-                    }
-                }
+                validationLines(target, text)
             }
             status.text = lines.joinToString("\n")
         }
@@ -315,16 +437,10 @@ class EngineEditorActivity : BaseActivity() {
         lifecycleScope.launch {
             try {
                 val lines = withContext(Dispatchers.IO) {
-                    val engine = PatchEngineUpdater.engine(
-                        this@EngineEditorActivity
-                    )
-                    val validation = if (target.third) {
-                        engine.validateScript(text)
-                    } else {
-                        emptyList()
-                    }
+                    val validation = validationLines(target, text)
                     if (validation.any { it.startsWith("✗") }) {
-                        return@withContext validation
+                        return@withContext validation +
+                            "✗ not saved"
                     }
                     target.second.parentFile?.mkdirs()
                     target.second.writeText(text, Charsets.UTF_8)
@@ -334,7 +450,7 @@ class EngineEditorActivity : BaseActivity() {
                     )
                 }
                 status.text = lines.joinToString("\n")
-                toast("Saved")
+                if (lines.none { it.startsWith("✗") }) toast("Saved")
             } catch (t: Exception) {
                 status.text = "✗ save failed: ${t.message}"
             }

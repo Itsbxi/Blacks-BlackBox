@@ -950,4 +950,67 @@ public class LainPatchTest {
                 needs.get(0).status);
         assertTrue(PatchNeeds.stepsToSkip(needs).isEmpty());
     }
+
+    @Test
+    public void editorImportExtractsZipAndRejectsBinary()
+            throws Exception {
+        java.io.ByteArrayOutputStream zipBytes =
+                new java.io.ByteArrayOutputStream();
+        java.util.zip.ZipOutputStream zip =
+                new java.util.zip.ZipOutputStream(zipBytes);
+        zip.putNextEntry(new java.util.zip.ZipEntry(
+                "FirstRunModDialog.smali"));
+        zip.write(".class public LFirstRunModDialog;\n"
+                .getBytes("UTF-8"));
+        zip.closeEntry();
+        zip.putNextEntry(new java.util.zip.ZipEntry("patch.txt"));
+        zip.write(("[PACKAGE]\ncom.example.app\n"
+                + "[LAUNCHER_ACTIVITIES]\nMATCH:\n    x\n"
+                + "REPLACE:\n    y\n").getBytes("UTF-8"));
+        zip.closeEntry();
+        zip.putNextEntry(new java.util.zip.ZipEntry("frSplash.png"));
+        zip.write(new byte[]{(byte) 0x89, 'P', 'N', 'G', 0, 1, 2});
+        zip.closeEntry();
+        zip.close();
+
+        assertTrue(PatchStore.isZipPack(zipBytes.toByteArray()));
+        PatchStore.EditorImport imported =
+                PatchStore.extractEditorText(zipBytes.toByteArray());
+        assertTrue(imported.fromZipPack);
+        assertTrue(imported.text, imported.text.contains("[PACKAGE]"));
+        assertEquals(2, imported.packFiles.size());
+        assertTrue(imported.packFiles.toString(),
+                imported.packFiles.contains("FirstRunModDialog.smali"));
+        assertTrue(imported.packFiles.contains("frSplash.png"));
+
+        // The screenshot bug: zip bytes must never decode as text.
+        boolean rejected = false;
+        try {
+            PatchStore.decodeTextImport(
+                    zipBytes.toByteArray(), "Engine script");
+        } catch (java.io.IOException e) {
+            rejected = e.getMessage().contains("zip pack");
+        }
+        assertTrue(rejected);
+
+        // Other binary (invalid UTF-8 / NULs) is rejected too.
+        rejected = false;
+        try {
+            PatchStore.extractEditorText(
+                    new byte[]{0x7F, 'E', 'L', 'F', 0, 1, (byte) 0xFF});
+        } catch (java.io.IOException e) {
+            rejected = e.getMessage().contains("binary");
+        }
+        assertTrue(rejected);
+
+        // Plain text still imports as-is; empty script is valid.
+        PatchStore.EditorImport plain = PatchStore.extractEditorText(
+                "log(\"hi\");\n".getBytes("UTF-8"));
+        assertFalse(plain.fromZipPack);
+        assertEquals("log(\"hi\");\n", plain.text);
+        PatchStore.requireText("", "Engine script");
+        assertTrue(EngineScript.validate(
+                new String(zipBytes.toByteArray(), "ISO-8859-1"))
+                .get(0).startsWith("✗"));
+    }
 }
