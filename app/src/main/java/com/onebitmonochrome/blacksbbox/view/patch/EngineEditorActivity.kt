@@ -220,7 +220,7 @@ class EngineEditorActivity : BaseActivity() {
             }
             targets = loaded
             targetSpinner.adapter = ArrayAdapter(
-                this,
+                this@EngineEditorActivity,
                 android.R.layout.simple_spinner_dropdown_item,
                 loaded.map { it.first }
             )

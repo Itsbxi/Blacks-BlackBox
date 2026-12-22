@@ -388,13 +388,14 @@ class PatchManagerActivity : BaseActivity() {
                     if (overlayBuilding) {
                         // Cooperative: lands between files/steps, or
                         // after the current dex disassembly.
-                        PatchEngineUpdater.engine(this).requestCancelBuild()
+                        PatchEngineUpdater.engine(this@PatchManagerActivity)
+                            .requestCancelBuild()
                         isEnabled = false
                         text = "Cancelling…"
                         buildStatusView?.text =
                             "Cancelling… (finishes current dex first)"
                         buildPercentView?.text =
-                            "${PatchEngineUpdater.engine(this).progress().percent}% — cancelling…"
+                            "${PatchEngineUpdater.engine(this@PatchManagerActivity).progress().percent}% — cancelling…"
                         return@setOnClickListener
                     }
                     overlayBuilding = true
