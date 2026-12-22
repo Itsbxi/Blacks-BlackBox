@@ -1181,7 +1181,7 @@ public final class DexOverlayBuilder {
                         cacheDir, work.overlayEntries, manifestOut,
                         new MorpheOverlay.Host() {
                             @Override public void log(String line) {
-                                progress(work, line);
+                                DexOverlayBuilder.progress(work, line);
                             }
                             @Override public void progress(
                                     String phase, int percent) {
@@ -1265,22 +1265,9 @@ public final class DexOverlayBuilder {
                     "Assembling overlay dex (" + inputs.size()
                             + " classes)");
             cacheDir.mkdirs();
-            // Morphe patched dex first (full guest replacements);
-        // LainPatch overlay.dex injected after it wins on overlap.
-        File morpheDexDir = new File(cacheDir, "morphe-dex");
-        File[] morpheDex = morpheDexDir.listFiles();
-        if (morpheDex != null) {
-            Arrays.sort(morpheDex);
-            for (File dex : morpheDex) {
-                if (dex.getName().endsWith(".dex")) {
-                    RuntimePatchEngine.injectDexFile(context, loader, dex);
-                    report.add("Morphe patched dex prepended: "
-                            + dex.getName() + " (" + dex.length()
-                            + " bytes)");
-                }
-            }
-        }
-        File overlayDex = new File(cacheDir, "overlay.dex");
+            // Morphe patched dex (cacheDir/morphe-dex) is injected
+            // at install time, ahead of this overlay.dex.
+            File overlayDex = new File(cacheDir, "overlay.dex");
             SmaliOptions options = new SmaliOptions();
             options.outputDexFile = overlayDex.getAbsolutePath();
             options.apiLevel = 28;
