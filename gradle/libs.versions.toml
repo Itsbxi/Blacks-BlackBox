@@ -6,7 +6,11 @@ espressoCore = "3.6.1"
 appcompat = "1.7.0"
 material = "1.12.0"
 constraintlayout = "2.2.0"
-kotlin = "1.9.23"
+# 2.4.21 to match Morphe Patcher 2.9.0's kotlin-stdlib 2.4.21 /
+# coroutines 1.10.2 metadata (run #89: compiler 1.9.23 cannot read
+# metadata version 2.4.0). Downgrading stdlib instead would break
+# Morphe at runtime.
+kotlin = "2.4.21"
 coreKtx = "1.15.0"
 
 [libraries]
