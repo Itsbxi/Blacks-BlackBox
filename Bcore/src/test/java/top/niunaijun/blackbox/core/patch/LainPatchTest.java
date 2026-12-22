@@ -615,6 +615,87 @@ public class LainPatchTest {
     }
 
     @Test
+    public void emptyMatchVariantsParse() {
+        // Build-79 screenshot: one MATCH_REPLACE showed
+        // "skipped: empty MATCH" unsupported. Variants that must
+        // parse instead: pattern in REGEX:, FIND:/WITH: keys,
+        // FROM:/TO:, bare shorthand, [FIND_REPLACE] section,
+        // value after blank lines, empty MATCH = whole file.
+        String text = "[MATCH_REPLACE]\n"
+                + "TARGET: smali*/*.smali\n"
+                + "REGEX: \\.method public isPremium\\(\\)Z\n"
+                + "REPLACE: .method public isPremium()Z\\n"
+                + "    const/4 v0, 0x1\\n    return v0\\n"
+                + ".end method\n"
+                + "[/MATCH_REPLACE]\n"
+                + "[MATCH_REPLACE]\n"
+                + "TARGET: smali/com/example/A.smali\n"
+                + "FIND: const/4 v0, 0x0\n"
+                + "WITH: const/4 v0, 0x1\n"
+                + "[/MATCH_REPLACE]\n"
+                + "[FIND_REPLACE]\n"
+                + "TARGET: smali/com/example/B.smali\n"
+                + "FROM: nop\n"
+                + "TO: return-void\n"
+                + "[/FIND_REPLACE]\n"
+                + "[MATCH_REPLACE]\n"
+                + "TARGET: smali*/*.smali\n"
+                + "const/4 v1, 0x0 -> const/4 v1, 0x1\n"
+                + "[/MATCH_REPLACE]\n"
+                + "[MATCH_REPLACE]\n"
+                + "TARGET: smali/com/example/C.smali\n"
+                + "MATCH:\n\n\n    invoke-virtual {p0}, "
+                + "Lcom/example/C;->load()V\n"
+                + "REPLACE:\n    nop\n"
+                + "[/MATCH_REPLACE]\n"
+                + "[MATCH_REPLACE]\n"
+                + "TARGET: res/layout/main.xml\n"
+                + "REPLACE: <LinearLayout />\n"
+                + "[/MATCH_REPLACE]\n"
+                + "[MATCH_REPLACE]\n"
+                + "NAME: labelOnly\n"
+                + "[/MATCH_REPLACE]\n";
+        LainPatch patch = LainPatch.parse(text);
+        assertTrue(patch.errors.toString(), patch.errors.isEmpty());
+        assertEquals(7, patch.steps.size());
+        // REGEX: holds the pattern.
+        assertTrue(patch.steps.get(0).regex);
+        assertTrue(patch.steps.get(0).match,
+                patch.steps.get(0).match.contains("isPremium"));
+        // FIND:/WITH: aliases.
+        assertEquals("const/4 v0, 0x0", patch.steps.get(1).match);
+        assertEquals("const/4 v0, 0x1",
+                patch.steps.get(1).replace);
+        // [FIND_REPLACE] + FROM:/TO:.
+        assertEquals("MATCH_REPLACE", patch.steps.get(2).type);
+        assertEquals("nop", patch.steps.get(2).match);
+        assertEquals("return-void", patch.steps.get(2).replace);
+        // Bare shorthand.
+        assertEquals("const/4 v1, 0x0", patch.steps.get(3).match);
+        assertEquals("const/4 v1, 0x1",
+                patch.steps.get(3).replace);
+        // Value after blank lines.
+        assertTrue(patch.steps.get(4).match,
+                patch.steps.get(4).match.contains("invoke-virtual"));
+        // Empty MATCH + concrete target = whole-file replace.
+        assertTrue(patch.steps.get(5).matchWholeFile);
+        assertTrue(patch.steps.get(5).regex);
+        DexOverlayBuilder.ApplyResult whole =
+                DexOverlayBuilder.applyMatchReplace(
+                        "<OldLayout>text</OldLayout>",
+                        patch.steps.get(5));
+        assertEquals(1, whole.count);
+        assertEquals("<LinearLayout />", whole.text);
+        // Name-only block is a label, not an error.
+        assertEquals("DUMMY", patch.steps.get(6).type);
+        // Needs: nothing missing/unsupported for these.
+        java.util.List<PatchNeeds.Need> needs = PatchNeeds.analyze(
+                patch, java.util.Collections.<String>emptyList());
+        assertTrue(PatchNeeds.summary(needs),
+                PatchNeeds.summary(needs).contains("0 unsupported"));
+    }
+
+    @Test
     public void overlayProgressPercentMonotonic() {
         assertEquals(0, DexOverlayBuilder.percentFor(0, 1000, 0));
         assertEquals(25, DexOverlayBuilder.percentFor(250, 1000, 0));

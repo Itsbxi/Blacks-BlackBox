@@ -143,6 +143,9 @@ public final class LainPatch {
         public String gotoName = "";
         /** True when TARGET was empty and defaulted to all smali. */
         public boolean targetDefaulted;
+        /** True when MATCH was empty and the step replaces the
+         *  whole target file with REPLACE. */
+        public boolean matchWholeFile;
         /** Set only for synthetic universal-patch overlay steps. */
         public UniversalPatch.Need universalNeed;
 
@@ -205,8 +208,8 @@ public final class LainPatch {
                     && line.length() > 2
                     && isKnownSection(line.substring(1,
                             line.length() - 1).trim())) {
-                String tag = line.substring(1, line.length() - 1).trim()
-                        .toUpperCase(Locale.ROOT);
+                String tag = normalizeSection(line.substring(1,
+                        line.length() - 1).trim());
                 if (tag.startsWith("/")) {
                     if (block != null) {
                         patch.finishBlock(section, block);
@@ -245,48 +248,92 @@ public final class LainPatch {
                 Matcher keyMatcher = BLOCK_KEY.matcher(line);
                 boolean keyLine = keyMatcher.matches();
                 if (keyLine) {
-                    String key = keyMatcher.group(1)
-                            .toUpperCase(Locale.ROOT);
+                    String rawKey = keyMatcher.group(1)
+                            .toUpperCase(Locale.ROOT)
+                            .replace(' ', '_').replace('-', '_');
                     String inline = keyMatcher.group(2).trim();
                     // Some patch writers name the target field
                     // FILE:/PATH:/etc. instead of TARGET:. Accept
                     // those aliases, but only before MATCH/REPLACE
                     // content starts, so a "path: ..." line inside
                     // a regex/smali value stays content.
-                    if (isTargetAlias(key, section)) {
-                        if (block.containsKey("MATCH")
-                                || block.containsKey("REPLACE")) {
+                    String key;
+                    if (isTargetAlias(rawKey, section)) {
+                        if (hasContent(block, "MATCH")
+                                || hasContent(block, "REPLACE")) {
                             keyLine = false;
+                            key = rawKey;
                         } else {
                             key = "TARGET";
                         }
-                    }
-                    // A line like "MATCH: ..." inside an open
-                    // MATCH/REPLACE value is content, not a new
-                    // field, when that field is already set.
-                    if (!keyLine) {
-                        // Alias key inside MATCH/REPLACE content.
-                    } else if (!inline.isEmpty()
-                            && block.containsKey(key)
-                            && ("MATCH".equals(blockKey)
-                                    || "REPLACE".equals(blockKey))) {
-                        keyLine = false;
                     } else {
+                        // FIND:/SEARCH:/PATTERN:/FROM: are MATCH,
+                        // WITH:/NEW:/AFTER:/TO: are REPLACE, etc.
+                        key = canonicalKey(rawKey, section);
+                    }
+                    // A key-looking line inside an open
+                    // MATCH/REPLACE value is content, not a new
+                    // field, when that field already has content
+                    // (e.g. "find: ..." inside a regex). A field
+                    // not yet set (REPLACE: after MATCH:, REGEX:
+                    // after either) still starts a new field.
+                    if (keyLine
+                            && ("MATCH".equals(blockKey)
+                                    || "REPLACE".equals(blockKey))
+                            && hasContent(block, blockKey)
+                            && hasContent(block, key)) {
+                        keyLine = false;
+                    }
+                    if (keyLine) {
                         blockKey = key;
+                        // Create the entry even with no inline
+                        // value, so a value starting on a later
+                        // line (after blank lines) is collected.
+                        if (!block.containsKey(blockKey)) {
+                            block.put(blockKey, "");
+                        }
                         if (!inline.isEmpty()) {
                             appendBlockValue(block, blockKey, inline);
                         }
                     }
                 }
-                if (!keyLine && blockKey != null) {
+                if (!keyLine && blockKey != null
+                        && ("TARGET".equals(blockKey)
+                                || "NAME".equals(blockKey))
+                        && hasContent(block, blockKey)
+                        && (section.equals("MATCH_REPLACE")
+                                || section.equals("MATCH_ASSIGN")
+                                || section.equals("MATCH_GOTO"))) {
+                    // TARGET:/NAME: are single-line fields; a
+                    // following non-key line is bare shorthand,
+                    // not a continuation of the path.
+                    blockKey = "_BARE";
+                    appendBlockValue(block, blockKey,
+                            rawLine.replaceAll("\\s+$", ""));
+                } else if (!keyLine && blockKey != null) {
                     // Preserve indentation/backslashes verbatim:
                     // regexes and literal smali blocks depend on
                     // both. value() trims the outer edges only.
                     appendBlockValue(block, blockKey,
                             rawLine.replaceAll("\\s+$", ""));
                 } else if (!keyLine) {
-                    // One-line runtime rule inside a rule section.
-                    patch.parseRuleLine(line);
+                    if (isRuntimeRuleLine(line)) {
+                        patch.parseRuleLine(line);
+                    } else if (section.equals("MATCH_REPLACE")
+                            || section.equals("MATCH_ASSIGN")
+                            || section.equals("MATCH_GOTO")
+                            || section.equals("LAUNCHER_ACTIVITIES")
+                            || section.equals("ACTIVITIES")) {
+                        // Bare shorthand: pattern lines with no
+                        // MATCH: key, optionally split from the
+                        // replacement by a -> / => line.
+                        blockKey = "_BARE";
+                        appendBlockValue(block, blockKey,
+                                rawLine.replaceAll("\\s+$", ""));
+                    } else {
+                        // One-line runtime rule inside a section.
+                        patch.parseRuleLine(line);
+                    }
                 }
                 continue;
             }
@@ -319,10 +366,107 @@ public final class LainPatch {
     private static final Pattern BLOCK_KEY = Pattern.compile(
             "(?i)^(NAME|TARGET|TARGETS|TARGET_FILE|TARGET_PATH|FILE|"
                     + "FILES|FILE_PATH|FILENAME|FILE_NAME|PATH|DEST|"
-                    + "DESTINATION|MATCH|REGEX|REPLACE|SOURCE|EXTRACT|"
+                    + "DESTINATION|MATCH|MATCHES|MATCH_TEXT|"
+                    + "REGEX_MATCH|FIND|FIND_TEXT|SEARCH|SEARCH_TEXT|"
+                    + "PATTERN|LOOK_FOR|OLD|BEFORE|REGEX|IS_REGEX|"
+                    + "USE_REGEX|REPLACE|REPLACE_WITH|REPLACEMENT|"
+                    + "SUBSTITUTE|WITH|NEW|AFTER|SOURCE|EXTRACT|"
                     + "ASSIGN|GOTO|SCRIPT|SMALI_NEEDED|MAIN_CLASS|"
                     + "ENTRANCE|PARAM|FROM|TO|ACTION)"
                     + "\\s*[:=]\\s*(.*)$");
+
+    /** Map field-name variants some patch writers use onto the
+     *  canonical APK Editor keys. FROM:/TO: only mean
+     *  MATCH:/REPLACE: inside match blocks; phase-4 swap blocks
+     *  keep their own FROM:/TO:. */
+    private static String canonicalKey(String key, String section) {
+        boolean matchBlock = section.equals("MATCH_REPLACE")
+                || section.equals("MATCH_ASSIGN")
+                || section.equals("MATCH_GOTO")
+                || section.equals("LAUNCHER_ACTIVITIES")
+                || section.equals("ACTIVITIES");
+        switch (key) {
+            case "MATCHES":
+            case "MATCH_TEXT":
+            case "REGEX_MATCH":
+            case "FIND":
+            case "FIND_TEXT":
+            case "SEARCH":
+            case "SEARCH_TEXT":
+            case "PATTERN":
+            case "LOOK_FOR":
+            case "OLD":
+            case "BEFORE":
+                return "MATCH";
+            case "FROM":
+                return matchBlock ? "MATCH" : key;
+            case "REPLACE_WITH":
+            case "REPLACEMENT":
+            case "SUBSTITUTE":
+            case "WITH":
+            case "NEW":
+            case "AFTER":
+                return "REPLACE";
+            case "TO":
+                return matchBlock ? "REPLACE" : key;
+            case "IS_REGEX":
+            case "USE_REGEX":
+                return "REGEX";
+            default:
+                return key;
+        }
+    }
+
+    private static boolean isRuntimeRuleLine(String line) {
+        int space = line.indexOf(' ');
+        if (space <= 0) return false;
+        String kind = line.substring(0, space).toLowerCase(Locale.ROOT);
+        switch (kind) {
+            case "return":
+            case "nop":
+            case "arg":
+            case "field":
+            case "assign":
+            case "freeze":
+            case "callswap":
+            case "fieldswap":
+            case "keyswap":
+            case "starthook":
+            case "addfile":
+                return line.contains("#") || kind.equals("keyswap")
+                        || kind.equals("addfile");
+            default:
+                return false;
+        }
+    }
+
+    private static boolean hasContent(Map<String, String> block,
+                                      String key) {
+        String value = block.get(key);
+        return value != null && !value.trim().isEmpty();
+    }
+
+    /** [MATCH-REPLACE], [FIND_REPLACE], [REPLACE] etc. all mean
+     *  the APK Editor [MATCH_REPLACE] block. */
+    private static String normalizeSection(String tag) {
+        String name = tag.toUpperCase(Locale.ROOT)
+                .replace('-', '_').replace(' ', '_');
+        boolean closing = name.startsWith("/");
+        if (closing) name = name.substring(1);
+        switch (name) {
+            case "REPLACE":
+            case "FIND_REPLACE":
+            case "SEARCH_REPLACE":
+            case "MATCHANDREPLACE":
+                name = "MATCH_REPLACE";
+                break;
+            case "ADD_FILE":
+                break;
+            default:
+                break;
+        }
+        return closing ? "/" + name : name;
+    }
 
     /** Field names some patches use instead of TARGET:. FILE:/
      *  PATH: only count in match/remove blocks, where the file
@@ -384,7 +528,7 @@ public final class LainPatch {
      *  (e.g. a regex character class on its own line) is value
      *  content, never a section header that truncates MATCH. */
     private static boolean isKnownSection(String tag) {
-        String name = tag.toUpperCase(Locale.ROOT);
+        String name = normalizeSection(tag);
         if (name.startsWith("/")) name = name.substring(1);
         switch (name) {
             case "PACKAGE":
@@ -476,14 +620,42 @@ public final class LainPatch {
         step.type = section;
         step.name = value(block, "NAME");
         step.target = value(block, "TARGET");
-        step.regex = "true".equalsIgnoreCase(firstLine(value(block, "REGEX")));
+        // Bare shorthand lines (no MATCH: key): "pattern -> repl",
+        // a -> / => separator line, or pattern only.
+        String bare = value(block, "_BARE");
+        if (!bare.isEmpty() && !hasContent(block, "MATCH")) {
+            String[] sides = splitBare(bare);
+            block.put("MATCH", sides[0]);
+            if (!sides[1].isEmpty() && !hasContent(block, "REPLACE")) {
+                block.put("REPLACE", sides[1]);
+            }
+        }
+        // REGEX: is normally true/false, but some patches put
+        // the pattern itself there (REGEX: \\.method ...), with
+        // MATCH empty or holding a literal. A non-boolean REGEX
+        // value is the pattern and implies regex mode.
+        String regexValue = value(block, "REGEX");
+        String regexFirst = firstLine(regexValue);
+        boolean regexFlag = "true".equalsIgnoreCase(regexFirst)
+                || "yes".equalsIgnoreCase(regexFirst)
+                || "1".equals(regexFirst);
+        boolean regexOff = regexValue.isEmpty()
+                || "false".equalsIgnoreCase(regexFirst)
+                || "no".equalsIgnoreCase(regexFirst)
+                || "0".equals(regexFirst);
+        String matchText = stripTripleQuotes(value(block, "MATCH"));
+        if (!regexFlag && !regexOff) {
+            matchText = stripTripleQuotes(regexValue);
+            regexFlag = true;
+        }
+        step.regex = regexFlag;
         // A regex MATCH keeps its escapes verbatim: backslash-n,
         // backslash-t and backslash-paren are regex syntax, not
         // literal newlines/tabs. Only a literal MATCH uses the
         // backslash-n separator form.
-        step.match = step.regex ? value(block, "MATCH")
-                : unescape(value(block, "MATCH"));
-        step.replace = unescape(value(block, "REPLACE"));
+        step.match = step.regex ? matchText : unescape(matchText);
+        step.replace = unescape(stripTripleQuotes(
+                value(block, "REPLACE")));
         step.source = value(block, "SOURCE");
         step.extract = "true".equalsIgnoreCase(firstLine(value(block, "EXTRACT")));
         step.assign = value(block, "ASSIGN");
@@ -499,6 +671,27 @@ public final class LainPatch {
             // and overlay log both note the defaulted target.
             step.target = DEFAULT_SMALI_TARGET;
             step.targetDefaulted = true;
+        }
+        if (step.match.isEmpty() && !step.replace.isEmpty()
+                && (section.equals("MATCH_REPLACE")
+                        || section.equals("LAUNCHER_ACTIVITIES")
+                        || section.equals("ACTIVITIES"))
+                && !firstLine(step.target).isEmpty()
+                && !firstLine(step.target).contains("*")) {
+            // Empty MATCH with a REPLACE body and one concrete
+            // target file means replace that file's whole
+            // content (e.g. a full layout XML or smali class).
+            step.match = "(?s)\\A.*\\z";
+            step.regex = true;
+            step.matchWholeFile = true;
+        }
+        if (step.match.isEmpty() && step.replace.isEmpty()
+                && !step.name.isEmpty()
+                && section.equals("MATCH_REPLACE")) {
+            // Name-only block: a GOTO label, not a broken rule.
+            step.type = "DUMMY";
+            steps.add(step);
+            return;
         }
         String invalid = invalidStepReason(section, step);
         if (invalid != null) {
@@ -558,12 +751,9 @@ public final class LainPatch {
                 Rule rule = new Rule(Kind.OVERLAY, "", "",
                         "[" + section + "]", -1, null, label);
                 rule.overlayTarget = "[" + section + "]";
-                rule.overlayRegex = "true".equalsIgnoreCase(
-                        firstLine(value(block, "REGEX")));
-                rule.overlayMatch = rule.overlayRegex
-                        ? value(block, "MATCH")
-                        : unescape(value(block, "MATCH"));
-                rule.overlayReplace = unescape(value(block, "REPLACE"));
+                rule.overlayRegex = step.regex;
+                rule.overlayMatch = step.match;
+                rule.overlayReplace = step.replace;
                 rules.add(rule);
                 break;
             }
@@ -580,6 +770,58 @@ public final class LainPatch {
                 unsupported.add(label + " (unknown rule)");
                 break;
         }
+    }
+
+    /** Split bare shorthand into {match, replace}. */
+    private static String[] splitBare(String bare) {
+        String[] lines = bare.split("\n");
+        for (int i = 0; i < lines.length; i++) {
+            String trimmed = lines[i].trim();
+            if (trimmed.equals("->") || trimmed.equals("=>")
+                    || trimmed.equals(">>>")) {
+                StringBuilder match = new StringBuilder();
+                StringBuilder replace = new StringBuilder();
+                for (int j = 0; j < i; j++) {
+                    if (match.length() > 0) match.append('\n');
+                    match.append(lines[j]);
+                }
+                for (int j = i + 1; j < lines.length; j++) {
+                    if (replace.length() > 0) replace.append('\n');
+                    replace.append(lines[j]);
+                }
+                return new String[]{match.toString().trim(),
+                        replace.toString().trim()};
+            }
+        }
+        if (lines.length == 1) {
+            for (String separator : new String[]{" => ", " -> "}) {
+                int at = bare.indexOf(separator);
+                if (at > 0) {
+                    return new String[]{
+                            bare.substring(0, at).trim(),
+                            bare.substring(at + separator.length())
+                                    .trim()};
+                }
+            }
+        }
+        return new String[]{bare, ""};
+    }
+
+    /** MATCH: """ ... """ heredoc-style values. */
+    private static String stripTripleQuotes(String text) {
+        String value = text == null ? "" : text.trim();
+        for (String quote : new String[]{"\"\"\"", "'''"}) {
+            if (value.length() >= 2 * quote.length()
+                    && value.startsWith(quote)
+                    && value.endsWith(quote)) {
+                return value.substring(quote.length(),
+                        value.length() - quote.length()).trim();
+            }
+            if (value.startsWith(quote)) {
+                return value.substring(quote.length()).trim();
+            }
+        }
+        return value;
     }
 
     private static String value(Map<String, String> block, String key) {
@@ -727,9 +969,9 @@ public final class LainPatch {
         boolean smaliTarget = target.replace('\\', '/').contains("smali");
         if (className == null || sig == null) {
             if (smaliTarget && !match.isEmpty()) {
-                addOverlayRule(label, block, target, match, replace);
+                addOverlayRule(label, step, target, match, replace);
             } else if (target.contains("AndroidManifest")) {
-                addOverlayRule(label, block, target, match, replace);
+                addOverlayRule(label, step, target, match, replace);
             } else if (target.endsWith(".arsc")) {
                 unsupported.add(label + " MATCH_REPLACE target=" + target
                         + " (direct resources.arsc editing not"
@@ -745,7 +987,7 @@ public final class LainPatch {
         ConstantReturn constant = parseConstantReturn(body, sig.descriptor);
         if (constant == null) {
             // Arbitrary smali rewrite: dex overlay phase 2.
-            addOverlayRule(label, block, target, match, replace);
+            addOverlayRule(label, step, target, match, replace);
             return;
         }
         if (constant.isVoid) {
@@ -757,14 +999,13 @@ public final class LainPatch {
         }
     }
 
-    private void addOverlayRule(String label, Map<String, String> block,
+    private void addOverlayRule(String label, Step step,
                                 String target, String match, String replace) {
         Rule rule = new Rule(Kind.OVERLAY, "", label, "", -1, null, label);
         rule.overlayTarget = target;
         rule.overlayMatch = match;
         rule.overlayReplace = replace;
-        rule.overlayRegex = "true".equalsIgnoreCase(
-                firstLine(value(block, "REGEX")));
+        rule.overlayRegex = step.regex;
         rules.add(rule);
     }
 

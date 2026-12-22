@@ -358,6 +358,11 @@ public final class PatchNeeds {
                         + LainPatch.DEFAULT_SMALI_TARGET
                         + " (all smali); " + need.detail;
             }
+            if (step.matchWholeFile) {
+                need.detail = "MATCH empty in patch; whole target "
+                        + "file replaced with REPLACE; "
+                        + need.detail;
+            }
             needs.add(need);
             return;
         }
