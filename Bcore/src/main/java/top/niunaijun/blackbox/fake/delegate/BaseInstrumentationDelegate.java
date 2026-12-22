@@ -32,6 +32,12 @@ public class BaseInstrumentationDelegate extends Instrumentation {
     protected Instrumentation mBaseInstrumentation;
 
 
+    /** Clear any cached configuration state in the delegate. */
+    public void clearConfiguration() {
+        // Base Instrumentation keeps no configuration cache here;
+        // present so callers can reset delegate state uniformly.
+    }
+
     @Override
     public void onCreate(Bundle arguments) {
         mBaseInstrumentation.onCreate(arguments);

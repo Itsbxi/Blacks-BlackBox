@@ -223,6 +223,13 @@ public class BActivityManagerService extends IBActivityManagerService.Stub imple
         }
     }
 
+    /** Alias used by receiver dispatch callers. */
+    public void handleReceiver(Intent intent,
+                               PendingResultData pendingResultData,
+                               int userId) throws RemoteException {
+        scheduleBroadcastReceiver(intent, pendingResultData, userId);
+    }
+
     @Override
     public void finishBroadcast(PendingResultData data) throws RemoteException {
         mBroadcastManager.finishBroadcast(data);

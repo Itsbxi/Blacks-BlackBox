@@ -151,6 +151,13 @@ public class BActivityThread extends IBActivityThread.Stub {
         return currentActivityThread().mInitialApplication;
     }
 
+    /** Host/guest context for callers that need one before bind. */
+    public static Context createContext() {
+        Application application = getApplication();
+        return application != null ? application
+                : BlackBoxCore.getContext();
+    }
+
     public static int getAppPid() {
         return getAppConfig() == null ? -1 : getAppConfig().bpid;
     }
