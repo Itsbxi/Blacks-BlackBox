@@ -254,6 +254,28 @@ class EngineEditorActivity : BaseActivity() {
         )
         buttonRow(
             Button(this).apply {
+                text = "Engine source info"
+                setOnClickListener {
+                    status.text = "Engine v" +
+                        PatchEngineUpdater.engine(
+                            this@EngineEditorActivity
+                        ).version() + " · " +
+                        PatchEngineUpdater.describe(
+                            this@EngineEditorActivity
+                        ) + "\nEditable here: engine script " +
+                        "(config, needs control, custom universal " +
+                        "definitions, per-app rules) + every " +
+                        "patch.txt. Save/Apply hot-applies on next " +
+                        "build/launch.\nJava engine source lives in " +
+                        "the repo (Bcore/.../core/patch) and ships " +
+                        "as the hot-updatable engine dex; it cannot " +
+                        "compile on-device, so code-level changes " +
+                        "go through Check for engine update."
+                }
+            }
+        )
+        buttonRow(
+            Button(this).apply {
                 text = "Export"
                 setOnClickListener {
                     val name = targets.getOrNull(currentTarget)
@@ -501,6 +523,7 @@ class EngineEditorActivity : BaseActivity() {
             paint(
                 Regex(
                     "\\b(when|package|user|set|contains|startsWith|" +
+                        "universal|description|needsClass|hookNop|hookReturn|manifestReplace|addFile|addSmali|" +
                         "matchReplace|returnConst|nop|setField|" +
                         "freeze|setArg|enableUniversal|" +
                         "disableUniversal|log|true|false)\\b"

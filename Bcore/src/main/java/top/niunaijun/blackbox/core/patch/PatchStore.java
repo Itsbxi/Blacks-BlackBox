@@ -183,6 +183,14 @@ public final class PatchStore {
                 }
             }
         }
+        if (patchText == null && RevancedBundle.isBundle(bytes, "")) {
+            RevancedBundle.Converted converted =
+                    RevancedBundle.convert(bytes, "bundle.mpp", "");
+            packFiles.addAll(converted.files.keySet());
+            Collections.sort(packFiles);
+            return new EditorImport(converted.patchText, true,
+                    packFiles);
+        }
         if (patchText == null) {
             throw new IOException("No patch.txt found in the zip pack "
                     + "(files: " + packFiles + ")");
@@ -288,6 +296,12 @@ public final class PatchStore {
                                         int userId, String packageName)
             throws IOException {
         byte[] all = readAll(input, MAX_PACK_BYTES);
+        if (RevancedBundle.isBundle(all, sourceName)) {
+            RevancedBundle.Converted converted = RevancedBundle
+                    .convert(all, sourceName, packageName);
+            return importConverted(converted, sourceName, userId,
+                    packageName);
+        }
         String patchText = null;
         List<String[]> extraFiles = new ArrayList<>(); // name, base64-less raw marker
         List<byte[]> extraBytes = new ArrayList<>();
@@ -404,6 +418,72 @@ public final class PatchStore {
         for (PatchNeeds.Need need : needs) {
             Log.i(TAG, "  " + need.line());
         }
+        return readInfo(dir);
+    }
+
+    /** Store a converted Morphe/ReVanced bundle as a patch. */
+    private static PatchInfo importConverted(
+            RevancedBundle.Converted converted, String sourceName,
+            int userId, String packageName) throws IOException {
+        LainPatch parsed = LainPatch.parse(converted.patchText);
+        String displayName = converted.name.isEmpty()
+                ? stripExtension(sourceName == null ? "bundle"
+                        : sourceName)
+                : converted.name;
+        for (PatchInfo existing : list(userId, packageName)) {
+            if (existing.name.equals(displayName)) {
+                deleteRecursively(existing.dir);
+            }
+        }
+        String id = sanitize(displayName).toLowerCase(Locale.ROOT)
+                + "-" + Long.toString(System.currentTimeMillis(), 36);
+        File dir = new File(appDir(userId, packageName), id);
+        if (!dir.mkdirs() && !dir.isDirectory()) {
+            throw new IOException("Cannot create patch directory");
+        }
+        writeBytes(new File(dir, "patch.txt"),
+                converted.patchText.getBytes(StandardCharsets.UTF_8));
+        for (java.util.Map.Entry<String, byte[]> file
+                : converted.files.entrySet()) {
+            File out = safeChild(new File(dir, "files"), file.getKey());
+            if (out == null) continue;
+            File parent = out.getParentFile();
+            if (parent != null) parent.mkdirs();
+            writeBytes(out, file.getValue());
+        }
+        Properties props = new Properties();
+        props.setProperty("name", displayName);
+        props.setProperty("author", converted.author);
+        props.setProperty("description",
+                converted.patches.size() + " declared patch(es), "
+                        + converted.translatedSteps
+                        + " translated step(s), "
+                        + converted.unsupportedPatches
+                        + " compiled patch(es) unsupported");
+        props.setProperty("version", "");
+        props.setProperty("targetPackage",
+                converted.compatiblePackages.contains(packageName)
+                        ? packageName : "");
+        props.setProperty("sourceName",
+                sourceName == null ? "" : sourceName);
+        props.setProperty("enabled", "true");
+        props.setProperty("ruleCount",
+                String.valueOf(parsed.rules.size()));
+        props.setProperty("unsupportedCount",
+                String.valueOf(converted.unsupportedPatches));
+        props.setProperty("errorCount",
+                String.valueOf(parsed.errors.size()));
+        props.setProperty("importedAt",
+                String.valueOf(System.currentTimeMillis()));
+        try (FileOutputStream out = new FileOutputStream(
+                new File(dir, "meta.properties"))) {
+            props.store(out, "LainPatch Morphe/ReVanced bundle");
+        }
+        Log.i(TAG, "Imported bundle '" + displayName + "' for user "
+                + userId + " " + packageName + ": "
+                + converted.patches + ", "
+                + converted.translatedSteps + " translated step(s), "
+                + converted.unsupportedPatches + " unsupported");
         return readInfo(dir);
     }
 
@@ -731,13 +811,27 @@ public final class PatchStore {
                 enabled.add(id);
             }
         }
+        // Custom universals defined in the engine script.
+        try {
+            for (EngineScript.CustomUniversal custom
+                    : EngineScript.load().customUniversals) {
+                if (Boolean.parseBoolean(
+                        props.getProperty(custom.id, "false"))
+                        && !enabled.contains(custom.id)) {
+                    enabled.add(custom.id);
+                }
+            }
+        } catch (Throwable ignored) {
+        }
         return enabled;
     }
 
     public static void setUniversalEnabled(int userId, String packageName,
                                            String patchId, boolean enabled)
             throws IOException {
-        if (UniversalPatch.byId(patchId) == null) {
+        if (UniversalPatch.byId(patchId) == null
+                && !EngineScript.isCustomUniversal(
+                        EngineScript.load(), patchId)) {
             throw new IOException("Unknown universal patch: " + patchId);
         }
         Properties props = loadUniversal(userId, packageName);
@@ -754,6 +848,11 @@ public final class PatchStore {
         // other patch remains to rebuild; the next overlay build
         // regenerates it from whatever is still enabled.
         UniversalPatch.Definition definition = UniversalPatch.byId(patchId);
+        if (definition == null) {
+            EngineScript.CustomUniversal custom = EngineScript
+                    .customById(EngineScript.load(), patchId);
+            if (custom != null) definition = custom.definition();
+        }
         if (definition != null && definition.hasOverlayNeeds()) {
             new File(appDir(userId, packageName),
                     ManifestPatch.FILE_NAME).delete();

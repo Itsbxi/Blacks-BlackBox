@@ -1181,4 +1181,139 @@ public class LainPatchTest {
         }
         assertTrue(rejected);
     }
+
+    @Test
+    public void customUniversalAndNeedsControlParse() {
+        String text = "set needsDetection off;\n"
+                + "set skipMissingSteps off;\n"
+                + "set strictNeeds on;\n"
+                + "universal \"my_patch\" \"My Patch\" {\n"
+                + "  description \"mine\";\n"
+                + "  needsClass \"com.example.Sdk\";\n"
+                + "  hookNop \"com.example.Ads#show\";\n"
+                + "  hookReturn \"com.example.License#isValid\" true;\n"
+                + "  matchReplace(\"smali*/*.smali\", \"a\", \"b\");\n"
+                + "  manifestReplace(\"x\", \"y\");\n"
+                + "  addFile(\"assets/my.txt\", \"hi\\n\");\n"
+                + "  returnConst(\"com.example.App#pro()Z\", true);\n"
+                + "}\n"
+                + "enableUniversal(\"my_patch\");\n"
+                + "enableUniversal(\"remove_license_check\");\n";
+        EngineScript.Script script = EngineScript.parse(text);
+        assertTrue(script.errors.toString(), script.errors.isEmpty());
+        assertEquals(0, script.needsDetection);
+        assertEquals(0, script.skipMissingSteps);
+        assertEquals(1, script.strictNeeds);
+        assertEquals(1, script.customUniversals.size());
+        UniversalPatch.Definition def =
+                script.customUniversals.get(0).definition();
+        assertEquals("My Patch", def.title);
+        assertTrue(def.hasOverlayNeeds());
+        assertEquals(2, def.customHooks.size());
+        assertEquals("returnTrue", def.customHooks.get(1)[2]);
+        // Universal-scoped overlay actions do not leak top-level.
+        assertEquals(0, EngineScript.overlaySteps(
+                script, "com.example.app", 0).size());
+        // Runtime rule applies only when universal enabled.
+        assertEquals(1, EngineScript.runtimeRules(script,
+                "com.example.app", 0,
+                java.util.Arrays.asList("my_patch")).size());
+        assertEquals(0, EngineScript.runtimeRules(script,
+                "com.example.app", 0,
+                java.util.Collections.<String>emptyList()).size());
+        // New built-in catalog ids exist.
+        for (String id : new String[]{"remove_license_check",
+                "remove_signature_check", "hide_root",
+                "emulate_purchases", "disable_cert_pinning",
+                "allow_backup", "debuggable",
+                "remove_integrity_check"}) {
+            assertTrue(id, UniversalPatch.byId(id) != null);
+        }
+        assertTrue(UniversalPatch.ALLOW_BACKUP.hasOverlayNeeds());
+    }
+
+    @Test
+    public void revancedBundleTranslatesDeclarativeParts()
+            throws Exception {
+        java.io.ByteArrayOutputStream bos =
+                new java.io.ByteArrayOutputStream();
+        java.util.zip.ZipOutputStream zip =
+                new java.util.zip.ZipOutputStream(bos);
+        zip.putNextEntry(new java.util.zip.ZipEntry("patches.json"));
+        zip.write(("[{\"name\":\"Hide ads\",\"description\":\"x\","
+                + "\"compatiblePackages\":[{\"name\":"
+                + "\"com.example.app\",\"versions\":[\"1.0\"]}]},"
+                + "{\"name\":\"SponsorBlock\"}]")
+                .getBytes("UTF-8"));
+        zip.closeEntry();
+        zip.putNextEntry(new java.util.zip.ZipEntry("classes.dex"));
+        zip.write(new byte[]{0x64, 0x65, 0x78, 0x0a});
+        zip.closeEntry();
+        zip.putNextEntry(new java.util.zip.ZipEntry(
+                "extensions/shared.rve"));
+        zip.write(new byte[]{0x64, 0x65, 0x78, 0x0a, 1});
+        zip.closeEntry();
+        zip.putNextEntry(new java.util.zip.ZipEntry(
+                "assets/hello.txt"));
+        zip.write("hi".getBytes("UTF-8"));
+        zip.closeEntry();
+        zip.close();
+        byte[] bundle = bos.toByteArray();
+        assertTrue(RevancedBundle.isBundle(bundle, "patches.mpp"));
+        RevancedBundle.Converted converted = RevancedBundle.convert(
+                bundle, "patches.mpp", "com.example.app");
+        assertTrue(converted.patches.toString(),
+                converted.patches.contains("Hide ads"));
+        assertTrue(converted.compatiblePackages
+                .contains("com.example.app"));
+        assertEquals(2, converted.unsupportedPatches);
+        assertEquals(2, converted.translatedSteps);
+        assertTrue(converted.patchText.contains("UNSUPPORTED"));
+        assertTrue(converted.files.containsKey("extensions/shared.rve.dex")
+                || converted.files.containsKey("extensions/shared.dex"));
+        LainPatch parsed = LainPatch.parse(converted.patchText);
+        assertEquals(2, parsed.steps.size());
+    }
+
+    @Test
+    public void patchRegistryParsesBundles() {
+        String json = "{\"data\":["
+                + "{\"version\":\"v1.7.0\",\"ecosystem\":\"morphe\","
+                + "\"bundle_type\":\"Morphe:V1\","
+                + "\"download_url\":\"https://github.com/KyVexo/"
+                + "farotv-patches/releases/download/v1.7.0/"
+                + "patches-1.7.0.mpp\","
+                + "\"file_hash\":\"abc123\",\"patch_count\":9,"
+                + "\"metadata_status\":\"verified\","
+                + "\"is_prerelease\":false,"
+                + "\"packages\":[\"com.google.android.youtube.tv\"],"
+                + "\"source\":{\"url\":\"https://github.com/KyVexo/"
+                + "farotv-patches\",\"namespace\":\"KyVexo\","
+                + "\"repo\":\"farotv-patches\","
+                + "\"source_metadatum\":{\"repo_description\":"
+                + "\"FaroTV patches\"}}},"
+                // Older release of same source: deduped away.
+                + "{\"version\":\"v1.6.0\",\"ecosystem\":\"morphe\","
+                + "\"download_url\":\"https://github.com/KyVexo/"
+                + "farotv-patches/releases/download/v1.6.0/"
+                + "patches-1.6.0.mpp\","
+                + "\"source\":{\"url\":\"https://github.com/KyVexo/"
+                + "farotv-patches\"}},"
+                // Reseam / non-bundle download: filtered out.
+                + "{\"version\":\"v2\",\"ecosystem\":\"reseam\","
+                + "\"download_url\":\"https://example.com/p.json\","
+                + "\"source\":{\"url\":\"https://example.com/x\"}}"
+                + "],\"total\":3}";
+        java.util.List<PatchRegistry.Bundle> bundles =
+                PatchRegistry.parseBundles(json);
+        assertEquals(1, bundles.size());
+        PatchRegistry.Bundle bundle = bundles.get(0);
+        assertEquals("KyVexo/farotv-patches", bundle.sourceName);
+        assertEquals("v1.7.0", bundle.version);
+        assertEquals(9, bundle.patchCount);
+        assertEquals("patches-1.7.0.mpp", bundle.fileName());
+        assertTrue(bundle.subtitle().contains("Morphe"));
+        assertTrue(bundle.subtitle().contains(
+                "https://github.com/KyVexo/farotv-patches"));
+    }
 }

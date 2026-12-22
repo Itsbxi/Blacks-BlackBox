@@ -196,13 +196,21 @@ public final class UniversalPatch {
         /** Bump when needs/payload change; part of overlay cache key. */
         public final int version;
         public final List<Need> needs;
+        /** Script-defined hooks: [class, method, mode, value]. */
+        public final List<String[]> customHooks;
 
-        Definition(String id, String title, String description) {
+        public Definition(String id, String title, String description) {
             this(id, title, description, 1, Collections.<Need>emptyList());
         }
 
-        Definition(String id, String title, String description,
+        public Definition(String id, String title, String description,
                    int version, List<Need> needs) {
+            this(id, title, description, version, needs, null);
+        }
+
+        public Definition(String id, String title, String description,
+                   int version, List<Need> needs,
+                   List<String[]> customHooks) {
             this.id = id;
             this.title = title;
             this.description = description;
@@ -210,6 +218,10 @@ public final class UniversalPatch {
             this.needs = needs == null
                     ? Collections.<Need>emptyList()
                     : Collections.unmodifiableList(new ArrayList<>(needs));
+            this.customHooks = customHooks == null
+                    ? Collections.<String[]>emptyList()
+                    : Collections.unmodifiableList(
+                            new ArrayList<>(customHooks));
         }
 
         public boolean hasOverlayNeeds() {
@@ -274,6 +286,9 @@ public final class UniversalPatch {
                                 : need.content.length).append(':')
                         .append(need.content == null ? 0
                                 : Arrays.hashCode(need.content));
+            }
+            for (String[] hook : customHooks) {
+                sb.append("|hook:").append(Arrays.toString(hook));
             }
             return sb.toString();
         }
@@ -348,8 +363,77 @@ public final class UniversalPatch {
             "keep_screen_on", "Keep Screen On",
             "Keep the display awake while this app is in front.");
 
+    // Lucky Patcher-style generic patterns, reimplemented from
+    // the well-known public SDK surfaces (no LP code): license
+    // policies answer "allowed", root/emulator probes answer
+    // "clean", signature verifiers answer "valid", billing flow
+    // answers OK locally. All opt-in per clone, Virtual Root
+    // gated, revert by toggling off + restart. Classes a guest
+    // does not ship are skipped; the log counts what landed.
+    public static final Definition REMOVE_LICENSE_CHECK = new Definition(
+            "remove_license_check", "Remove License Check",
+            "Play LVL / Pairip license policies always allow access "
+                    + "(ServerManagedPolicy, APKExpansionPolicy, "
+                    + "StrictPolicy allowAccess, Pairip LicenseClient).",
+            1, Arrays.asList(Need.hooks("license policy hooks",
+                    "com.google.android.vending.licensing.ServerManagedPolicy",
+                    "com.pairip.licensecheck.LicenseClient")));
+    public static final Definition REMOVE_SIGNATURE_CHECK = new Definition(
+            "remove_signature_check", "Remove Signature Check",
+            "Signature.verify / MessageDigest.isEqual / Signature "
+                    + "equals always report valid. Opt-in: this also "
+                    + "weakens in-app crypto comparisons while on.",
+            1, Arrays.asList(Need.hooks("signature verifier hooks",
+                    "java.security.Signature")));
+    public static final Definition HIDE_ROOT = new Definition(
+            "hide_root", "Hide Root / Emulator",
+            "RootBeer and common root/emulator probes report a clean "
+                    + "physical device.",
+            1, Arrays.asList(Need.hooks("root probe hooks",
+                    "com.scottyab.rootbeer.RootBeer")));
+    public static final Definition EMULATE_PURCHASES = new Definition(
+            "emulate_purchases", "Emulate Purchases (test)",
+            "Play Billing launchBillingFlow answers OK locally and "
+                    + "acknowledge/consume are no-ops, for testing "
+                    + "purchase flows in your own clones. No real "
+                    + "purchase or entitlement is created server-side.",
+            1, Arrays.asList(Need.hooks("billing flow hooks",
+                    "com.android.billingclient.api.BillingClientImpl",
+                    "com.android.billingclient.api.BillingClient")));
+    public static final Definition DISABLE_CERT_PINNING = new Definition(
+            "disable_cert_pinning", "Disable Certificate Pinning",
+            "OkHttp CertificatePinner and TrustManagerImpl chain "
+                    + "checks become no-ops (debugging your own apps).",
+            1, Arrays.asList(Need.hooks("pinning hooks",
+                    "okhttp3.CertificatePinner")));
+    public static final Definition ALLOW_BACKUP = new Definition(
+            "allow_backup", "Allow Backup",
+            "Manifest android:allowBackup=false becomes true.",
+            1, Arrays.asList(Need.manifest("allowBackup=true",
+                    "android:allowBackup=\"false\"",
+                    "android:allowBackup=\"false\"",
+                    "android:allowBackup=\"true\"", false)));
+    public static final Definition DEBUGGABLE = new Definition(
+            "debuggable", "Debuggable",
+            "Manifest android:debuggable=false becomes true.",
+            1, Arrays.asList(Need.manifest("debuggable=true",
+                    "android:debuggable=\"false\"",
+                    "android:debuggable=\"false\"",
+                    "android:debuggable=\"true\"", false)));
+    public static final Definition REMOVE_INTEGRITY_CHECK = new Definition(
+            "remove_integrity_check", "Remove Integrity Check",
+            "Play Integrity / SafetyNet attestation entry points "
+                    + "are nopped where they return nothing the guest "
+                    + "must dereference.",
+            1, Arrays.asList(Need.hooks("integrity hooks",
+                    "com.google.android.play.core.integrity.IntegrityManager",
+                    "com.google.android.gms.safetynet.SafetyNetClient")));
+
     public static final List<Definition> CATALOG = Arrays.asList(
-            REMOVE_ADS, REMOVE_TRACKING, ALLOW_SCREENSHOTS,
+            REMOVE_ADS, REMOVE_TRACKING, REMOVE_LICENSE_CHECK,
+            REMOVE_SIGNATURE_CHECK, HIDE_ROOT, EMULATE_PURCHASES,
+            DISABLE_CERT_PINNING, ALLOW_BACKUP, DEBUGGABLE,
+            REMOVE_INTEGRITY_CHECK, ALLOW_SCREENSHOTS,
             BLOCK_VIBRATION, BLOCK_UPDATE_PROMPTS, DISABLE_HAPTIC,
             KEEP_SCREEN_ON);
 
@@ -425,6 +509,39 @@ public final class UniversalPatch {
                 return hookTargets(xposed, context.getClassLoader(),
                         HAPTIC_TARGETS, false);
             }
+            if (definition == REMOVE_LICENSE_CHECK) {
+                return hookTargets(xposed, context.getClassLoader(),
+                        LICENSE_TARGETS, false);
+            }
+            if (definition == REMOVE_SIGNATURE_CHECK) {
+                return hookTargets(xposed, context.getClassLoader(),
+                        SIGNATURE_TARGETS, false);
+            }
+            if (definition == HIDE_ROOT) {
+                return hookTargets(xposed, context.getClassLoader(),
+                        ROOT_TARGETS, false);
+            }
+            if (definition == EMULATE_PURCHASES) {
+                return hookTargets(xposed, context.getClassLoader(),
+                        BILLING_TARGETS, false);
+            }
+            if (definition == DISABLE_CERT_PINNING) {
+                return hookTargets(xposed, context.getClassLoader(),
+                        PINNING_TARGETS, false);
+            }
+            if (definition == REMOVE_INTEGRITY_CHECK) {
+                return hookTargets(xposed, context.getClassLoader(),
+                        INTEGRITY_TARGETS, false);
+            }
+            if (definition == ALLOW_BACKUP
+                    || definition == DEBUGGABLE) {
+                return new InstallResult(
+                        "manifest need only (overlay log)", 1, 1, 0);
+            }
+            if (!definition.customHooks.isEmpty()) {
+                return hookTargets(xposed, context.getClassLoader(),
+                        customTargets(definition), false);
+            }
             if (definition == KEEP_SCREEN_ON) {
                 if (!(context instanceof Application)) {
                     return new InstallResult(
@@ -443,14 +560,118 @@ public final class UniversalPatch {
 
     /** One hook target: a class plus the method names to nop. */
     private static final class Target {
+        static final int NOP = 0;
+        static final int RETURN_TRUE = 1;
+        static final int RETURN_FALSE = 2;
+        static final int FAKE_BILLING_OK = 3;
+        static final int RETURN_VALUE = 4;
         final String className;
         final String[] methods;
+        final int mode;
+        final String value;
 
         Target(String className, String... methods) {
+            this(className, NOP, "", methods);
+        }
+
+        Target(String className, int mode, String... methods) {
+            this(className, mode, "", methods);
+        }
+
+        Target(String className, int mode, String value,
+               String... methods) {
             this.className = className;
+            this.mode = mode;
+            this.value = value == null ? "" : value;
             this.methods = methods;
         }
     }
+
+    private static Target[] customTargets(Definition definition) {
+        List<Target> out = new ArrayList<>();
+        for (String[] hook : definition.customHooks) {
+            if (hook.length < 3) continue;
+            int mode = Target.NOP;
+            String value = hook.length > 3 ? hook[3] : "";
+            if (hook[2].equals("returnTrue")) mode = Target.RETURN_TRUE;
+            else if (hook[2].equals("returnFalse")) {
+                mode = Target.RETURN_FALSE;
+            } else if (hook[2].equals("returnValue")) {
+                mode = Target.RETURN_VALUE;
+            }
+            out.add(new Target(hook[0], mode, value, hook[1]));
+        }
+        return out.toArray(new Target[0]);
+    }
+
+    private static final Target[] LICENSE_TARGETS = {
+            new Target("com.google.android.vending.licensing.ServerManagedPolicy",
+                    Target.RETURN_TRUE, "allowAccess"),
+            new Target("com.google.android.vending.licensing.APKExpansionPolicy",
+                    Target.RETURN_TRUE, "allowAccess"),
+            new Target("com.google.android.vending.licensing.StrictPolicy",
+                    Target.RETURN_TRUE, "allowAccess"),
+            new Target("com.google.android.vending.licensing.DeviceLimiter",
+                    Target.RETURN_TRUE, "allowDeviceAccess"),
+            new Target("com.pairip.licensecheck.LicenseClient",
+                    "checkLicense", "initializeLicenseCheck",
+                    "processResponse"),
+            new Target("com.pairip.licensecheck.LicenseActivity",
+                    "showPaywall"),
+            new Target("com.amazon.drm.AmazonLicenseVerificationCallback",
+                    Target.RETURN_TRUE, "isLicenseVerified"),
+    };
+
+    private static final Target[] SIGNATURE_TARGETS = {
+            new Target("java.security.Signature",
+                    Target.RETURN_TRUE, "verify"),
+            new Target("java.security.MessageDigest",
+                    Target.RETURN_TRUE, "isEqual"),
+            new Target("android.content.pm.Signature",
+                    Target.RETURN_TRUE, "equals"),
+    };
+
+    private static final Target[] ROOT_TARGETS = {
+            new Target("com.scottyab.rootbeer.RootBeer",
+                    Target.RETURN_FALSE,
+                    "isRooted", "isRootedWithoutBusyBoxCheck",
+                    "detectRootManagementApps", "detectPotentiallyDangerousApps",
+                    "checkForBinary", "checkForDangerousProps",
+                    "checkForRWPaths", "detectTestKeys",
+                    "checkSuExists", "checkForRootNative",
+                    "checkForMagiskBinary", "checkForMagiskNative"),
+            new Target("com.scottyab.rootbeer.util.Utils",
+                    Target.RETURN_FALSE, "isRooted"),
+            new Target("eu.chainfire.libsuperuser.Shell",
+                    Target.RETURN_FALSE, "SU", "available"),
+            new Target("com.topjohnwu.superuser.Shell",
+                    Target.RETURN_FALSE, "isAppGrantedRoot"),
+    };
+
+    private static final Target[] BILLING_TARGETS = {
+            new Target("com.android.billingclient.api.BillingClientImpl",
+                    Target.FAKE_BILLING_OK, "launchBillingFlow"),
+            new Target("com.android.billingclient.api.BillingClientImpl",
+                    "acknowledgePurchase", "consumeAsync"),
+    };
+
+    private static final Target[] PINNING_TARGETS = {
+            new Target("okhttp3.CertificatePinner", "check"),
+            new Target("com.android.org.conscrypt.TrustManagerImpl",
+                    "checkServerTrusted", "checkClientTrusted",
+                    "verifyChain"),
+            new Target("org.conscrypt.TrustManagerImpl",
+                    "checkServerTrusted", "checkClientTrusted"),
+    };
+
+    private static final Target[] INTEGRITY_TARGETS = {
+            new Target("com.google.android.gms.safetynet.SafetyNetClient",
+                    "attest"),
+            new Target("com.google.android.play.core.integrity.IntegrityManager",
+                    "requestIntegrityToken"),
+            new Target("com.google.android.play.core.integrity.IntegrityManagerFactory",
+                    "create"),
+    };
 
     private static final Target[] AD_TARGETS = {
             // Google AdMob (load/show failed via guest callbacks;
@@ -641,7 +862,18 @@ public final class UniversalPatch {
                 if (!names.contains(method.getName())) continue;
                 if (NEVER_NOP.contains(method.getName())) continue;
                 if (Modifier.isAbstract(method.getModifiers())) continue;
-                if (!isSafeReturn(method.getReturnType())) continue;
+                if (!isSafeReturn(method.getReturnType())
+                        && target.mode != Target.FAKE_BILLING_OK
+                        && !(target.mode == Target.RETURN_VALUE
+                                && method.getReturnType() == String.class)) {
+                    continue;
+                }
+                if ((target.mode == Target.RETURN_TRUE
+                        || target.mode == Target.RETURN_FALSE)
+                        && method.getReturnType() != boolean.class
+                        && method.getReturnType() != Boolean.class) {
+                    continue;
+                }
                 boolean callback = hasCallbackParam(method);
                 // Only Remove Ads may touch callback overloads, and
                 // only by failing them through the guest callback.
@@ -667,6 +899,24 @@ public final class UniversalPatch {
                                     Object[] args = chain.getArgs().toArray();
                                     args[0] = Boolean.FALSE;
                                     return chain.proceed(args);
+                                }
+                                if (target.mode == Target.RETURN_TRUE) {
+                                    return Boolean.TRUE;
+                                }
+                                if (target.mode == Target.RETURN_FALSE) {
+                                    return Boolean.FALSE;
+                                }
+                                if (target.mode == Target.RETURN_VALUE) {
+                                    return parseReturnValue(
+                                            hookedMethod.getReturnType(),
+                                            target.value);
+                                }
+                                if (target.mode
+                                        == Target.FAKE_BILLING_OK) {
+                                    Object fake = fakeBillingResult(
+                                            hookedMethod.getReturnType());
+                                    if (fake != null) return fake;
+                                    return chain.proceed();
                                 }
                                 if (failCallbacks) {
                                     Object handled = interceptAdCall(
@@ -1023,6 +1273,52 @@ public final class UniversalPatch {
             }
         }
         return null;
+    }
+
+    private static Object parseReturnValue(Class<?> type, String value) {
+        try {
+            if (type == boolean.class || type == Boolean.class) {
+                return Boolean.parseBoolean(value);
+            }
+            if (type == int.class || type == Integer.class) {
+                return Integer.decode(value);
+            }
+            if (type == long.class || type == Long.class) {
+                return Long.decode(value);
+            }
+            if (type == float.class || type == Float.class) {
+                return Float.parseFloat(value);
+            }
+            if (type == double.class || type == Double.class) {
+                return Double.parseDouble(value);
+            }
+            if (type == String.class) return value;
+        } catch (Throwable ignored) {
+        }
+        return RuntimePatchEngine.defaultValue(type);
+    }
+
+    /** BillingResult.newBuilder().setResponseCode(0).build() reflectively. */
+    private static Object fakeBillingResult(Class<?> resultType) {
+        try {
+            if (!resultType.getName().endsWith("BillingResult")) {
+                return null;
+            }
+            Object builder = resultType.getMethod("newBuilder")
+                    .invoke(null);
+            builder.getClass().getMethod("setResponseCode", int.class)
+                    .invoke(builder, 0);
+            try {
+                builder.getClass().getMethod("setDebugMessage",
+                        String.class).invoke(builder,
+                        "LainBox emulated purchase (test)");
+            } catch (Throwable ignored) {
+            }
+            return builder.getClass().getMethod("build").invoke(builder);
+        } catch (Throwable t) {
+            Log.w(TAG, "fake BillingResult failed", t);
+            return null;
+        }
     }
 
     /**
@@ -1429,6 +1725,32 @@ public final class UniversalPatch {
                 hideAdViews(group.getChildAt(i), activity, budget);
             }
         }
+    }
+
+    /** Built-in catalog + script-defined custom universals. */
+    public static List<Definition> catalog() {
+        List<Definition> all = new ArrayList<>(CATALOG);
+        try {
+            for (EngineScript.CustomUniversal custom
+                    : EngineScript.load().customUniversals) {
+                if (byId(custom.id) == null) all.add(custom.definition());
+            }
+        } catch (Throwable ignored) {
+        }
+        return all;
+    }
+
+    public static Definition byIdAny(String id) {
+        Definition found = byId(id);
+        if (found != null) return found;
+        try {
+            for (EngineScript.CustomUniversal custom
+                    : EngineScript.load().customUniversals) {
+                if (custom.id.equals(id)) return custom.definition();
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
     }
 
     /** Ids of catalog patches, for persistence/UI iteration. */

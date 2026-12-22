@@ -1,0 +1,339 @@
+package top.niunaijun.blackbox.core.patch;
+
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
+
+/**
+ * Morphe (.mpp) / ReVanced (.rvp) patch-bundle importer.
+ *
+ * A bundle is a zip/jar: {@code patches.json} /
+ * {@code patches-list.json} metadata (name, description,
+ * compatiblePackages, use), compiled Kotlin patch classes
+ * ({@code classes*.dex} / {@code .class}), optional extension
+ * dexes ({@code .rve} / {@code extensions/}) and resource files.
+ *
+ * What LainPatch can honestly do with one, without embedding the
+ * upstream patcher (GPL-3.0, and its fingerprint/bytecode API is a
+ * whole runtime, not a file format):
+ * - read the metadata and list every patch it declares;
+ * - translate the declarative parts into LainPatch steps:
+ *   extension dexes become ADD_DEX (injected into the guest
+ *   classloader, exactly how extensions are meant to ship),
+ *   bundled res/assets files become ADD_FILES, an embedded
+ *   patch.txt is used as-is;
+ * - report each compiled bytecode/resource patch as unsupported
+ *   with the reason, in the generated patch.txt comments and the
+ *   preview, instead of silently dropping it. Those patches are
+ *   arbitrary Kotlin code against the ReVanced/Morphe patcher API
+ *   (fingerprints, instruction rewriting); running them needs
+ *   that patcher, which we do not copy. The equivalent LainPatch
+ *   route is an engine-script universal / matchReplace rule.
+ *
+ * No upstream code is copied; this is a clean-room reader for the
+ * documented bundle container + metadata shape.
+ */
+public final class RevancedBundle {
+
+    public static final class Converted {
+        public String patchText = "";
+        public String name = "";
+        public String author = "";
+        /** Extra pack files: path -> bytes. */
+        public final Map<String, byte[]> files = new LinkedHashMap<>();
+        public final List<String> patches = new ArrayList<>();
+        public final List<String> compatiblePackages = new ArrayList<>();
+        public int translatedSteps;
+        public int unsupportedPatches;
+    }
+
+    private RevancedBundle() {
+    }
+
+    /** True if the zip looks like a Morphe/ReVanced bundle. */
+    public static boolean isBundle(byte[] bytes, String sourceName) {
+        if (!PatchStore.isZipPack(bytes)) return false;
+        String lower = sourceName == null ? ""
+                : sourceName.toLowerCase(Locale.ROOT);
+        if (lower.endsWith(".mpp") || lower.endsWith(".rvp")) {
+            return true;
+        }
+        try {
+            for (String entry : entryNames(bytes)) {
+                String base = base(entry).toLowerCase(Locale.ROOT);
+                if (base.equals("patches.json")
+                        || base.equals("patches-list.json")
+                        || base.equals("patches-bundle.json")) {
+                    return true;
+                }
+            }
+        } catch (IOException ignored) {
+        }
+        return false;
+    }
+
+    private static List<String> entryNames(byte[] bytes)
+            throws IOException {
+        List<String> names = new ArrayList<>();
+        try (ZipInputStream zip = new ZipInputStream(
+                new ByteArrayInputStream(bytes))) {
+            ZipEntry entry;
+            int count = 0;
+            while ((entry = zip.getNextEntry()) != null) {
+                if (++count > 2048) break;
+                if (!entry.isDirectory()) {
+                    names.add(entry.getName().replace('\\', '/'));
+                }
+            }
+        }
+        return names;
+    }
+
+    private static String base(String path) {
+        int slash = path.lastIndexOf('/');
+        return slash < 0 ? path : path.substring(slash + 1);
+    }
+
+    /**
+     * Convert a bundle to a LainPatch patch.txt + pack files.
+     * {@code guestPackage} is only used for the compatibility note.
+     */
+    public static Converted convert(byte[] bytes, String sourceName,
+                                    String guestPackage)
+            throws IOException {
+        Converted out = new Converted();
+        String metadataJson = null;
+        String embeddedPatchText = null;
+        List<String> extensionDexes = new ArrayList<>();
+        List<String> resourceFiles = new ArrayList<>();
+        boolean hasCompiledPatches = false;
+        long total = 0;
+        int count = 0;
+        try (ZipInputStream zip = new ZipInputStream(
+                new ByteArrayInputStream(bytes))) {
+            ZipEntry entry;
+            while ((entry = zip.getNextEntry()) != null) {
+                if (entry.isDirectory()) continue;
+                if (++count > 2048) {
+                    throw new IOException("Bundle has too many files");
+                }
+                String name = entry.getName().replace('\\', '/');
+                byte[] data = readAll(zip);
+                total += data.length;
+                if (total > 64L * 1024 * 1024) {
+                    throw new IOException("Bundle too large unpacked");
+                }
+                String lower = name.toLowerCase(Locale.ROOT);
+                String base = base(lower);
+                if (base.equals("patches.json")
+                        || base.equals("patches-list.json")) {
+                    metadataJson = new String(data,
+                            StandardCharsets.UTF_8);
+                    out.files.put(name, data);
+                } else if (base.equals("patch.txt")) {
+                    embeddedPatchText = PatchStore.decodeTextImport(
+                            data, "patch.txt");
+                } else if (base.endsWith(".rve")
+                        || (lower.contains("extension")
+                                && base.endsWith(".dex"))) {
+                    // Extension dex: meant to be merged into the
+                    // guest. Keep under a stable pack name.
+                    String stored = "extensions/" + base(name);
+                    if (!stored.endsWith(".dex")) stored += ".dex";
+                    out.files.put(stored, data);
+                    extensionDexes.add(stored);
+                } else if (lower.startsWith("res/")
+                        || lower.startsWith("assets/")
+                        || lower.contains("/res/")
+                        || lower.contains("/assets/")) {
+                    String target = lower.contains("/res/")
+                            ? name.substring(lower.indexOf("/res/") + 1)
+                            : lower.contains("/assets/")
+                                    ? name.substring(
+                                            lower.indexOf("/assets/") + 1)
+                                    : name;
+                    out.files.put(target, data);
+                    resourceFiles.add(target);
+                } else if (base.matches("classes\\d*\\.dex")
+                        || base.endsWith(".class")) {
+                    hasCompiledPatches = true;
+                    // Keep for inspection; never executed.
+                    out.files.put("bundle/" + name, data);
+                } else if (base.endsWith(".dex")) {
+                    String stored = "extensions/" + base(name);
+                    out.files.put(stored, data);
+                    extensionDexes.add(stored);
+                } else {
+                    out.files.put(name, data);
+                }
+            }
+        }
+
+        if (metadataJson != null) {
+            parseMetadata(metadataJson, out);
+        }
+        String bundleKind = sourceName != null
+                && sourceName.toLowerCase(Locale.ROOT).endsWith(".mpp")
+                ? "Morphe" : "ReVanced";
+        out.name = stripExt(sourceName == null ? "bundle" : sourceName);
+        out.author = bundleKind + " bundle";
+
+        if (embeddedPatchText != null) {
+            out.patchText = embeddedPatchText;
+            out.translatedSteps = LainPatch.parse(embeddedPatchText)
+                    .steps.size();
+            return out;
+        }
+
+        StringBuilder text = new StringBuilder();
+        text.append("[NAME]\n").append(out.name).append("\n\n");
+        text.append("[AUTHOR]\n").append(out.author).append("\n\n");
+        text.append("# Imported ").append(bundleKind)
+                .append(" bundle by LainPatch engine v")
+                .append(DexOverlayBuilder.ENGINE_VERSION).append('\n');
+        if (!out.compatiblePackages.isEmpty()) {
+            text.append("# Compatible packages: ")
+                    .append(String.join(", ", out.compatiblePackages))
+                    .append('\n');
+            if (guestPackage != null && !guestPackage.isEmpty()
+                    && !out.compatiblePackages.contains(guestPackage)) {
+                text.append("# WARNING: this bundle does not list ")
+                        .append(guestPackage)
+                        .append(" as compatible\n");
+            }
+        }
+        if (!out.patches.isEmpty()) {
+            text.append("# Declared patches (")
+                    .append(out.patches.size()).append("):\n");
+            for (String patch : out.patches) {
+                text.append("#  - ").append(patch).append('\n');
+            }
+        }
+        if (hasCompiledPatches) {
+            out.unsupportedPatches = Math.max(1, out.patches.size());
+            text.append("# UNSUPPORTED: compiled bytecode/resource ")
+                    .append("patches in this bundle are Kotlin code ")
+                    .append("against the ").append(bundleKind)
+                    .append(" patcher API (fingerprints / instruction ")
+                    .append("rewriting). LainPatch does not embed that ")
+                    .append("patcher, so those patches are listed above ")
+                    .append("but not executed. Declarative parts below ")
+                    .append("do apply; recreate a patch as an ")
+                    .append("engine-script universal / matchReplace ")
+                    .append("rule to run it here.\n");
+        }
+        text.append('\n');
+
+        for (String dex : extensionDexes) {
+            text.append("[ADD_FILES]\nSOURCE:\n    ").append(dex)
+                    .append("\nTARGET:\n    ").append(base(dex))
+                    .append("\n[/ADD_FILES]\n\n");
+            out.translatedSteps++;
+        }
+        for (String resource : resourceFiles) {
+            text.append("[ADD_FILES]\nSOURCE:\n    ").append(resource)
+                    .append("\nTARGET:\n    ").append(resource)
+                    .append("\n[/ADD_FILES]\n\n");
+            out.translatedSteps++;
+        }
+        if (out.translatedSteps == 0) {
+            // A no-op marker step so the import is visible/editable
+            // in the Patch screen instead of vanishing, with the
+            // unsupported list above explaining why.
+            text.append("[ADD_FILES]\nSOURCE:\n    lainbox-bundle.txt\n")
+                    .append("TARGET:\n    assets/lainbox-bundle.txt\n")
+                    .append("[/ADD_FILES]\n");
+            out.files.put("lainbox-bundle.txt",
+                    ("Imported " + bundleKind + " bundle " + out.name
+                            + "\nDeclared patches: " + out.patches
+                            + "\nCompiled patches unsupported; see "
+                            + "patch.txt comments.\n")
+                            .getBytes(StandardCharsets.UTF_8));
+            out.translatedSteps = 1;
+        }
+        out.patchText = text.toString();
+        return out;
+    }
+
+    private static String stripExt(String name) {
+        String base = base(name);
+        int dot = base.lastIndexOf('.');
+        return dot > 0 ? base.substring(0, dot) : base;
+    }
+
+    private static byte[] readAll(ZipInputStream zip) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] buffer = new byte[8192];
+        int read;
+        while ((read = zip.read(buffer)) != -1) {
+            out.write(buffer, 0, read);
+            if (out.size() > 64L * 1024 * 1024) {
+                throw new IOException("Bundle entry too large");
+            }
+        }
+        return out.toByteArray();
+    }
+
+    // ---- Metadata (tiny tolerant JSON field extraction) ----------
+    // patches.json shape (ReVanced/Morphe): array of objects with
+    // name, description, use, compatiblePackages[{name, versions}]
+    // or compatiblePackages as strings; patches-list.json wraps it
+    // as {patches: [...]} / {version, patches:[...]}. We only need
+    // names + compatible package names, so extract those fields
+    // without a JSON dependency (unit tests run on plain JVM).
+
+    private static void parseMetadata(String json, Converted out) {
+        // Patch names: "name": "..." but compatiblePackages entries
+        // also use "name" for the package. Split roughly by patch
+        // objects: names that look like packages go to compatible.
+        Matcher names = Pattern.compile(
+                "\"name\"\\s*:\\s*\"([^\"]+)\"").matcher(json);
+        while (names.find()) {
+            String value = unescape(names.group(1)).trim();
+            if (value.isEmpty()) continue;
+            if (looksLikePackage(value)) {
+                if (!out.compatiblePackages.contains(value)) {
+                    out.compatiblePackages.add(value);
+                }
+            } else if (!out.patches.contains(value)) {
+                out.patches.add(value);
+            }
+        }
+        Matcher compat = Pattern.compile(
+                "\"compatiblePackages\"\\s*:\\s*\\[([^\\]]*)\\]")
+                .matcher(json);
+        while (compat.find()) {
+            Matcher strings = Pattern.compile("\"([^\"]+)\"")
+                    .matcher(compat.group(1));
+            while (strings.find()) {
+                String value = unescape(strings.group(1)).trim();
+                if (looksLikePackage(value)
+                        && !out.compatiblePackages.contains(value)) {
+                    out.compatiblePackages.add(value);
+                }
+            }
+        }
+        // A patch named like a package would be misfiled above;
+        // acceptable for a listing, and compatible list is the
+        // safety-relevant one.
+    }
+
+    private static boolean looksLikePackage(String value) {
+        return value.matches("[a-z][a-z0-9_]*(\\.[a-z0-9_]+){2,}");
+    }
+
+    private static String unescape(String value) {
+        return value.replace("\\\"", "\"").replace("\\\\", "\\")
+                .replace("\\/", "/").replace("\\n", " ");
+    }
+}

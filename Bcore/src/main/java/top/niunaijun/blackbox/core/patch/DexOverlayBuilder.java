@@ -115,7 +115,7 @@ public final class DexOverlayBuilder {
      * before manifest meta-data/removal support) are rebuilt instead
      * of silently reused.
      */
-    static final int ENGINE_VERSION = 21;
+    static final int ENGINE_VERSION = 22;
 
     /** Serialises overlay work within this process; the file lock
      *  below serialises it across guest/UI processes. */
@@ -140,6 +140,9 @@ public final class DexOverlayBuilder {
     // EngineScript; -1 = bundled defaults above).
     private static volatile long scriptRegexTimeoutMs = -1;
     private static volatile long scriptMaxWildcardSmaliBytes = -1;
+    private static volatile int scriptNeedsDetection = -1;
+    private static volatile int scriptSkipMissingSteps = -1;
+    private static volatile int scriptStrictNeeds = -1;
 
     private static long regexTimeoutMs() {
         return scriptRegexTimeoutMs > 0 ? scriptRegexTimeoutMs
@@ -347,6 +350,9 @@ public final class DexOverlayBuilder {
         EngineScript.Script script = EngineScript.load();
         scriptRegexTimeoutMs = script.regexTimeoutMs;
         scriptMaxWildcardSmaliBytes = script.maxWildcardSmaliBytes;
+        scriptNeedsDetection = script.needsDetection;
+        scriptSkipMissingSteps = script.skipMissingSteps;
+        scriptStrictNeeds = script.strictNeeds;
         long deadlineMs = System.currentTimeMillis()
                 + (apply
                         ? (script.applyTimeoutMs > 0
@@ -394,6 +400,11 @@ public final class DexOverlayBuilder {
                     packageName, userId)) {
                 UniversalPatch.Definition definition =
                         UniversalPatch.byId(universalId);
+                if (definition == null) {
+                    EngineScript.CustomUniversal custom =
+                            EngineScript.customById(script, universalId);
+                    if (custom != null) definition = custom.definition();
+                }
                 if (definition == null || !definition.hasOverlayNeeds()) {
                     continue;
                 }
@@ -1361,6 +1372,11 @@ public final class DexOverlayBuilder {
     private static List<LainPatch.Step> detectImportedNeeds(
             Work work, PatchSteps patch) {
         if (patch.parsed == null) return patch.steps;
+        if (scriptNeedsDetection == 0) {
+            work.report.add("  needs detection OFF (engine script):"
+                    + " running all steps unchecked");
+            return patch.steps;
+        }
         List<PatchNeeds.Need> needs = PatchNeeds.analyze(patch.parsed,
                 PatchStore.listPackFiles(patch.info));
         // Only pay the guest class scan when a need asks for it.
@@ -1395,6 +1411,18 @@ public final class DexOverlayBuilder {
         work.report.add("  " + PatchNeeds.summary(needs));
         work.report.addAll(lines);
         Set<LainPatch.Step> skip = PatchNeeds.stepsToSkip(needs);
+        if (!skip.isEmpty() && scriptStrictNeeds == 1) {
+            work.report.add("  STRICT NEEDS (engine script): "
+                    + skip.size() + " step(s) cannot apply; "
+                    + "aborting this patch's steps");
+            return new ArrayList<>();
+        }
+        if (!skip.isEmpty() && scriptSkipMissingSteps == 0) {
+            work.report.add("  skipMissingSteps OFF (engine script):"
+                    + " trying " + skip.size()
+                    + " step(s) with missing needs anyway");
+            return patch.steps;
+        }
         if (skip.isEmpty()) return patch.steps;
         List<LainPatch.Step> kept = new ArrayList<>();
         for (LainPatch.Step step : patch.steps) {

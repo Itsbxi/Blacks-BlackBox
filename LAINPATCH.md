@@ -210,3 +210,78 @@ skipping (engine v21):
 
 After adding, build the overlay / relaunch; the overlay cache
 key covers pack files, so the new file is picked up.
+
+## Full engine control, Lucky Patcher-style universals, Morphe/ReVanced (engine v22)
+
+**Engine Editor = full editable engine surface.** The engine script
+now covers everything the engine lets you steer, hot-applied on the
+next overlay build / guest launch (no APK): engine config
+(`set regexTimeoutMs …`), **needs control**
+(`set needsDetection on/off; set skipMissingSteps on/off;
+set strictNeeds on/off;`), per-app rules (`when package … {
+matchReplace / manifestReplace / addFile / addSmali / returnConst /
+nop / setField / freeze / setArg / enableUniversal … }`), and
+**custom universal patch definitions**:
+
+```
+universal "my_patch" "My Patch" {
+  description "What it does";
+  needsClass "com.example.Sdk";
+  hookNop "com.example.Ads#show";
+  hookReturn "com.example.License#isValid" true;
+  matchReplace("smali*/*.smali", "const/4 v0, 0x0", "const/4 v0, 0x1");
+  manifestReplace("android:allowBackup=\"false\"",
+      "android:allowBackup=\"true\"");
+  addFile("assets/lainbox/my.txt", "hello\n");
+  addSmali("smali/com/example/Helper.smali", ".class …");
+}
+```
+
+Custom universals appear in the Universal Patches list with a toggle
+(needs the v22 APK once for the UI row; `enableUniversal("my_patch")`
+in the script works hot). Their overlay actions become declared
+needs, checked against the guest like built-ins. Honest limit: true
+Java engine source cannot compile on-device — it lives in the repo
+(`Bcore/.../core/patch`) and ships as the hot-updatable engine dex
+(Check for engine update); the editor's "Engine source info" button
+says the same in-app.
+
+**New built-in universal patches** (Lucky Patcher-style generic
+patterns, opt-in per clone, Virtual Root gated, logged):
+Remove License Check (Play LVL policy `allowAccess` → true, Pairip
+license client), Remove Signature Check (`Signature.verify` /
+`MessageDigest.isEqual` → true; opt-in, can affect crypto
+comparisons), Hide Root (RootBeer/root-detection → false),
+Emulate Purchases (BillingClient `launchBillingFlow` returns a fake
+OK `BillingResult` for local testing), Disable Certificate Pinning
+(OkHttp `CertificatePinner.check`, TrustManager checks nopped),
+Allow Backup + Debuggable (manifest overlay needs), Remove
+Integrity Check (Play Integrity / SafetyNet entry points). Toggle
+rows need the v22 APK; `enableUniversal("remove_license_check")`
+etc. in the engine script works via hot update alone.
+
+**Morphe (.mpp) / ReVanced (.rvp) bundles** import from Add patch
+file (and Engine Editor Import): metadata (`patches.json` /
+`patches-list.json`) is read, declared patches and compatible
+packages are listed, extension dexes (`.rve`) become ADD_FILES dex
+injection, bundled `res/`/`assets/` become ADD_FILES, and an
+embedded `patch.txt` is used as-is. Compiled bytecode/resource
+patches are arbitrary Kotlin code against the upstream patcher API
+(fingerprints/instruction rewriting, GPL-3.0); LainPatch does not
+embed/copy that patcher, so those patches are reported
+**unsupported** in the generated patch.txt instead of silently
+dropped — recreate one as an engine-script universal/matchReplace
+rule to run it here. Bundles over the 20 MB pack cap are rejected.
+
+**Patch Bundle Registry** (https://github.com/Jman-Github/Patch-Bundle-Registry,
+catalog https://patch-bundles.jmancentral.com): the Patch screen has a
+**Patch Bundle Registry** section — Browse lists Morphe/ReVanced bundles
+the registry records as compatible with the clone's package (optional
+search term, newest per source, source repo + metadata status shown),
+and **Download + import** fetches the .mpp/.rvp from the publisher URL
+the registry records (https only, 20 MB cap, sha256 checked against the
+registry `file_hash`) and imports it through the Morphe/ReVanced importer
+above. Provenance (source, release, download URL, hash) is written to
+`registry-source.txt` next to the imported patch. The registry catalog
+is Unlicense and stores metadata only; bundle binaries and licenses
+remain their publishers'. UI section needs the v22 APK once.

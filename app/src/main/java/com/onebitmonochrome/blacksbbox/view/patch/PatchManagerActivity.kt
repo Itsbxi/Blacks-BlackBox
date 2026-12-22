@@ -11,6 +11,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.CheckBox
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
@@ -27,7 +28,9 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import top.niunaijun.blackbox.core.patch.EngineScript
 import top.niunaijun.blackbox.core.patch.PatchEngineUpdater
+import top.niunaijun.blackbox.core.patch.PatchRegistry
 import top.niunaijun.blackbox.core.patch.PatchStore
 import top.niunaijun.blackbox.core.patch.UniversalPatch
 import top.niunaijun.blackbox.core.xposed.VirtualRootManager
@@ -108,7 +111,8 @@ class PatchManagerActivity : BaseActivity() {
         val patches: List<LoadedPatch>,
         val log: String,
         val engineInfo: String,
-        val engineAutoUpdate: Boolean
+        val engineAutoUpdate: Boolean,
+        val customUniversals: List<UniversalPatch.Definition>
     )
 
     private val importPatch = registerForActivityResult(
@@ -148,6 +152,12 @@ class PatchManagerActivity : BaseActivity() {
             }
         }
     }
+
+    /** Patch Bundle Registry results (kept across refreshes). */
+    private var registryBundles: List<PatchRegistry.Bundle> = emptyList()
+    private var registryStatus: String = ""
+    private var registryQuery: String = ""
+    private var registryBusy: Boolean = false
 
     /** Option awaiting the SAF pick, with its patch directory. */
     private var pendingAddFile: Pair<java.io.File, AddFileOption>? = null
@@ -278,10 +288,16 @@ class PatchManagerActivity : BaseActivity() {
         } else {
             combined
         }
+        val customUniversals = try {
+            EngineScript.load().customUniversals.map { it.definition() }
+        } catch (t: Exception) {
+            emptyList()
+        }
         return RefreshData(
             rootEnabled, universalEnabled, patches, log,
             PatchEngineUpdater.describe(this),
-            PatchEngineUpdater.autoUpdateEnabled(this)
+            PatchEngineUpdater.autoUpdateEnabled(this),
+            customUniversals
         )
     }
 
@@ -383,7 +399,7 @@ class PatchManagerActivity : BaseActivity() {
             }
         })
         container.addView(Button(this).apply {
-            text = "Engine Editor (script + patch files)"
+            text = "Engine Editor (full engine control + patch files)"
             setOnClickListener {
                 EngineEditorActivity.start(
                     this@PatchManagerActivity, userId, packageName,
@@ -392,13 +408,27 @@ class PatchManagerActivity : BaseActivity() {
             }
         })
 
-        // Universal Patch tool: built-in patches, one tap each.
+        // Universal Patch tool: built-in patches, one tap each,
+        // plus universals the user defined in the engine script.
         container.addView(sectionHeader("Universal Patches"))
         for (definition in UniversalPatch.CATALOG) {
             container.addView(
                 universalRow(definition, definition.id in data.universalEnabled)
             )
         }
+        for (definition in data.customUniversals) {
+            container.addView(
+                universalRow(definition, definition.id in data.universalEnabled)
+            )
+        }
+        container.addView(textView(
+            "Add patch file accepts APK Editor .zip / patch.txt " +
+                "and Morphe .mpp / ReVanced .rvp bundles " +
+                "(declarative parts translated, compiled patches " +
+                "reported unsupported). Define your own universal " +
+                "patches in Engine Editor.",
+            13f, bottomPad = 4
+        ))
 
         container.addView(sectionHeader("Patch Files"))
         container.addView(Button(this).apply {
@@ -407,6 +437,122 @@ class PatchManagerActivity : BaseActivity() {
                 importPatch.launch(arrayOf("application/zip", "text/plain", "*/*"))
             }
         })
+
+        // Patch Bundle Registry: browse Morphe/ReVanced bundles
+        // recorded as compatible with this app, download + import.
+        container.addView(sectionHeader("Patch Bundle Registry"))
+        container.addView(textView(
+            "Community Morphe / ReVanced bundles for $packageName " +
+                "from the Patch Bundle Registry " +
+                "(${PatchRegistry.REGISTRY_URL}). Bundles download " +
+                "from their publishers and import like Add patch " +
+                "file; compiled patches are reported unsupported.",
+            13f, bottomPad = 4
+        ))
+        val registrySearch = EditText(this).apply {
+            hint = "Search registry (optional)"
+            setText(registryQuery)
+            setSingleLine(true)
+        }
+        container.addView(registrySearch)
+        container.addView(Button(this).apply {
+            text = if (registryBusy) "Loading registry…" else
+                "Browse registry bundles for this app"
+            isEnabled = !registryBusy
+            setOnClickListener {
+                registryQuery = registrySearch.text.toString()
+                registryBusy = true
+                registryStatus = "Loading registry…"
+                refresh()
+                lifecycleScope.launch {
+                    try {
+                        val bundles = withContext(Dispatchers.IO) {
+                            PatchRegistry.fetchBundles(
+                                packageName, registryQuery
+                            )
+                        }
+                        registryBundles = bundles
+                        registryStatus = if (bundles.isEmpty()) {
+                            "No Morphe/ReVanced bundles in the " +
+                                "registry for $packageName."
+                        } else {
+                            "${bundles.size} bundle(s) for " +
+                                "$packageName (newest per source):"
+                        }
+                    } catch (t: CancellationException) {
+                        throw t
+                    } catch (t: Exception) {
+                        registryStatus =
+                            "Registry failed: ${t.message ?: ""}"
+                    } finally {
+                        registryBusy = false
+                    }
+                    if (!isFinishing && !isDestroyed) refresh()
+                }
+            }
+        })
+        if (registryStatus.isNotEmpty()) {
+            container.addView(textView(registryStatus, 13f, bottomPad = 4))
+        }
+        for (bundle in registryBundles) {
+            container.addView(textView(
+                bundle.title(), 15f, topPad = 10, bold = true
+            ))
+            container.addView(textView(
+                bundle.subtitle(), 12f, bottomPad = 2, startPad = 8
+            ))
+            container.addView(Button(this).apply {
+                text = "Download + import ${bundle.fileName()}"
+                isEnabled = !registryBusy
+                setOnClickListener {
+                    isEnabled = false
+                    text = "Downloading…"
+                    lifecycleScope.launch {
+                        try {
+                            val info = withContext(Dispatchers.IO) {
+                                val imported = PatchRegistry
+                                    .downloadAndImport(
+                                        bundle, userId, packageName
+                                    )
+                                if (!VirtualRootManager.isEnabledSafe(
+                                        userId, packageName
+                                    )
+                                ) {
+                                    VirtualRootManager.setEnabled(
+                                        userId, packageName, true
+                                    )
+                                }
+                                imported
+                            }
+                            if (!isFinishing && !isDestroyed) {
+                                Toast.makeText(
+                                    this@PatchManagerActivity,
+                                    getString(
+                                        R.string.patch_imported,
+                                        info.name, info.ruleCount
+                                    ),
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }
+                        } catch (t: CancellationException) {
+                            throw t
+                        } catch (t: Exception) {
+                            if (!isFinishing && !isDestroyed) {
+                                Toast.makeText(
+                                    this@PatchManagerActivity,
+                                    getString(
+                                        R.string.patch_import_failed,
+                                        t.message ?: ""
+                                    ),
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }
+                        }
+                        if (!isFinishing && !isDestroyed) refresh()
+                    }
+                }
+            })
+        }
 
         if (data.patches.isEmpty()) {
             container.addView(textView(
@@ -418,7 +564,10 @@ class PatchManagerActivity : BaseActivity() {
         }
 
         val universalOverlay = data.universalEnabled.any { id ->
-            UniversalPatch.byId(id)?.hasOverlayNeeds() == true
+            UniversalPatch.byId(id)?.hasOverlayNeeds() == true ||
+                data.customUniversals.any {
+                    it.id == id && it.hasOverlayNeeds()
+                }
         }
         if (data.patches.any { it.info.enabled } || universalOverlay) {
             val status = textView(

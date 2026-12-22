@@ -39,26 +39,61 @@ public final class EngineScript {
     public static final String FILE_NAME = "engine-script.txt";
 
     public static final String DEFAULT_SCRIPT =
-            "// LainPatch engine script — edit me in the Engine Editor.\n"
-            + "// Saved script applies on the next overlay build /\n"
-            + "// guest launch. Reset restores this template.\n"
+            "// LainPatch engine script \u2014 YOU control the engine here.\n"
+            + "// This is the editable engine code surface: config, needs\n"
+            + "// control, universal patch definitions and per-app rules.\n"
+            + "// Saved script applies on the next overlay build / guest\n"
+            + "// launch (hot, no APK reinstall). Reset = this template.\n"
+            + "// True Java engine source cannot compile on-device; the\n"
+            + "// engine dex hot-updates from GitHub, and everything the\n"
+            + "// engine lets you steer is editable below.\n"
             + "\n"
-            + "// Engine config (uncomment to change):\n"
+            + "// ---- Engine config (uncomment to change) ----\n"
             + "// set regexTimeoutMs 20000;\n"
             + "// set maxWildcardSmaliKb 3072;\n"
             + "// set overlayBuildTimeoutMin 15;\n"
             + "// set applyTimeoutSec 90;\n"
             + "\n"
-            + "// Per-app rules, e.g.:\n"
+            + "// ---- Needs control ----\n"
+            + "// set needsDetection on;      // off = run steps unchecked\n"
+            + "// set skipMissingSteps on;    // off = try even if missing\n"
+            + "// set strictNeeds off;        // on = abort build on missing\n"
+            + "\n"
+            + "// ---- Define your own universal patch ----\n"
+            + "// universal \"my_patch\" \"My Patch\" {\n"
+            + "//   description \"What it does\";\n"
+            + "//   needsClass \"com.example.Sdk\";\n"
+            + "//   hookNop \"com.example.Ads#show\";\n"
+            + "//   hookReturn \"com.example.License#isValid\" true;\n"
+            + "//   matchReplace(\"smali*/*.smali\", \"const/4 v0, 0x0\",\n"
+            + "//       \"const/4 v0, 0x1\");\n"
+            + "//   manifestReplace(\"android:allowBackup=\\\"false\\\"\",\n"
+            + "//       \"android:allowBackup=\\\"true\\\"\");\n"
+            + "//   addFile(\"assets/lainbox/my.txt\", \"hello\\n\");\n"
+            + "//   addSmali(\"smali/com/example/Helper.smali\",\n"
+            + "//       \".class public Lcom/example/Helper;\\n\"\n"
+            + "//       + \".super Ljava/lang/Object;\\n\");\n"
+            + "// }\n"
+            + "// Then toggle it in Universal Patches, or:\n"
+            + "// enableUniversal(\"my_patch\");\n"
+            + "\n"
+            + "// Built-in universals: remove_ads, remove_tracking,\n"
+            + "// remove_license_check, remove_signature_check, hide_root,\n"
+            + "// emulate_purchases, disable_cert_pinning, allow_backup,\n"
+            + "// debuggable, remove_integrity_check, allow_screenshots,\n"
+            + "// block_vibration, block_update_prompts,\n"
+            + "// disable_haptic_feedback, keep_screen_on\n"
+            + "\n"
+            + "// ---- Per-app rules ----\n"
             + "// when package contains \"vpn\" {\n"
             + "//   matchReplace(\"smali*/*.smali\",\n"
             + "//       \"const/4 v0, 0x0\", \"const/4 v0, 0x1\");\n"
             + "//   returnConst(\"com.example.License#isPremium()Z\", true);\n"
             + "//   nop(\"com.example.Ads#show()V\");\n"
-            + "//   enableUniversal(\"remove_ads\");\n"
-            + "// }\n"
-            + "// when package == \"com.example.app\" {\n"
-            + "//   disableUniversal(\"remove_tracking\");\n"
+            + "//   setField(\"com.example.App#premium:Z\", true);\n"
+            + "//   freeze(\"com.example.App#coins:I\", 9999);\n"
+            + "//   setArg(\"com.example.App#setLevel(I)V\", 0, 99);\n"
+            + "//   enableUniversal(\"remove_license_check\");\n"
             + "// }\n";
 
     /** Parsed script: config + package-scoped actions + errors. */
@@ -68,11 +103,19 @@ public final class EngineScript {
         public long overlayBuildTimeoutMs = -1;
         public long applyTimeoutMs = -1;
         public final List<Action> actions = new ArrayList<>();
+        public final List<CustomUniversal> customUniversals =
+                new ArrayList<>();
+        /** Needs control: -1 unset, 0 off, 1 on. */
+        public int needsDetection = -1;
+        public int skipMissingSteps = -1;
+        public int strictNeeds = -1;
         public final List<String> errors = new ArrayList<>();
         public String text = "";
 
         public boolean isEmpty() {
-            return actions.isEmpty() && regexTimeoutMs < 0
+            return actions.isEmpty() && customUniversals.isEmpty()
+                    && needsDetection < 0 && skipMissingSteps < 0
+                    && strictNeeds < 0 && regexTimeoutMs < 0
                     && maxWildcardSmaliBytes < 0
                     && overlayBuildTimeoutMs < 0 && applyTimeoutMs < 0;
         }
@@ -86,6 +129,8 @@ public final class EngineScript {
         /** Package matcher: "", or equals:/contains:/startsWith: */
         public String packageMatcher = "";
         public int userId = -1;
+        /** Set when defined inside a universal { } block. */
+        public String universalId = "";
         public int line;
 
         public boolean appliesTo(String packageName, int user) {
@@ -101,6 +146,103 @@ public final class EngineScript {
                 case "startsWith": return packageName.startsWith(value);
                 default: return false;
             }
+        }
+    }
+
+    /** A universal patch defined in the engine script. */
+    public static final class CustomUniversal {
+        public String id = "";
+        public String title = "";
+        public String description = "";
+        public final List<String> needsClasses = new ArrayList<>();
+        public final List<Action> actions = new ArrayList<>();
+
+        /** As a catalog definition with declared needs. */
+        public UniversalPatch.Definition definition() {
+            List<UniversalPatch.Need> needs = new ArrayList<>();
+            List<String[]> hooks = new ArrayList<>();
+            String[] gate = needsClasses.toArray(new String[0]);
+            for (Action action : actions) {
+                switch (action.kind) {
+                    case "hookNop":
+                    case "hookReturn": {
+                        String member = action.args.get(0);
+                        int hash = member.indexOf('#');
+                        if (hash <= 0) break;
+                        String cls = member.substring(0, hash);
+                        String method = member.substring(hash + 1);
+                        int paren = method.indexOf('(');
+                        if (paren > 0) method = method.substring(0, paren);
+                        String mode = "nop";
+                        String value = "";
+                        if (action.kind.equals("hookReturn")
+                                && action.args.size() > 1) {
+                            value = action.args.get(1);
+                            mode = value.equals("true") ? "returnTrue"
+                                    : value.equals("false")
+                                            ? "returnFalse"
+                                            : "returnValue";
+                        }
+                        hooks.add(new String[]{cls, method, mode, value});
+                        needs.add(UniversalPatch.Need.hooks(
+                                "hook " + member, cls));
+                        break;
+                    }
+                    case "matchReplace":
+                        if (action.args.size() >= 3) {
+                            needs.add(UniversalPatch.Need.smaliOverlay(
+                                    "script matchReplace line "
+                                            + action.line,
+                                    action.args.get(0),
+                                    action.args.get(1),
+                                    action.args.get(2),
+                                    action.args.size() == 4
+                                            && action.args.get(3)
+                                                    .equals("true"),
+                                    gate));
+                        }
+                        break;
+                    case "manifestReplace":
+                        if (action.args.size() >= 2) {
+                            needs.add(UniversalPatch.Need.manifest(
+                                    "script manifestReplace line "
+                                            + action.line,
+                                    null, action.args.get(0),
+                                    action.args.get(1),
+                                    action.args.size() == 3
+                                            && action.args.get(2)
+                                                    .equals("true")));
+                        }
+                        break;
+                    case "addFile":
+                        if (action.args.size() >= 2) {
+                            needs.add(UniversalPatch.Need.addedFile(
+                                    "script addFile line " + action.line,
+                                    action.args.get(0),
+                                    action.args.get(1), gate));
+                        }
+                        break;
+                    case "addSmali":
+                        if (action.args.size() >= 2) {
+                            needs.add(UniversalPatch.Need.addedSmali(
+                                    "script addSmali line " + action.line,
+                                    action.args.get(0),
+                                    action.args.get(1), gate));
+                        }
+                        break;
+                    default:
+                        break;
+                }
+            }
+            if (needs.isEmpty()) {
+                needs.add(UniversalPatch.Need.hooks(
+                        "script runtime rules", gate));
+            }
+            return new UniversalPatch.Definition(id,
+                    title.isEmpty() ? id : title,
+                    description.isEmpty()
+                            ? "Defined in engine script" : description,
+                    1, needs, hooks);
         }
     }
 
@@ -164,7 +306,7 @@ public final class EngineScript {
             return script;
         }
         int[] pos = {0};
-        parseBlock(script, tokens, pos, "", -1, false);
+        parseBlock(script, tokens, pos, "", -1, false, null);
         return script;
     }
 
@@ -285,7 +427,8 @@ public final class EngineScript {
 
     private static void parseBlock(Script script, List<Token> tokens,
                                    int[] pos, String matcher,
-                                   int userId, boolean inBlock) {
+                                   int userId, boolean inBlock,
+                                   CustomUniversal universal) {
         while (pos[0] < tokens.size()) {
             Token t = peek(tokens, pos);
             if (t == null) return;
@@ -299,12 +442,24 @@ public final class EngineScript {
                 parseWhen(script, tokens, pos);
                 continue;
             }
+            if (!t.string && t.text.equals("universal")) {
+                parseUniversal(script, tokens, pos);
+                continue;
+            }
+            if (universal != null && !t.string
+                    && (t.text.equals("description")
+                    || t.text.equals("needsClass")
+                    || t.text.equals("hookNop")
+                    || t.text.equals("hookReturn"))) {
+                parseUniversalField(script, tokens, pos, universal);
+                continue;
+            }
             if (!t.string && t.text.equals("set")) {
                 parseSet(script, tokens, pos);
                 continue;
             }
             if (!t.string && isActionKind(t.text)) {
-                parseAction(script, tokens, pos, matcher, userId);
+                parseAction(script, tokens, pos, matcher, userId, universal);
                 continue;
             }
             script.errors.add("line " + t.line + ": unknown statement '"
@@ -330,6 +485,7 @@ public final class EngineScript {
             case "matchReplace": case "returnConst": case "nop":
             case "setField": case "freeze": case "setArg":
             case "enableUniversal": case "disableUniversal":
+            case "manifestReplace": case "addFile": case "addSmali":
             case "log":
                 return true;
             default:
@@ -375,8 +531,103 @@ public final class EngineScript {
                     + ": when needs 'package' or 'user'");
         }
         if (expect(script, tokens, pos, "{")) {
-            parseBlock(script, tokens, pos, matcher, userId, true);
+            parseBlock(script, tokens, pos, matcher, userId, true, null);
         }
+    }
+
+    private static void parseUniversal(Script script,
+                                       List<Token> tokens, int[] pos) {
+        Token kw = next(tokens, pos);
+        Token id = next(tokens, pos);
+        Token title = peek(tokens, pos);
+        CustomUniversal custom = new CustomUniversal();
+        if (id == null || !id.string) {
+            script.errors.add("line " + kw.line
+                    + ": universal needs \"id\" \"Title\" { ... }");
+        } else {
+            custom.id = id.text;
+            if (title != null && title.string) {
+                custom.title = next(tokens, pos).text;
+            } else {
+                custom.title = id.text;
+            }
+            if (!custom.id.matches("[a-z0-9_]+")) {
+                script.errors.add("line " + kw.line
+                        + ": universal id must be [a-z0-9_]+");
+            }
+            if (UniversalPatch.byId(custom.id) != null) {
+                script.errors.add("line " + kw.line + ": universal '"
+                        + custom.id + "' is built in; pick another id");
+            }
+            for (CustomUniversal other : script.customUniversals) {
+                if (other.id.equals(custom.id)) {
+                    script.errors.add("line " + kw.line
+                            + ": duplicate universal '" + custom.id + "'");
+                }
+            }
+            script.customUniversals.add(custom);
+        }
+        if (expect(script, tokens, pos, "{")) {
+            parseBlock(script, tokens, pos, "", -1, true, custom);
+        }
+    }
+
+    private static void parseUniversalField(Script script,
+                                            List<Token> tokens,
+                                            int[] pos,
+                                            CustomUniversal universal) {
+        Token kind = next(tokens, pos);
+        // Forms: description "..."; needsClass "...";
+        // hookNop "..."; hookReturn "..." value;
+        // also parenthesised: hookNop("..."); etc.
+        boolean paren = false;
+        Token peeked = peek(tokens, pos);
+        if (peeked != null && !peeked.string && peeked.text.equals("(")) {
+            pos[0]++;
+            paren = true;
+        }
+        List<String> args = new ArrayList<>();
+        while (pos[0] < tokens.size()) {
+            Token t = peek(tokens, pos);
+            if (t == null) break;
+            if (!t.string && (t.text.equals(";")
+                    || t.text.equals(")"))) {
+                pos[0]++;
+                if (t.text.equals(")")) {
+                    Token semi = peek(tokens, pos);
+                    if (semi != null && !semi.string
+                            && semi.text.equals(";")) pos[0]++;
+                }
+                break;
+            }
+            if (!t.string && t.text.equals(",")) { pos[0]++; continue; }
+            args.add(next(tokens, pos).text);
+        }
+        if (kind.text.equals("description")) {
+            if (!args.isEmpty()) universal.description = args.get(0);
+            return;
+        }
+        if (kind.text.equals("needsClass")) {
+            if (!args.isEmpty()) universal.needsClasses.add(args.get(0));
+            else script.errors.add("line " + kind.line
+                    + ": needsClass needs a class name");
+            return;
+        }
+        Action action = new Action();
+        action.kind = kind.text;
+        action.args = args;
+        action.universalId = universal.id;
+        action.line = kind.line;
+        if (args.isEmpty() || !args.get(0).contains("#")) {
+            script.errors.add("line " + kind.line + ": " + kind.text
+                    + " needs \"com.example.Class#method\"");
+        }
+        if (kind.text.equals("hookReturn") && args.size() < 2) {
+            script.errors.add("line " + kind.line
+                    + ": hookReturn needs a value (true/false/number)");
+        }
+        universal.actions.add(action);
+        script.actions.add(action);
     }
 
     private static void parseSet(Script script, List<Token> tokens,
@@ -388,6 +639,29 @@ public final class EngineScript {
         if (name == null || value == null) {
             script.errors.add("line " + set.line
                     + ": set needs a name and a number");
+            return;
+        }
+        if (name.text.equals("needsDetection")
+                || name.text.equals("skipMissingSteps")
+                || name.text.equals("strictNeeds")) {
+            int flag = value.text.equals("on")
+                    || value.text.equals("true")
+                    || value.text.equals("1") ? 1
+                    : value.text.equals("off")
+                            || value.text.equals("false")
+                            || value.text.equals("0") ? 0 : -2;
+            if (flag == -2) {
+                script.errors.add("line " + value.line + ": set "
+                        + name.text + " needs on/off");
+                return;
+            }
+            if (name.text.equals("needsDetection")) {
+                script.needsDetection = flag;
+            } else if (name.text.equals("skipMissingSteps")) {
+                script.skipMissingSteps = flag;
+            } else {
+                script.strictNeeds = flag;
+            }
             return;
         }
         long number;
@@ -417,7 +691,9 @@ public final class EngineScript {
                 script.errors.add("line " + name.line
                         + ": unknown setting '" + name.text
                         + "' (regexTimeoutMs, maxWildcardSmaliKb, "
-                        + "overlayBuildTimeoutMin, applyTimeoutSec)");
+                        + "overlayBuildTimeoutMin, applyTimeoutSec, "
+                        + "needsDetection, skipMissingSteps, "
+                        + "strictNeeds)");
         }
     }
 
@@ -427,12 +703,14 @@ public final class EngineScript {
 
     private static void parseAction(Script script, List<Token> tokens,
                                     int[] pos, String matcher,
-                                    int userId) {
+                                    int userId,
+                                    CustomUniversal universal) {
         Token kind = next(tokens, pos);
         Action action = new Action();
         action.kind = kind.text;
         action.packageMatcher = matcher;
         action.userId = userId;
+        action.universalId = universal == null ? "" : universal.id;
         action.line = kind.line;
         if (!expect(script, tokens, pos, "(")) return;
         while (true) {
@@ -449,6 +727,7 @@ public final class EngineScript {
         expect(script, tokens, pos, ";");
         validateAction(script, action);
         script.actions.add(action);
+        if (universal != null) universal.actions.add(action);
     }
 
     private static void validateAction(Script script, Action action) {
@@ -481,6 +760,20 @@ public final class EngineScript {
                             + ": setArg(member, index, value) needs 3 args");
                 }
                 break;
+            case "manifestReplace":
+                if (args < 2 || args > 3) {
+                    script.errors.add("line " + action.line
+                            + ": manifestReplace(match, replace"
+                            + "[, regex]) needs 2-3 args");
+                }
+                break;
+            case "addFile": case "addSmali":
+                if (args != 2) {
+                    script.errors.add("line " + action.line + ": "
+                            + action.kind + "(target, content) "
+                            + "needs 2 args");
+                }
+                break;
             case "nop": case "enableUniversal":
             case "disableUniversal": case "log":
                 if (args != 1) {
@@ -494,11 +787,47 @@ public final class EngineScript {
         if ((action.kind.equals("enableUniversal")
                 || action.kind.equals("disableUniversal"))
                 && args == 1
-                && UniversalPatch.byId(action.args.get(0)) == null) {
+                && UniversalPatch.byId(action.args.get(0)) == null
+                && !isCustomUniversal(script, action.args.get(0))) {
             script.errors.add("line " + action.line
                     + ": unknown universal patch '"
                     + action.args.get(0) + "'");
         }
+    }
+
+    public static boolean isCustomUniversal(Script script, String id) {
+        for (CustomUniversal custom : script.customUniversals) {
+            if (custom.id.equals(id)) return true;
+        }
+        return false;
+    }
+
+    public static CustomUniversal customById(Script script, String id) {
+        for (CustomUniversal custom : script.customUniversals) {
+            if (custom.id.equals(id)) return custom;
+        }
+        return null;
+    }
+
+    /** Enabled ids incl. custom universals (toggle or script). */
+    public static List<String> universalIds(Script script,
+                                            List<String> enabled,
+                                            String packageName,
+                                            int userId,
+                                            boolean includeCustom) {
+        List<String> ids = universalIds(script, enabled, packageName,
+                userId);
+        return ids;
+    }
+
+    private static boolean actionActive(Action action, Script script,
+                                        List<String> enabledUniversals,
+                                        String packageName, int userId) {
+        if (!action.appliesTo(packageName, userId)) return false;
+        if (action.universalId == null
+                || action.universalId.isEmpty()) return true;
+        return enabledUniversals != null
+                && enabledUniversals.contains(action.universalId);
     }
 
     // ---- Applying -------------------------------------------------
@@ -509,19 +838,43 @@ public final class EngineScript {
                                                     int userId) {
         List<LainPatch.Step> steps = new ArrayList<>();
         for (Action action : script.actions) {
-            if (!action.kind.equals("matchReplace")
-                    || action.args.size() < 3
-                    || !action.appliesTo(packageName, userId)) {
+            // Universal-scoped overlay actions run through the
+            // definition's declared needs when toggled on.
+            if (action.universalId != null
+                    && !action.universalId.isEmpty()) continue;
+            if (!action.appliesTo(packageName, userId)) continue;
+            LainPatch.Step step = new LainPatch.Step();
+            step.name = "engine-script line " + action.line;
+            if (action.kind.equals("matchReplace")
+                    && action.args.size() >= 3) {
+                step.type = "MATCH_REPLACE";
+                step.target = action.args.get(0);
+                step.match = action.args.get(1);
+                step.replace = action.args.get(2);
+                step.regex = action.args.size() == 4
+                        && action.args.get(3).equals("true");
+            } else if (action.kind.equals("manifestReplace")
+                    && action.args.size() >= 2) {
+                step.type = "MATCH_REPLACE";
+                step.target = "AndroidManifest.xml";
+                step.match = action.args.get(0);
+                step.replace = action.args.get(1);
+                step.regex = action.args.size() == 3
+                        && action.args.get(2).equals("true");
+            } else if ((action.kind.equals("addFile")
+                    || action.kind.equals("addSmali"))
+                    && action.args.size() >= 2) {
+                step.type = "ADD_FILES";
+                step.target = action.args.get(0);
+                step.source = action.args.get(0);
+                step.universalNeed = action.kind.equals("addSmali")
+                        ? UniversalPatch.Need.addedSmali(step.name,
+                                step.target, action.args.get(1))
+                        : UniversalPatch.Need.addedFile(step.name,
+                                step.target, action.args.get(1));
+            } else {
                 continue;
             }
-            LainPatch.Step step = new LainPatch.Step();
-            step.type = "MATCH_REPLACE";
-            step.name = "engine-script line " + action.line;
-            step.target = action.args.get(0);
-            step.match = action.args.get(1);
-            step.replace = action.args.get(2);
-            step.regex = action.args.size() == 4
-                    && action.args.get(3).equals("true");
             steps.add(step);
         }
         return steps;
@@ -531,9 +884,18 @@ public final class EngineScript {
     public static List<LainPatch.Rule> runtimeRules(Script script,
                                                     String packageName,
                                                     int userId) {
+        return runtimeRules(script, packageName, userId,
+                universalIds(script, new ArrayList<String>(),
+                        packageName, userId));
+    }
+
+    public static List<LainPatch.Rule> runtimeRules(
+            Script script, String packageName, int userId,
+            List<String> enabledUniversals) {
         StringBuilder generated = new StringBuilder();
         for (Action action : script.actions) {
-            if (!action.appliesTo(packageName, userId)) continue;
+            if (!actionActive(action, script, enabledUniversals,
+                    packageName, userId)) continue;
             switch (action.kind) {
                 case "returnConst":
                     if (action.args.size() == 2) {
@@ -619,7 +981,8 @@ public final class EngineScript {
         for (String error : script.errors) lines.add("✗ " + error);
         if (script.errors.isEmpty()) {
             lines.add("✓ script OK: " + script.actions.size()
-                    + " action(s)"
+                    + " action(s), " + script.customUniversals.size()
+                    + " custom universal(s)"
                     + (script.isEmpty()
                             ? " (no config/actions — engine defaults)"
                             : ""));

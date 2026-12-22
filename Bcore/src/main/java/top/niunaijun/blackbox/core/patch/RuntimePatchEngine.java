@@ -74,7 +74,7 @@ public final class RuntimePatchEngine {
                             packageName),
                     packageName, userId);
             List<LainPatch.Rule> scriptRules = EngineScript
-                    .runtimeRules(script, packageName, userId);
+                    .runtimeRules(script, packageName, userId, universal);
             if (enabled.isEmpty() && universal.isEmpty()
                     && scriptRules.isEmpty()) return;
             if (!INSTALLED.compareAndSet(false, true)) return;
@@ -119,6 +119,11 @@ public final class RuntimePatchEngine {
             for (String universalId : universal) {
                 UniversalPatch.Definition definition =
                         UniversalPatch.byId(universalId);
+                if (definition == null) {
+                    EngineScript.CustomUniversal custom =
+                            EngineScript.customById(script, universalId);
+                    if (custom != null) definition = custom.definition();
+                }
                 if (definition == null) continue;
                 UniversalPatch.InstallResult result =
                         UniversalPatch.install(definition, application,
