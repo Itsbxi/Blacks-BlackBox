@@ -110,3 +110,127 @@ dependencies {
 
     
 }
+
+// LainPatch hot-update engine dex: dex ONLY the patch package
+// (minus the stable host API: PatchEngine + PatchEngineUpdater)
+// so small engine fixes ship as a downloadable release asset
+// instead of a full APK reinstall. Host classes + dependencies
+// are d8 classpath only, never packaged into the engine dex.
+tasks.register('buildPatchEngineDex') {
+    dependsOn 'compileDebugJavaWithJavac'
+    def outDir = layout.buildDirectory.dir('outputs/lainpatch-engine')
+    outputs.dir(outDir)
+    doLast {
+        def builderSource = file('src/main/java/top/niunaijun/blackbox/core/patch/DexOverlayBuilder.java').text
+        def versionMatcher = builderSource =~ /ENGINE_VERSION\s*=\s*(\d+)/
+        if (!versionMatcher.find()) {
+            throw new GradleException('ENGINE_VERSION not found')
+        }
+        def engineVersion = versionMatcher.group(1)
+        def classesDir = layout.buildDirectory
+                .dir('intermediates/javac/debug/classes').get().asFile
+        if (!classesDir.isDirectory()) {
+            // AGP layout fallback: find the compiled patch package.
+            def found = fileTree(layout.buildDirectory.get().asFile)
+                    .matching { include '**/top/niunaijun/blackbox/core/patch/PatchEngineImpl.class' }
+                    .files
+            if (found.isEmpty()) {
+                throw new GradleException('compiled patch classes not found')
+            }
+            def impl = found.first()
+            // .../top/niunaijun/blackbox/core/patch/PatchEngineImpl.class
+            classesDir = impl.parentFile.parentFile.parentFile
+                    .parentFile.parentFile.parentFile
+        }
+        def patchDir = new File(classesDir,
+                'top/niunaijun/blackbox/core/patch')
+        def inputs = fileTree(patchDir) {
+            include '*.class'
+            exclude 'PatchEngine.class', 'PatchEngine$*.class',
+                    'PatchEngineUpdater.class',
+                    'PatchEngineUpdater$*.class'
+        }.files.sort()
+        if (inputs.isEmpty()) {
+            throw new GradleException('no patch engine classes to dex')
+        }
+        def sdkDir = System.getenv('ANDROID_HOME')
+                ?: System.getenv('ANDROID_SDK_ROOT')
+        if (!sdkDir) {
+            def localProps = new Properties()
+            def localFile = rootProject.file('local.properties')
+            if (localFile.isFile()) {
+                localFile.withInputStream { localProps.load(it) }
+                sdkDir = localProps.getProperty('sdk.dir')
+            }
+        }
+        if (!sdkDir) throw new GradleException('Android SDK not found')
+        def buildTools = new File(sdkDir, 'build-tools')
+                .listFiles()?.findAll { it.isDirectory() }
+                ?.sort { it.name }?.last()
+        def d8 = new File(buildTools, 'd8')
+        if (!d8.isFile()) throw new GradleException("d8 not found: $d8")
+        def androidJar = new File(sdkDir,
+                "platforms/android-${rootProject.ext.compileSdkVersion}/android.jar")
+        // Classpath: host classes + dependency jars (AAR classes.jar
+        // extracted). Referenced types resolve at runtime from the
+        // host APK; they must not be copied into the engine dex.
+        def classpath = [classesDir.absolutePath]
+        def cpDir = layout.buildDirectory
+                .dir('lainpatch-engine-classpath').get().asFile
+        cpDir.mkdirs()
+        configurations.debugRuntimeClasspath.files.each { dep ->
+            if (dep.name.endsWith('.aar')) {
+                def extracted = new File(cpDir,
+                        dep.name.replace('.aar', '-classes.jar'))
+                if (!extracted.isFile()) {
+                    copy {
+                        from zipTree(dep)
+                        include 'classes.jar'
+                        into cpDir
+                        rename 'classes.jar', extracted.name
+                    }
+                }
+                if (extracted.isFile()) classpath << extracted.absolutePath
+            } else if (dep.name.endsWith('.jar')) {
+                classpath << dep.absolutePath
+            }
+        }
+        // Sibling project classes (black-reflection etc.).
+        rootProject.subprojects.each { sub ->
+            def subClasses = new File(sub.buildDir,
+                    'intermediates/javac/debug/classes')
+            if (subClasses.isDirectory()) {
+                classpath << subClasses.absolutePath
+            }
+        }
+        def out = outDir.get().asFile
+        out.mkdirs()
+        def dexOutDir = new File(out, 'dex-tmp')
+        dexOutDir.mkdirs()
+        def command = [d8.absolutePath, '--min-api', '21',
+                '--lib', androidJar.absolutePath,
+                '--output', dexOutDir.absolutePath]
+        classpath.unique().each { command += ['--classpath', it] }
+        command += inputs.collect { it.absolutePath }
+        logger.lifecycle("Dexing ${inputs.size()} patch engine classes -> lainpatch-engine-v${engineVersion}.dex")
+        exec { commandLine command }
+        def dex = new File(dexOutDir, 'classes.dex')
+        if (!dex.isFile()) throw new GradleException('d8 produced no classes.dex')
+        def dest = new File(out, "lainpatch-engine-v${engineVersion}.dex")
+        dest.bytes = dex.bytes
+        def digest = java.security.MessageDigest.getInstance('SHA-256')
+        dest.withInputStream { input ->
+            byte[] buffer = new byte[65536]
+            int read
+            while ((read = input.read(buffer)) > 0) {
+                digest.update(buffer, 0, read)
+            }
+        }
+        def hex = digest.digest().collect {
+            String.format('%02x', it)
+        }.join('')
+        new File(out, "lainpatch-engine-v${engineVersion}.dex.sha256")
+                .text = "${hex}  ${dest.name}\n"
+        logger.lifecycle("Engine dex: ${dest} sha256=${hex}")
+    }
+}

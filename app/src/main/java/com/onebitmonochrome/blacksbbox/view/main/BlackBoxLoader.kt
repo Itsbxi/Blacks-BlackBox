@@ -11,8 +11,7 @@ import top.niunaijun.blackbox.core.xposed.VirtualRootManager
 import top.niunaijun.blackbox.core.shizuku.VirtualShizuku
 import top.niunaijun.blackbox.core.xposed.VirtualXposedService
 import top.niunaijun.blackbox.core.toki.TokiHooks
-import top.niunaijun.blackbox.core.patch.DexOverlayBuilder
-import top.niunaijun.blackbox.core.patch.RuntimePatchEngine
+import top.niunaijun.blackbox.core.patch.PatchEngineUpdater
 import top.niunaijun.blackbox.app.configuration.AppLifecycleCallback
 import top.niunaijun.blackbox.app.configuration.ClientConfiguration
 import top.niunaijun.blackbox.fake.device.DeviceSpoofManager
@@ -145,7 +144,7 @@ class BlackBoxLoader {
                                         // before providers/Application.
                                         if (packageName != null && context != null) {
                                             try {
-                                                RuntimePatchEngine.installUniversalEarly(context, packageName, userId)
+                                                PatchEngineUpdater.engine(context).installUniversalEarly(context, packageName, userId)
                                             } catch (t: Throwable) {
                                                 Log.e(TAG, "Early patch install failed for $packageName", t)
                                             }
@@ -209,7 +208,7 @@ class BlackBoxLoader {
                                             // pay any cost; requires Virtual
                                             // Root opt-in for the app.
                                             try {
-                                                RuntimePatchEngine.installIfEnabled(application, packageName, userId)
+                                                PatchEngineUpdater.engine(application).installRuntime(application, packageName, userId)
                                             } catch (t: Throwable) {
                                                 Log.e(TAG, "Patch install failed for $packageName", t)
                                             }
@@ -245,7 +244,7 @@ class BlackBoxLoader {
                                         // every guest, patched or not.
                                         try {
                                             if (packageName != null) {
-                                                DexOverlayBuilder.markGuestStarted(userId, packageName)
+                                                PatchEngineUpdater.engine(application).markGuestStarted(userId, packageName)
                                             }
                                         } catch (t: Throwable) {
                                             Log.e(TAG, "Overlay crash-guard clear failed for $packageName", t)

@@ -133,6 +133,22 @@ public final class DexOverlayBuilder {
     /** Wildcard scans skip absurd single classes (targeted exact
      *  files are still processed). */
     private static final long MAX_WILDCARD_SMALI_BYTES = 3L * 1024L * 1024L;
+    // Engine-script config overrides (set per run from
+    // EngineScript; -1 = bundled defaults above).
+    private static volatile long scriptRegexTimeoutMs = -1;
+    private static volatile long scriptMaxWildcardSmaliBytes = -1;
+
+    private static long regexTimeoutMs() {
+        return scriptRegexTimeoutMs > 0 ? scriptRegexTimeoutMs
+                : REGEX_FILE_TIMEOUT_MS;
+    }
+
+    private static long maxWildcardSmaliBytes() {
+        return scriptMaxWildcardSmaliBytes > 0
+                ? scriptMaxWildcardSmaliBytes
+                : MAX_WILDCARD_SMALI_BYTES;
+    }
+
     private static final AtomicBoolean BUILDING = new AtomicBoolean(false);
     private static final AtomicBoolean CANCEL_REQUESTED =
             new AtomicBoolean(false);
@@ -267,7 +283,7 @@ public final class DexOverlayBuilder {
                 }
                 if (System.currentTimeMillis() > deadlineMs) {
                     throw new RegexTimeout("regex timed out after "
-                            + REGEX_FILE_TIMEOUT_MS / 1000 + "s on one file");
+                            + regexTimeoutMs() / 1000 + "s on one file");
                 }
             }
         }
@@ -302,6 +318,8 @@ public final class DexOverlayBuilder {
         LainPatch parsed;
         /** Non-null for synthetic universal-patch overlay needs. */
         UniversalPatch.Definition universal;
+        /** Cache-key material for synthetic (engine-script) steps. */
+        String cacheMaterial;
     }
 
     public static void installIfEnabled(ApplicationInfo info,
@@ -323,9 +341,17 @@ public final class DexOverlayBuilder {
                             ClassLoader guestClassLoader,
                             Context context, boolean apply) {
         List<String> report = new ArrayList<>();
+        EngineScript.Script script = EngineScript.load();
+        scriptRegexTimeoutMs = script.regexTimeoutMs;
+        scriptMaxWildcardSmaliBytes = script.maxWildcardSmaliBytes;
         long deadlineMs = System.currentTimeMillis()
-                + (apply ? APPLY_BUILD_TIMEOUT_MS
-                        : BUILD_ONLY_TIMEOUT_MS);
+                + (apply
+                        ? (script.applyTimeoutMs > 0
+                                ? script.applyTimeoutMs
+                                : APPLY_BUILD_TIMEOUT_MS)
+                        : (script.overlayBuildTimeoutMs > 0
+                                ? script.overlayBuildTimeoutMs
+                                : BUILD_ONLY_TIMEOUT_MS));
         int oldPriority = Process.getThreadPriority(Process.myTid());
         boolean buildingMarked = false;
         try {
@@ -358,8 +384,11 @@ public final class DexOverlayBuilder {
             // one into synthetic steps so the same cache/lock/
             // timeout/manifest-diff machinery runs them; per-guest
             // detection in build() applies only needed parts.
-            for (String universalId : PatchStore
-                    .enabledUniversalPatches(userId, packageName)) {
+            for (String universalId : EngineScript.universalIds(
+                    script,
+                    PatchStore.enabledUniversalPatches(userId,
+                            packageName),
+                    packageName, userId)) {
                 UniversalPatch.Definition definition =
                         UniversalPatch.byId(universalId);
                 if (definition == null || !definition.hasOverlayNeeds()) {
@@ -375,6 +404,26 @@ public final class DexOverlayBuilder {
                 patches.add(entry);
                 stepCount += entry.steps.size();
             }
+            // Engine-script matchReplace actions become synthetic
+            // overlay steps through the same machinery/cache.
+            List<LainPatch.Step> scriptSteps = EngineScript
+                    .overlaySteps(script, packageName, userId);
+            if (!scriptSteps.isEmpty()) {
+                PatchSteps entry = new PatchSteps();
+                entry.info = new PatchStore.PatchInfo();
+                entry.info.id = "engine-script";
+                entry.info.name = "Engine script";
+                entry.info.enabled = true;
+                try {
+                    entry.info.dir = EngineScript.scriptFile()
+                            .getParentFile();
+                } catch (Throwable ignored) {
+                }
+                entry.steps = scriptSteps;
+                entry.cacheMaterial = "engine-script\n" + script.text;
+                patches.add(entry);
+                stepCount += scriptSteps.size();
+            }
             if (patches.isEmpty()) return;
             progressReset("Starting overlay build");
             CANCEL_REQUESTED.set(false);
@@ -385,6 +434,11 @@ public final class DexOverlayBuilder {
                     + userId + "): " + stepCount + " step(s) from "
                     + patches.size() + " patch(es), engine v"
                     + ENGINE_VERSION);
+            for (String error : script.errors) {
+                report.add("engine-script error: " + error);
+            }
+            report.addAll(EngineScript.logLines(script, packageName,
+                    userId));
             // Write early so a crash/hang during overlay build still
             // leaves a visible log instead of "Nothing yet".
             PatchStore.writeOverlayLog(userId, packageName,
@@ -1552,7 +1606,7 @@ public final class DexOverlayBuilder {
                     manifest ? 0 : Pattern.DOTALL).matcher(
                     new TimedCharSequence(content, Math.min(
                             work.deadlineMs, System.currentTimeMillis()
-                                    + REGEX_FILE_TIMEOUT_MS)));
+                                    + regexTimeoutMs())));
             return matcher.find() ? matcher : null;
         }
         int index = content.indexOf(match);
@@ -2675,7 +2729,7 @@ public final class DexOverlayBuilder {
         for (String path : selection.paths) {
             File file = new File(work.smaliRoot, path + ".smali");
             if (file.isFile() || work.modifiedSmali.containsKey(file)) {
-                if (file.length() > MAX_WILDCARD_SMALI_BYTES
+                if (file.length() > maxWildcardSmaliBytes()
                         && selection.paths.size() > 1
                         && !work.modifiedSmali.containsKey(file)) {
                     continue;
@@ -2942,7 +2996,7 @@ public final class DexOverlayBuilder {
                                         options.get());
                             }
                             if (text.length()
-                                    > MAX_WILDCARD_SMALI_BYTES
+                                    > maxWildcardSmaliBytes()
                                     && paths.size() > 1
                                     && !modified) {
                                 result.skippedLarge = true;
@@ -3209,7 +3263,7 @@ public final class DexOverlayBuilder {
                                          LainPatch.Step step,
                                          boolean dotAll) {
         return applyMatchReplace(content, step, dotAll,
-                System.currentTimeMillis() + REGEX_FILE_TIMEOUT_MS);
+                System.currentTimeMillis() + regexTimeoutMs());
     }
 
     static ApplyResult applyMatchReplace(String content,
@@ -3226,7 +3280,7 @@ public final class DexOverlayBuilder {
                                          long deadlineMs,
                                          Pattern precompiled) {
         long regexDeadline = Math.min(deadlineMs,
-                System.currentTimeMillis() + REGEX_FILE_TIMEOUT_MS);
+                System.currentTimeMillis() + regexTimeoutMs());
         ApplyResult result = new ApplyResult();
         result.text = content;
         String match = step.match == null ? "" : step.match;
@@ -3617,6 +3671,11 @@ public final class DexOverlayBuilder {
         for (PatchSteps patch : patches) {
             if (patch.universal != null) {
                 digest.update(patch.universal.cacheMaterial()
+                        .getBytes(StandardCharsets.UTF_8));
+                continue;
+            }
+            if (patch.cacheMaterial != null) {
+                digest.update(patch.cacheMaterial
                         .getBytes(StandardCharsets.UTF_8));
                 continue;
             }

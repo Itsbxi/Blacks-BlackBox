@@ -27,8 +27,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import top.niunaijun.blackbox.core.patch.DexOverlayBuilder
-import top.niunaijun.blackbox.core.patch.PatchNeeds
+import top.niunaijun.blackbox.core.patch.PatchEngineUpdater
 import top.niunaijun.blackbox.core.patch.PatchStore
 import top.niunaijun.blackbox.core.patch.UniversalPatch
 import top.niunaijun.blackbox.core.xposed.VirtualRootManager
@@ -66,7 +65,7 @@ class PatchManagerActivity : BaseActivity() {
 
     /** Main thread: paint the live 0-100% bar from the builder. */
     private fun updateBuildProgress() {
-        val progress = DexOverlayBuilder.currentProgress()
+        val progress = PatchEngineUpdater.engine(this).progress()
         buildProgressBar?.apply {
             isIndeterminate = false
             max = 100
@@ -92,7 +91,9 @@ class PatchManagerActivity : BaseActivity() {
         val rootEnabled: Boolean,
         val universalEnabled: Set<String>,
         val patches: List<LoadedPatch>,
-        val log: String
+        val log: String,
+        val engineInfo: String,
+        val engineAutoUpdate: Boolean
     )
 
     private val importPatch = registerForActivityResult(
@@ -147,12 +148,14 @@ class PatchManagerActivity : BaseActivity() {
         }
         scrollView = ScrollView(this).apply { addView(container) }
         setContentView(scrollView)
+        // Daily background engine check (toggle in Engine section).
+        PatchEngineUpdater.maybeAutoUpdate(this)
         refresh()
     }
 
     override fun onDestroy() {
         if (overlayBuilding) {
-            DexOverlayBuilder.requestCancelBuild()
+            PatchEngineUpdater.engine(this).requestCancelBuild()
         }
         super.onDestroy()
     }
@@ -214,32 +217,17 @@ class PatchManagerActivity : BaseActivity() {
         } else {
             combined
         }
-        return RefreshData(rootEnabled, universalEnabled, patches, log)
+        return RefreshData(
+            rootEnabled, universalEnabled, patches, log,
+            PatchEngineUpdater.describe(this),
+            PatchEngineUpdater.autoUpdateEnabled(this)
+        )
     }
 
-    /** Runs on Dispatchers.IO: reads and parses the patch file. */
+    /** Runs on Dispatchers.IO: engine parses + needs-checks. */
     private fun previewLines(info: PatchStore.PatchInfo): List<String> {
         return try {
-            val parsed = PatchStore.loadPatch(info)
-            val lines = ArrayList<String>(
-                parsed.rules.size + parsed.unsupported.size + parsed.errors.size
-            )
-            for (rule in parsed.rules) lines.add("✓ " + rule.describe())
-            for (unsupported in parsed.unsupported) lines.add("⚠ $unsupported")
-            for (error in parsed.errors) lines.add("✗ $error")
-            // Needs detection: what this patch file needs (smali,
-            // added files, manifest, dex, assets, libs, resources),
-            // what the pack/engine supplies, and what is missing or
-            // unsupported. Guest targets are checked at build time
-            // and logged in the apply log.
-            val needs = PatchNeeds.analyze(
-                parsed, PatchStore.listPackFiles(info)
-            )
-            if (needs.isNotEmpty()) {
-                lines.add(PatchNeeds.summary(needs))
-                for (need in needs) lines.add(need.line())
-            }
-            lines
+            PatchEngineUpdater.engine(this).previewLines(info.dir)
         } catch (t: Exception) {
             listOf("✗ ${t.message}")
         }
@@ -281,6 +269,47 @@ class PatchManagerActivity : BaseActivity() {
                 else R.string.patch_virtual_root_off
             ), 14f, bottomPad = 4
         ))
+
+        // Patch engine: hot-updatable dex + in-app editor.
+        container.addView(sectionHeader("Patch Engine"))
+        container.addView(textView(data.engineInfo, 14f, bottomPad = 4))
+        container.addView(CheckBox(this).apply {
+            text = "Auto-update engine (daily check)"
+            isChecked = data.engineAutoUpdate
+            setOnCheckedChangeListener { _, checked ->
+                PatchEngineUpdater.setAutoUpdateEnabled(
+                    this@PatchManagerActivity, checked
+                )
+            }
+        })
+        container.addView(Button(this).apply {
+            text = "Check for engine update"
+            setOnClickListener {
+                isEnabled = false
+                text = "Checking…"
+                lifecycleScope.launch {
+                    val result = withContext(Dispatchers.IO) {
+                        PatchEngineUpdater.checkForUpdate(
+                            this@PatchManagerActivity
+                        )
+                    }
+                    Toast.makeText(
+                        this@PatchManagerActivity, result.message,
+                        Toast.LENGTH_LONG
+                    ).show()
+                    if (!isFinishing && !isDestroyed) refresh()
+                }
+            }
+        })
+        container.addView(Button(this).apply {
+            text = "Engine Editor (script + patch files)"
+            setOnClickListener {
+                EngineEditorActivity.start(
+                    this@PatchManagerActivity, userId, packageName,
+                    appName
+                )
+            }
+        })
 
         // Universal Patch tool: built-in patches, one tap each.
         container.addView(sectionHeader("Universal Patches"))
@@ -345,7 +374,7 @@ class PatchManagerActivity : BaseActivity() {
             buildProgressBar = bar
             container.addView(bar)
             if (overlayBuilding ||
-                DexOverlayBuilder.currentProgress().state != "idle"
+                PatchEngineUpdater.engine(this).progress().state != "idle"
             ) {
                 updateBuildProgress()
             }
@@ -359,13 +388,13 @@ class PatchManagerActivity : BaseActivity() {
                     if (overlayBuilding) {
                         // Cooperative: lands between files/steps, or
                         // after the current dex disassembly.
-                        DexOverlayBuilder.requestCancelBuild()
+                        PatchEngineUpdater.engine(this).requestCancelBuild()
                         isEnabled = false
                         text = "Cancelling…"
                         buildStatusView?.text =
                             "Cancelling… (finishes current dex first)"
                         buildPercentView?.text =
-                            "${DexOverlayBuilder.currentProgress().percent}% — cancelling…"
+                            "${PatchEngineUpdater.engine(this).progress().percent}% — cancelling…"
                         return@setOnClickListener
                     }
                     overlayBuilding = true
@@ -409,10 +438,12 @@ class PatchManagerActivity : BaseActivity() {
                                 try {
                                     val info = packageManager
                                         .getApplicationInfo(packageName, 0)
-                                    DexOverlayBuilder.buildOnly(
-                                        info, packageName, userId,
-                                        this@PatchManagerActivity
-                                    )
+                                    PatchEngineUpdater
+                                        .engine(this@PatchManagerActivity)
+                                        .buildOverlay(
+                                            info, packageName, userId,
+                                            this@PatchManagerActivity
+                                        )
                                 } catch (t: Throwable) {
                                     PatchStore.writeOverlayLog(
                                         userId, packageName,

@@ -145,3 +145,36 @@ Debug builds use a fixed, public debug keystore
 CI builds install over each other and keep clones/settings. Switching
 to it from an older CI build needs one last uninstall (which wipes
 clones/settings). Never use this key for a release build.
+
+## Hot-updatable engine + Engine Editor
+
+The patch engine (overlay builder, runtime hooks, parser, needs,
+manifest generation, universal-patch execution) ships both bundled
+in the APK and as a standalone `lainpatch-engine-v<N>.dex`
+(+ `.sha256`) GitHub release asset built by
+`:Bcore:buildPatchEngineDex`. In the Patch screen, **Patch Engine**
+shows the active engine version/source, a manual **Check for
+engine update** button, and an auto-update toggle (daily check on
+Patch screen open). A newer verified dex downloads to
+`files/lainpatch-engine/`, loads child-first over the bundled
+engine, and applies on the next overlay build / guest launch;
+hash/load/linkage failures roll back to the bundled engine.
+Changing the stable host interface (`PatchEngine` /
+`PatchEngineUpdater`), the Patch UI, or non-patch app code still
+needs an APK; engine-only fixes do not.
+
+**Engine Editor** (Patch screen → Engine Editor) edits, with
+monospace syntax highlighting, validate/save-apply/reset and
+export/import:
+
+- the **engine script** (`engine-script.txt`): JS-like rules that
+  really drive the engine — `set regexTimeoutMs …;`,
+  `when package contains "vpn" { matchReplace(...);
+  returnConst("com.example.License#isPremium()Z", true);
+  nop(...); setField(...); freeze(...); setArg(...);
+  enableUniversal("remove_ads"); disableUniversal(...); }` —
+  read fresh on every overlay build / guest launch; and
+- each imported **patch.txt** for the app.
+
+Reset restores the bundled script template and drops any
+downloaded engine dex.

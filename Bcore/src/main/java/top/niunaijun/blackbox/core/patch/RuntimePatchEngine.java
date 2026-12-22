@@ -67,9 +67,16 @@ public final class RuntimePatchEngine {
             for (PatchStore.PatchInfo info : patches) {
                 if (info.enabled) enabled.add(info);
             }
-            List<String> universal =
-                    PatchStore.enabledUniversalPatches(userId, packageName);
-            if (enabled.isEmpty() && universal.isEmpty()) return;
+            EngineScript.Script script = EngineScript.load();
+            List<String> universal = EngineScript.universalIds(
+                    script,
+                    PatchStore.enabledUniversalPatches(userId,
+                            packageName),
+                    packageName, userId);
+            List<LainPatch.Rule> scriptRules = EngineScript
+                    .runtimeRules(script, packageName, userId);
+            if (enabled.isEmpty() && universal.isEmpty()
+                    && scriptRules.isEmpty()) return;
             if (!INSTALLED.compareAndSet(false, true)) return;
 
             List<String> report = new ArrayList<>();
@@ -206,6 +213,26 @@ public final class RuntimePatchEngine {
                     }
                 }
             }
+            for (String error : script.errors) {
+                report.add("engine-script error: " + error);
+            }
+            report.addAll(EngineScript.logLines(script, packageName,
+                    userId));
+            for (LainPatch.Rule rule : scriptRules) {
+                try {
+                    applyRule(rule, application, null, loader, xposed,
+                            freezes);
+                    applied++;
+                    report.add("  ok: engine-script "
+                            + rule.describe());
+                } catch (Throwable t) {
+                    failed++;
+                    report.add("  FAILED: engine-script "
+                            + rule.describe() + " ("
+                            + t.getClass().getSimpleName() + ": "
+                            + t.getMessage() + ")");
+                }
+            }
             if (!freezes.isEmpty()) {
                 boolean started = startFreezeThread(freezes);
                 report.add("Freeze thread: " + freezes.size()
@@ -235,8 +262,11 @@ public final class RuntimePatchEngine {
                                              int userId) {
         try {
             if (context == null || packageName == null) return;
-            List<String> universal =
-                    PatchStore.enabledUniversalPatches(userId, packageName);
+            List<String> universal = EngineScript.universalIds(
+                    EngineScript.load(),
+                    PatchStore.enabledUniversalPatches(userId,
+                            packageName),
+                    packageName, userId);
             if (!universal.contains(UniversalPatch.REMOVE_ADS.id)) return;
             if (!VirtualRootManager.isEnabledSafe(userId, packageName)) {
                 return;

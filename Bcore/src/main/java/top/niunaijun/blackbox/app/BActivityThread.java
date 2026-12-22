@@ -68,7 +68,7 @@ import top.niunaijun.blackbox.core.IOCore;
 import top.niunaijun.blackbox.core.NativeCore;
 import top.niunaijun.blackbox.core.xposed.SuAuthorizationHooks;
 import top.niunaijun.blackbox.core.xposed.VirtualRootManager;
-import top.niunaijun.blackbox.core.patch.DexOverlayBuilder;
+import top.niunaijun.blackbox.core.patch.PatchEngineUpdater;
 import top.niunaijun.blackbox.core.env.VirtualRuntime;
 import top.niunaijun.blackbox.core.system.user.BUserHandle;
 import top.niunaijun.blackbox.entity.AppConfig;
@@ -484,8 +484,9 @@ public class BActivityThread extends IBActivityThread.Stub {
         // Root; baseline guests keep exact startup behaviour.
         try {
             ClassLoader guestCl = BRLoadedApk.get(loadedApk).getClassLoader();
-            DexOverlayBuilder.installIfEnabled(applicationInfo, packageName,
-                    virtualUserId, guestCl, packageContext);
+            PatchEngineUpdater.engine(packageContext)
+                    .installOverlay(applicationInfo, packageName,
+                            virtualUserId, guestCl, packageContext);
         } catch (Throwable t) {
             Slog.w(TAG, "LainPatch overlay failed for " + packageName, t);
         }

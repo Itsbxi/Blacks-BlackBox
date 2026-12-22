@@ -623,4 +623,46 @@ public class LainPatchTest {
         assertEquals(99, DexOverlayBuilder.percentFor(5000, 1000, 25));
         assertEquals(10, DexOverlayBuilder.percentFor(5, 0, 10));
     }
+
+    @Test
+    public void engineScriptParsesAndApplies() {
+        String text = "set regexTimeoutMs 30000;\n"
+                + "when package contains \"vpn\" {\n"
+                + "  matchReplace(\"smali*/*.smali\", "
+                + "\"const/4 v0, 0x0\", \"const/4 v0, 0x1\");\n"
+                + "  returnConst(\"com.example.License#isPremium()Z\","
+                + " true);\n"
+                + "  enableUniversal(\"remove_ads\");\n"
+                + "}\n"
+                + "when package == \"com.other.app\" {\n"
+                + "  disableUniversal(\"remove_tracking\");\n"
+                + "}\n";
+        EngineScript.Script script = EngineScript.parse(text);
+        assertTrue(script.errors.toString(), script.errors.isEmpty());
+        assertEquals(30000, script.regexTimeoutMs);
+        // Matching guest: overlay step + runtime rule + universal on.
+        assertEquals(1, EngineScript.overlaySteps(
+                script, "free.vpn.app", 0).size());
+        assertEquals(1, EngineScript.runtimeRules(
+                script, "free.vpn.app", 0).size());
+        assertTrue(EngineScript.universalIds(script,
+                java.util.Collections.<String>emptyList(),
+                "free.vpn.app", 0).contains("remove_ads"));
+        // Non-matching guest: nothing applies.
+        assertEquals(0, EngineScript.overlaySteps(
+                script, "com.other.app", 0).size());
+        assertFalse(EngineScript.universalIds(script,
+                java.util.Arrays.asList("remove_tracking"),
+                "com.other.app", 0).contains("remove_tracking"));
+        // Validation reports bad syntax / unknown universal.
+        assertFalse(EngineScript.validate(
+                "when package contains vpn { }").get(0)
+                .startsWith("\u2713"));
+        assertTrue(EngineScript.validate(
+                "enableUniversal(\"nope\");").get(0)
+                .contains("unknown universal"));
+        assertTrue(EngineScript.validate(
+                EngineScript.DEFAULT_SCRIPT).get(0)
+                .startsWith("\u2713"));
+    }
 }
