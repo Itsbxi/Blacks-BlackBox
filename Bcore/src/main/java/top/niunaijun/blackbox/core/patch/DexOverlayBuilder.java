@@ -115,7 +115,7 @@ public final class DexOverlayBuilder {
      * before manifest meta-data/removal support) are rebuilt instead
      * of silently reused.
      */
-    static final int ENGINE_VERSION = 20;
+    static final int ENGINE_VERSION = 21;
 
     /** Serialises overlay work within this process; the file lock
      *  below serialises it across guest/UI processes. */
@@ -3996,7 +3996,10 @@ public final class DexOverlayBuilder {
             List<File> packFiles = new ArrayList<>();
             collectFiles(new File(patch.info.dir, "files"), packFiles);
             for (File file : packFiles) {
-                digest.update((file.getName() + ":" + file.length())
+                // Name+size+mtime: supplying a missing file (or
+                // replacing one) must invalidate the overlay cache.
+                digest.update((file.getName() + ":" + file.length()
+                        + ":" + file.lastModified())
                         .getBytes(StandardCharsets.UTF_8));
             }
         }

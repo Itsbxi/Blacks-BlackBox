@@ -59,6 +59,42 @@ public final class PatchNeeds {
         public String packFile;
         /** Step this need came from (null for rule-only needs). */
         public LainPatch.Step step;
+        /**
+         * Add-file option when this need is missing: "source" (the
+         * pack lacks a file a step references; the picked file is
+         * stored under that exact source name) or "target" (the
+         * guest lacks the target file/class; the picked file is
+         * added to the pack and an ADD_FILES step supplies it).
+         * Null when adding a file cannot help.
+         */
+        public String addFileKind;
+        /** Pack-relative path the picked file is stored under. */
+        public String addFilePackPath;
+        /** Guest target path an added file supplies (target kind). */
+        public String addFileTarget;
+
+        /** Preview marker line the Patch UI turns into a button. */
+        public String addFileLine() {
+            if (status != Status.MISSING || addFileKind == null
+                    || addFilePackPath == null
+                    || addFilePackPath.isEmpty()) {
+                return null;
+            }
+            String display = "target".equals(addFileKind)
+                    && addFileTarget != null
+                    && !addFileTarget.isEmpty()
+                    ? addFileTarget : addFilePackPath;
+            return "\u2795 Add missing file: " + clean(display)
+                    + "\t" + addFileKind
+                    + "\t" + clean(addFilePackPath)
+                    + "\t" + clean(addFileTarget == null
+                            ? "" : addFileTarget);
+        }
+
+        private static String clean(String value) {
+            return value.replace('\t', ' ').replace('\n', ' ')
+                    .replace('\r', ' ').trim();
+        }
 
         Need(Kind kind, String description, Status status) {
             this.kind = kind;
@@ -114,8 +150,22 @@ public final class PatchNeeds {
             if (className != null) addedClasses.add(className);
         }
 
+        // Targets an ADD_FILES step in this same patch supplies, so
+        // a MATCH_REPLACE on a file the guest lacks is supplied by
+        // the pack instead of looking missing.
+        Set<String> addedTargets = new LinkedHashSet<>();
         for (LainPatch.Step step : patch.steps) {
-            analyzeStep(step, pack, addedClasses, needs);
+            if ("ADD_FILES".equals(step.type)) {
+                String dest = firstLine(step.target);
+                if (dest.isEmpty()) dest = firstLine(step.source);
+                if (!dest.isEmpty()) {
+                    addedTargets.add(dest.replace('\\', '/'));
+                }
+            }
+        }
+        for (LainPatch.Step step : patch.steps) {
+            analyzeStep(step, pack, addedClasses, addedTargets,
+                    needs);
         }
         for (LainPatch.Rule rule : patch.rules) {
             analyzeRule(rule, pack, needs);
@@ -136,12 +186,13 @@ public final class PatchNeeds {
 
     private static void analyzeStep(LainPatch.Step step, Set<String> pack,
                                     Set<String> addedClasses,
+                                    Set<String> addedTargets,
                                     List<Need> needs) {
         String target = firstLine(step.target);
         String source = firstLine(step.source);
         switch (step.type) {
             case "MATCH_REPLACE":
-                analyzeMatchReplace(step, target, addedClasses, needs);
+                analyzeMatchReplace(step, target, addedClasses, addedTargets, needs);
                 break;
             case "ADD_FILES": {
                 String found = findPackFile(pack, source);
@@ -179,7 +230,13 @@ public final class PatchNeeds {
                 if (found == null && !source.isEmpty()) {
                     need.status = Status.MISSING;
                     need.detail = "source file '" + source
-                            + "' is not in the patch pack";
+                            + "' is not in the patch pack; tap"
+                            + " Add file in the Patch screen to"
+                            + " pick it and store it as '" + source
+                            + "'";
+                    need.addFileKind = "source";
+                    need.addFilePackPath = source;
+                    need.addFileTarget = target;
                 } else {
                     need.packFile = found;
                     if (need.detail.isEmpty()) {
@@ -212,8 +269,15 @@ public final class PatchNeeds {
                                 : Status.UNSUPPORTED);
                 need.step = step;
                 need.packFile = found;
+                if (found == null && !source.isEmpty()) {
+                    need.addFileKind = "source";
+                    need.addFilePackPath = source;
+                    need.addFileTarget = target;
+                }
                 need.detail = found == null
-                        ? "merge file '" + source + "' is not in the pack"
+                        ? "merge file '" + source + "' is not in the pack;"
+                                + " tap Add file in the Patch screen"
+                                + " to pick it"
                         : zip ? "engine routes each entry by type "
                                 + "(smali/dex/lib/asset) automatically"
                         : "only zip merge packs are supported";
@@ -254,6 +318,7 @@ public final class PatchNeeds {
     private static void analyzeMatchReplace(LainPatch.Step step,
                                             String target,
                                             Set<String> addedClasses,
+                                            Set<String> addedTargets,
                                             List<Need> needs) {
         if (target.isEmpty()) {
             // Parser normally defaults this; treat a synthetic
@@ -286,6 +351,13 @@ public final class PatchNeeds {
                         ? "supplied by added smali in the pack"
                         : "must exist in the guest or be added by this "
                                 + "patch, or launching it will fail";
+                if (!addedClasses.contains(activity)) {
+                    String smaliTarget = "smali/"
+                            + activity.replace('.', '/') + ".smali";
+                    activityNeed.addFileKind = "target";
+                    activityNeed.addFilePackPath = baseName(smaliTarget);
+                    activityNeed.addFileTarget = smaliTarget;
+                }
                 needs.add(activityNeed);
             }
             addResourceReferenceNeeds(step, step.replace, needs);
@@ -305,15 +377,21 @@ public final class PatchNeeds {
             return;
         }
         if (ResourcePatch.isCompiledXmlTarget(path)) {
+            boolean suppliedByPack = !path.contains("*")
+                    && addedTargets.contains(path);
             Need need = new Need(Kind.RESOURCES,
                     "edit compiled resource " + target
                             + (step.regex ? " (regex)" : ""),
-                    Status.GUEST_CHECK);
+                    suppliedByPack ? Status.SUPPLIED
+                            : Status.GUEST_CHECK);
             need.step = step;
             if (path.contains("*")) {
                 need.guestEntryPattern = path;
-            } else {
+            } else if (!suppliedByPack) {
                 need.guestEntry = path;
+                need.addFileKind = "target";
+                need.addFilePackPath = baseName(path);
+                need.addFileTarget = path;
             }
             need.detail = "engine decodes the binary XML, applies"
                     + " the edit, re-encodes it and redefines the"
@@ -341,14 +419,26 @@ public final class PatchNeeds {
         }
         if (path.contains("smali")) {
             String className = LainPatch.classNameFromSmaliTarget(target);
+            boolean suppliedByPack = className != null
+                    && (addedClasses.contains(className)
+                            || addedTargets.contains(path));
             Need need = new Need(Kind.SMALI_OVERLAY,
                     className != null ? "edit guest class " + className
                             : "edit guest smali " + target
                                     + (step.regex ? " (regex)" : ""),
-                    Status.GUEST_CHECK);
+                    suppliedByPack ? Status.SUPPLIED
+                            : Status.GUEST_CHECK);
             need.step = step;
-            need.guestClass = className;
-            need.detail = className != null
+            need.guestClass = suppliedByPack ? null : className;
+            if (className != null && !suppliedByPack) {
+                need.addFileKind = "target";
+                need.addFilePackPath = baseName(path);
+                need.addFileTarget = path;
+            }
+            need.detail = suppliedByPack
+                    ? "supplied by added smali in the pack; the"
+                            + " added class is assembled as-is"
+                    : className != null
                     ? "engine disassembles that class and assembles an "
                             + "overlay dex shadowing it"
                     : "wildcard target: engine disassembles the guest "
@@ -367,13 +457,25 @@ public final class PatchNeeds {
             return;
         }
         // Text entry inside the APK (assets/, res/raw/, ...).
+        boolean suppliedByPack = !path.contains("*")
+                && addedTargets.contains(path);
         Need need = new Need(path.startsWith("assets/")
                         ? Kind.ASSET : Kind.ADDED_FILE,
-                "edit guest file " + target, Status.GUEST_CHECK);
+                "edit guest file " + target,
+                suppliedByPack ? Status.SUPPLIED : Status.GUEST_CHECK);
         need.step = step;
-        need.guestEntry = target;
-        need.detail = "engine overlays the edited entry via the "
-                + "guest AssetManager";
+        if (!suppliedByPack && !path.contains("*")) {
+            need.guestEntry = target;
+            need.addFileKind = "target";
+            need.addFilePackPath = baseName(path);
+            need.addFileTarget = path;
+        } else if (path.contains("*")) {
+            need.guestEntryPattern = path;
+        }
+        need.detail = suppliedByPack
+                ? "supplied by an ADD_FILES step in this patch"
+                : "engine overlays the edited entry via the "
+                        + "guest AssetManager";
         needs.add(need);
     }
 
@@ -443,9 +545,17 @@ public final class PatchNeeds {
                                 + ")",
                         found == null ? Status.MISSING : Status.SUPPLIED);
                 need.packFile = found;
+                if (found == null && rule.memberName != null
+                        && !rule.memberName.isEmpty()) {
+                    need.addFileKind = "source";
+                    need.addFilePackPath = rule.memberName;
+                    need.addFileTarget = "";
+                }
                 need.detail = found == null
                         ? "script dex '" + rule.memberName
-                                + "' is not in the patch pack"
+                                + "' is not in the patch pack; tap"
+                                + " Add file in the Patch screen"
+                                + " to pick it"
                         : "engine loads it and calls the entrance";
                 needs.add(need);
                 return;
@@ -504,7 +614,8 @@ public final class PatchNeeds {
                     } else {
                         need.status = Status.MISSING;
                         need.detail = "guest has no class "
-                                + need.guestClass + "; step skipped";
+                                + need.guestClass + "; step skipped"
+                                + addFileHint(need);
                     }
                 } else if (need.guestEntryPattern != null
                         && guestEntries != null) {
@@ -526,7 +637,7 @@ public final class PatchNeeds {
                         need.detail = "guest APK has no entry"
                                 + " matching "
                                 + need.guestEntryPattern
-                                + "; step skipped";
+                                + "; step skipped" + addFileHint(need);
                     }
                 } else if (need.guestEntry != null
                         && guestEntries != null) {
@@ -540,7 +651,8 @@ public final class PatchNeeds {
                     } else {
                         need.status = Status.MISSING;
                         need.detail = "guest APK has no entry "
-                                + need.guestEntry + "; step skipped";
+                                + need.guestEntry + "; step skipped"
+                                + addFileHint(need);
                     }
                 }
             }
@@ -570,6 +682,37 @@ public final class PatchNeeds {
             }
         }
         return skip;
+    }
+
+    private static String addFileHint(Need need) {
+        return need.addFileKind == null ? ""
+                : "; tap Add file in the Patch screen to supply '"
+                        + ("target".equals(need.addFileKind)
+                                ? need.addFileTarget
+                                : need.addFilePackPath) + "'";
+    }
+
+    /**
+     * Add-file options for every missing need a picked file can
+     * fix, as preview marker lines (deduplicated). The Patch UI
+     * renders each as an "Add file" button; other surfaces show
+     * the readable first field.
+     */
+    public static List<String> addFileOptions(List<Need> needs) {
+        List<String> options = new ArrayList<>();
+        Set<String> seen = new LinkedHashSet<>();
+        for (Need need : needs) {
+            String line = need.addFileLine();
+            if (line != null && seen.add(line)) options.add(line);
+        }
+        return options;
+    }
+
+    private static String baseName(String path) {
+        String normalized = path.replace('\\', '/');
+        int slash = normalized.lastIndexOf('/');
+        return slash >= 0 ? normalized.substring(slash + 1)
+                : normalized;
     }
 
     public static String summary(List<Need> needs) {

@@ -431,6 +431,111 @@ public final class PatchStore {
         }
     }
 
+    /**
+     * Supply a file the patch is missing, picked by the user in
+     * the Patch screen ("Add file" option on a missing need).
+     *
+     * kind "source": the pack lacked a file a step references
+     * (e.g. ADD_FILES SOURCE frSplash.png); the picked bytes are
+     * stored under that exact pack path so the existing step
+     * works unchanged. kind "target": the guest lacked the
+     * target file/class; the picked bytes are stored in the pack
+     * and an ADD_FILES step supplying the target is appended to
+     * patch.txt (once). Returns a user-facing status line.
+     */
+    public static String addSuppliedFile(File patchDir, String kind,
+                                         String packPath,
+                                         String targetPath,
+                                         InputStream input,
+                                         String pickedName)
+            throws IOException {
+        if (patchDir == null || !patchDir.isDirectory()) {
+            throw new IOException("Patch not found");
+        }
+        String cleanPack = cleanRelativePath(packPath);
+        if (cleanPack == null || cleanPack.isEmpty()
+                || cleanPack.equalsIgnoreCase("patch.txt")
+                || cleanPack.equalsIgnoreCase("meta.properties")) {
+            throw new IOException("Bad pack file path: " + packPath);
+        }
+        boolean target = "target".equals(kind);
+        String cleanTarget = target
+                ? cleanRelativePath(targetPath) : null;
+        if (target && (cleanTarget == null || cleanTarget.isEmpty()
+                || cleanTarget.contains("*"))) {
+            throw new IOException("Bad target path: " + targetPath);
+        }
+        byte[] bytes = readAll(input, MAX_PACK_BYTES);
+        if (bytes.length == 0) {
+            throw new IOException("Picked file is empty");
+        }
+        File out = safeChild(new File(patchDir, "files"), cleanPack);
+        if (out == null) {
+            throw new IOException("Bad pack file path: " + packPath);
+        }
+        File parent = out.getParentFile();
+        if (parent != null) parent.mkdirs();
+        writeBytes(out, bytes);
+        String picked = pickedName == null || pickedName.isEmpty()
+                ? cleanPack : pickedName;
+        if (!target) {
+            return "Added " + picked + " as " + cleanPack
+                    + " — the step that needed it can now apply."
+                    + " Build overlay / relaunch the clone.";
+        }
+        // Append the ADD_FILES step that supplies the missing
+        // target, unless the patch already has one for it.
+        File patchFile = new File(patchDir, "patch.txt");
+        String text;
+        try (InputStream in = new FileInputStream(patchFile)) {
+            text = decodeTextImport(
+                    readAll(in, MAX_PATCH_TEXT_BYTES), "Saved patch.txt");
+        }
+        LainPatch parsed = LainPatch.parse(text);
+        for (LainPatch.Step step : parsed.steps) {
+            if ("ADD_FILES".equals(step.type)
+                    && cleanTarget.equals(
+                            firstLineOf(step.target)
+                                    .replace('\\', '/'))) {
+                return "Added " + picked + " as " + cleanPack
+                        + " for target " + cleanTarget
+                        + " (ADD_FILES step already present)."
+                        + " Build overlay / relaunch the clone.";
+            }
+        }
+        StringBuilder updated = new StringBuilder(text);
+        if (!text.endsWith("\n")) updated.append('\n');
+        updated.append("\n[ADD_FILES]\nSOURCE:\n    ")
+                .append(cleanPack)
+                .append("\nTARGET:\n    ")
+                .append(cleanTarget)
+                .append("\n[/ADD_FILES]\n");
+        writeBytes(patchFile,
+                updated.toString().getBytes(StandardCharsets.UTF_8));
+        return "Added " + picked + " as " + cleanPack
+                + " and an ADD_FILES step for target " + cleanTarget
+                + ". Build overlay / relaunch the clone.";
+    }
+
+    /** Normalized relative path, or null if it escapes/is absolute. */
+    private static String cleanRelativePath(String path) {
+        if (path == null) return null;
+        String clean = path.replace('\\', '/').trim();
+        while (clean.startsWith("./")) clean = clean.substring(2);
+        if (clean.startsWith("/") || clean.contains("..")
+                || clean.indexOf('\0') >= 0) {
+            return null;
+        }
+        return clean;
+    }
+
+    private static String firstLineOf(String value) {
+        if (value == null) return "";
+        int newline = value.indexOf('\n');
+        return (newline < 0 ? value : value.substring(0, newline))
+                .trim();
+    }
+
     public static LainPatch loadPatch(PatchInfo info) throws IOException {
         File patchFile = new File(info.dir, "patch.txt");
         byte[] bytes;

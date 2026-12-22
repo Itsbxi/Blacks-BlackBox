@@ -83,7 +83,22 @@ class PatchManagerActivity : BaseActivity() {
     /** One patch file plus its pre-rendered rule preview lines. */
     private class LoadedPatch(
         val info: PatchStore.PatchInfo,
-        val previewLines: List<String>
+        val previewLines: List<String>,
+        val addFileOptions: List<AddFileOption>
+    )
+
+    /**
+     * A file the patch is missing that the user can supply:
+     * kind "source" = pack lacks a referenced file (stored under
+     * that exact name, e.g. frSplash.png); kind "target" = guest
+     * lacks the target file/class (stored in the pack plus an
+     * ADD_FILES step supplying [target]).
+     */
+    private class AddFileOption(
+        val display: String,
+        val kind: String,
+        val packPath: String,
+        val target: String
     )
 
     /** Everything [render] needs, loaded off the main thread. */
@@ -128,6 +143,47 @@ class PatchManagerActivity : BaseActivity() {
                 Toast.makeText(
                     this@PatchManagerActivity,
                     getString(R.string.patch_import_failed, t.message ?: ""),
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+    }
+
+    /** Option awaiting the SAF pick, with its patch directory. */
+    private var pendingAddFile: Pair<java.io.File, AddFileOption>? = null
+
+    private val addMissingFile = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        val pending = pendingAddFile
+        pendingAddFile = null
+        if (uri == null || pending == null) return@registerForActivityResult
+        val (patchDir, option) = pending
+        lifecycleScope.launch {
+            try {
+                val status = withContext(Dispatchers.IO) {
+                    val name = queryDisplayName(uri) ?: option.packPath
+                    contentResolver.openInputStream(uri)?.use { input ->
+                        PatchStore.addSuppliedFile(
+                            patchDir, option.kind, option.packPath,
+                            option.target, input, name
+                        )
+                    } ?: throw IllegalStateException(
+                        "Unable to open the selected file"
+                    )
+                }
+                if (isFinishing || isDestroyed) return@launch
+                Toast.makeText(
+                    this@PatchManagerActivity, status, Toast.LENGTH_LONG
+                ).show()
+                refresh()
+            } catch (t: CancellationException) {
+                throw t
+            } catch (t: Exception) {
+                if (isFinishing || isDestroyed) return@launch
+                Toast.makeText(
+                    this@PatchManagerActivity,
+                    "Add file failed: ${t.message ?: ""}",
                     Toast.LENGTH_LONG
                 ).show()
             }
@@ -197,7 +253,12 @@ class PatchManagerActivity : BaseActivity() {
         val universalEnabled =
             PatchStore.enabledUniversalPatches(userId, packageName).toSet()
         val patches = PatchStore.list(userId, packageName).map { info ->
-            LoadedPatch(info, previewLines(info))
+            val lines = previewLines(info)
+            LoadedPatch(
+                info,
+                lines.filter { !it.startsWith(ADD_FILE_PREFIX) },
+                lines.mapNotNull { parseAddFileOption(it) }
+            )
         }
         val overlayLog = PatchStore.readOverlayLog(userId, packageName)
         val applyLog = PatchStore.readApplyLog(userId, packageName)
@@ -222,6 +283,26 @@ class PatchManagerActivity : BaseActivity() {
             PatchEngineUpdater.describe(this),
             PatchEngineUpdater.autoUpdateEnabled(this)
         )
+    }
+
+    /**
+     * Engine preview marker for a missing file the user can add:
+     * "➕ Add missing file: <display>\t<kind>\t<packPath>\t<target>".
+     */
+    private fun parseAddFileOption(line: String): AddFileOption? {
+        if (!line.startsWith(ADD_FILE_PREFIX)) return null
+        val parts = line.split("\t")
+        if (parts.size < 3) return null
+        val display = parts[0].removePrefix(ADD_FILE_PREFIX).trim()
+        val kind = parts[1].trim()
+        val packPath = parts[2].trim()
+        val target = if (parts.size > 3) parts[3].trim() else ""
+        if (packPath.isEmpty() ||
+            (kind != "source" && kind != "target")
+        ) {
+            return null
+        }
+        return AddFileOption(display, kind, packPath, target)
     }
 
     /** Runs on Dispatchers.IO: engine parses + needs-checks. */
@@ -604,6 +685,38 @@ class PatchManagerActivity : BaseActivity() {
         for (line in loaded.previewLines) {
             row.addView(textView(line, 12f, bottomPad = 2, startPad = 8))
         }
+        // Missing source/target files: let the user pick the file
+        // instead of the step silently skipping. Source files are
+        // stored under the exact name the patch references
+        // (frSplash.png); target files get an ADD_FILES step.
+        for (option in loaded.addFileOptions) {
+            row.addView(textView(
+                if (option.kind == "source") {
+                    "✗ Missing from patch pack: ${option.packPath}"
+                } else {
+                    "✗ Target not found in guest: ${option.target}"
+                },
+                13f, bottomPad = 2, startPad = 8, bold = true
+            ))
+            row.addView(Button(this).apply {
+                text = "➕ Add file: ${option.display}"
+                setOnClickListener {
+                    pendingAddFile = info.dir to option
+                    addMissingFile.launch(arrayOf("*/*"))
+                }
+            })
+            row.addView(textView(
+                if (option.kind == "source") {
+                    "Pick the file and it will be stored as " +
+                        "${option.packPath} in this patch, then " +
+                        "the step can apply."
+                } else {
+                    "Pick the file and it will be added to this " +
+                        "patch as ${option.target}."
+                },
+                12f, bottomPad = 6, startPad = 8
+            ))
+        }
 
         val actions = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -707,6 +820,9 @@ class PatchManagerActivity : BaseActivity() {
         private const val EXTRA_USER_ID = "userID"
         private const val EXTRA_PACKAGE = "packageName"
         private const val EXTRA_APP_NAME = "appName"
+
+        /** Engine preview marker prefix for Add file options. */
+        private const val ADD_FILE_PREFIX = "➕ Add missing file:"
 
         /** Display cap for the apply/overlay log (tail kept). */
         private const val MAX_LOG_CHARS = 64 * 1024

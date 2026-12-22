@@ -1094,4 +1094,91 @@ public class LainPatchTest {
                 new String(zipBytes.toByteArray(), "ISO-8859-1"))
                 .get(0).startsWith("✗"));
     }
+
+    @Test
+    public void missingFileAddOptionsAndSupply() throws Exception {
+        // The frSplash.png case: ADD_FILES source missing from the
+        // pack, plus a MATCH_REPLACE target the guest does not have.
+        String text = "[PACKAGE]\n*\n"
+                + "[ADD_FILES]\nSOURCE:\n    frSplash.png\n"
+                + "TARGET:\n    assets/frSplash.png\n[/ADD_FILES]\n"
+                + "[MATCH_REPLACE]\n"
+                + "TARGET:\n    smali/com/example/Gone.smali\n"
+                + "MATCH:\n    nop\nREGEX:\n    false\n"
+                + "REPLACE:\n    return-void\n[/MATCH_REPLACE]\n";
+        LainPatch patch = LainPatch.parse(text);
+        java.util.List<PatchNeeds.Need> needs = PatchNeeds.analyze(
+                patch, java.util.Collections.<String>emptyList());
+        // Missing source is an add-file option immediately.
+        java.util.List<String> options =
+                PatchNeeds.addFileOptions(needs);
+        assertEquals(1, options.size());
+        assertTrue(options.get(0), options.get(0).contains(
+                "frSplash.png\tsource\tfrSplash.png"
+                        + "\tassets/frSplash.png"));
+        // Missing guest target becomes one after the guest check.
+        PatchNeeds.checkGuest(needs,
+                new java.util.HashSet<String>(),
+                new java.util.HashSet<String>());
+        options = PatchNeeds.addFileOptions(needs);
+        assertEquals(2, options.size());
+        assertTrue(options.toString(), options.get(1).contains(
+                "smali/com/example/Gone.smali\ttarget"
+                        + "\tGone.smali"
+                        + "\tsmali/com/example/Gone.smali"));
+
+        // Supplying the source stores it under the exact name the
+        // step references; supplying the target also appends an
+        // ADD_FILES step for it.
+        java.io.File dir = java.nio.file.Files.createTempDirectory(
+                "lainpatch-addfile").toFile();
+        java.nio.file.Files.write(
+                new java.io.File(dir, "patch.txt").toPath(),
+                text.getBytes("UTF-8"));
+        String status = PatchStore.addSuppliedFile(dir, "source",
+                "frSplash.png", "assets/frSplash.png",
+                new java.io.ByteArrayInputStream(
+                        new byte[]{(byte) 0x89, 'P', 'N', 'G'}),
+                "my-splash.png");
+        assertTrue(status, status.contains("frSplash.png"));
+        assertTrue(new java.io.File(dir, "files/frSplash.png")
+                .isFile());
+        status = PatchStore.addSuppliedFile(dir, "target",
+                "Gone.smali", "smali/com/example/Gone.smali",
+                new java.io.ByteArrayInputStream(
+                        ".class public Lcom/example/Gone;\n"
+                                .getBytes("UTF-8")),
+                "Gone.smali");
+        assertTrue(status, status.contains("ADD_FILES"));
+        assertTrue(new java.io.File(dir, "files/Gone.smali")
+                .isFile());
+        String updated = new String(java.nio.file.Files.readAllBytes(
+                new java.io.File(dir, "patch.txt").toPath()), "UTF-8");
+        LainPatch reparsed = LainPatch.parse(updated);
+        int addSteps = 0;
+        for (LainPatch.Step step : reparsed.steps) {
+            if ("ADD_FILES".equals(step.type)) addSteps++;
+        }
+        assertEquals(2, addSteps);
+        // Now both needs are supplied: source in pack, target
+        // class supplied by the added smali.
+        java.util.List<PatchNeeds.Need> after = PatchNeeds.analyze(
+                reparsed, java.util.Arrays.asList(
+                        "frSplash.png", "Gone.smali"));
+        PatchNeeds.checkGuest(after,
+                new java.util.HashSet<String>(),
+                new java.util.HashSet<String>());
+        assertTrue(PatchNeeds.addFileOptions(after).isEmpty());
+        assertTrue(PatchNeeds.summary(after).contains("0 missing"));
+        // Path escape is refused.
+        boolean rejected = false;
+        try {
+            PatchStore.addSuppliedFile(dir, "source", "../evil.png",
+                    "", new java.io.ByteArrayInputStream(
+                            new byte[]{1}), "evil.png");
+        } catch (java.io.IOException e) {
+            rejected = true;
+        }
+        assertTrue(rejected);
+    }
 }

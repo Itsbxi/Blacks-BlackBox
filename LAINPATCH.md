@@ -187,3 +187,26 @@ export/import:
 
 Reset restores the bundled script template and drops any
 downloaded engine dex.
+
+## Missing files: Add file option
+
+When a patch needs a file that is not there, the Patch screen
+preview shows an **➕ Add file** button instead of the step just
+skipping (engine v21):
+
+- **Missing source** — the pack lacks a file a step references
+  (e.g. `[ADD_FILES] SOURCE: frSplash.png` with no frSplash.png
+  in the zip, a missing MERGE zip or EXECUTE_DEX dex). Pick the
+  file and it is stored in the pack under that exact source
+  name, so the existing step works unchanged.
+- **Missing target** — the guest has no such target file/class
+  (concrete smali class, assets/res entry, or manifest activity
+  class; checked against the guest APK in the preview). Pick the
+  file and it is added to the pack plus an `[ADD_FILES]` step
+  supplying that target. A target already supplied by an
+  ADD_FILES step in the same patch counts as supplied, not
+  missing. Wildcard targets and brand-new res paths (no arsc ID)
+  cannot be fixed this way.
+
+After adding, build the overlay / relaunch; the overlay cache
+key covers pack files, so the new file is picked up.
