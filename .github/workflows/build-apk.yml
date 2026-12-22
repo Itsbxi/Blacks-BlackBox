@@ -31,11 +31,16 @@ jobs:
       - name: Build debug APK
         run: ./gradlew :app:assembleDebug
 
+      - name: Build LainPatch engine dex (hot update)
+        run: ./gradlew :Bcore:buildPatchEngineDex
+
       - name: Upload debug APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: Blacks-BlackBox-debug-apk
-          path: app/build/outputs/apk/debug/*.apk
+          path: |
+            app/build/outputs/apk/debug/*.apk
+            Bcore/build/outputs/lainpatch-engine/*
           if-no-files-found: error
 
       - name: Publish APK to GitHub Releases
@@ -43,6 +48,9 @@ jobs:
         with:
           tag_name: build-${{ github.run_number }}
           name: Blacks-BlackBox Build ${{ github.run_number }}
-          files: app/build/outputs/apk/debug/*.apk
+          files: |
+            app/build/outputs/apk/debug/*.apk
+            Bcore/build/outputs/lainpatch-engine/lainpatch-engine-v*.dex
+            Bcore/build/outputs/lainpatch-engine/*.dex.sha256
           overwrite_files: true
           make_latest: true
