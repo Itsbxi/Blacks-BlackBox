@@ -145,8 +145,32 @@ public final class PatchRegistry {
         return parseBundles(new String(body, StandardCharsets.UTF_8));
     }
 
+    /**
+     * Discovery fetch: broad registry listing for client-side
+     * filtering (source / type / version / channel / package and
+     * bundle search). No per-source dedupe: channel filters in
+     * the UI decide Latest vs all releases. Network: off main.
+     */
+    public static List<Bundle> fetchDiscovery(String bundleQuery)
+            throws IOException {
+        StringBuilder url = new StringBuilder(API_BASE)
+                .append("/bundles?limit=100");
+        if (bundleQuery != null && !bundleQuery.trim().isEmpty()) {
+            url.append("&q=").append(
+                    URLEncoder.encode(bundleQuery.trim(), "UTF-8"));
+        }
+        byte[] body = httpGet(url.toString(), MAX_INDEX_BYTES);
+        return parseBundles(
+                new String(body, StandardCharsets.UTF_8), false);
+    }
+
     /** Parse a /bundles response; Morphe/ReVanced .mpp/.rvp only. */
     public static List<Bundle> parseBundles(String json) {
+        return parseBundles(json, true);
+    }
+
+    public static List<Bundle> parseBundles(String json,
+                                            boolean dedupePerSource) {
         List<Bundle> out = new ArrayList<>();
         Object root = new Json(json).parse();
         List<Object> data = asList(asMap(root).get("data"));
@@ -202,7 +226,7 @@ public final class PatchRegistry {
                     break;
                 }
             }
-            if (supported && !duplicate) out.add(bundle);
+            if (supported && (!dedupePerSource || !duplicate)) out.add(bundle);
         }
         return out;
     }

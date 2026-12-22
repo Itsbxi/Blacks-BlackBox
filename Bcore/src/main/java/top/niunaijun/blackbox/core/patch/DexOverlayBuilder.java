@@ -115,7 +115,7 @@ public final class DexOverlayBuilder {
      * before manifest meta-data/removal support) are rebuilt instead
      * of silently reused.
      */
-    static final int ENGINE_VERSION = 22;
+    static final int ENGINE_VERSION = 23;
 
     /** Serialises overlay work within this process; the file lock
      *  below serialises it across guest/UI processes. */

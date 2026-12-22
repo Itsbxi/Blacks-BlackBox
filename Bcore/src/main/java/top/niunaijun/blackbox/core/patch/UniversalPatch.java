@@ -579,7 +579,7 @@ public final class UniversalPatch {
         }
 
         Target(String className, int mode, String value,
-               String... methods) {
+               String[] methods) {
             this.className = className;
             this.mode = mode;
             this.value = value == null ? "" : value;
@@ -599,7 +599,7 @@ public final class UniversalPatch {
             } else if (hook[2].equals("returnValue")) {
                 mode = Target.RETURN_VALUE;
             }
-            out.add(new Target(hook[0], mode, value, hook[1]));
+            out.add(new Target(hook[0], mode, value, new String[]{hook[1]}));
         }
         return out.toArray(new Target[0]);
     }

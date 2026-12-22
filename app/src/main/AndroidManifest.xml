@@ -72,6 +72,7 @@
         <activity android:name=".view.superuser.SuperuserManagerActivity" />
         <activity android:name=".view.patch.PatchManagerActivity" />
         <activity android:name=".view.patch.EngineEditorActivity" />
+        <activity android:name=".view.patch.DiscoveryActivity" />
         <activity
             android:name=".view.superuser.SuRequestActivity"
             android:excludeFromRecents="true"

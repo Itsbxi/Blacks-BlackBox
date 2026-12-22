@@ -440,6 +440,15 @@ class PatchManagerActivity : BaseActivity() {
 
         // Patch Bundle Registry: browse Morphe/ReVanced bundles
         // recorded as compatible with this app, download + import.
+        container.addView(sectionHeader("Discovery"))
+        container.addView(Button(this).apply {
+            text = "Discovery — browse bundles & apps"
+            setOnClickListener {
+                DiscoveryActivity.start(
+                    this@PatchManagerActivity, userId, packageName
+                )
+            }
+        })
         container.addView(sectionHeader("Patch Bundle Registry"))
         container.addView(textView(
             "Community Morphe / ReVanced bundles for $packageName " +
