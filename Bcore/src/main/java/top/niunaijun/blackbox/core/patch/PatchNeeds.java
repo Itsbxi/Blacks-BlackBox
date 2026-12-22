@@ -53,6 +53,8 @@ public final class PatchNeeds {
         public String guestClass;
         /** Guest APK entry that must exist, or null. */
         public String guestEntry;
+        /** Guest APK entry glob that must match, or null. */
+        public String guestEntryPattern;
         /** Pack file that supplies this need, or null. */
         public String packFile;
         /** Step this need came from (null for rule-only needs). */
@@ -289,14 +291,51 @@ public final class PatchNeeds {
             addResourceReferenceNeeds(step, step.replace, needs);
             return;
         }
+        if (ResourcePatch.isValuesTarget(path)) {
+            Need need = new Need(Kind.RESOURCES,
+                    "edit values " + target, Status.GUEST_CHECK);
+            need.step = step;
+            need.detail = "engine decodes simple values (string/"
+                    + "color/dimen/bool/integer/fraction) from the"
+                    + " guest resources.arsc, applies the edit and"
+                    + " redefines changed entries in a generated"
+                    + " overlay arsc; styles/arrays/plurals are"
+                    + " reported and left untouched";
+            needs.add(need);
+            return;
+        }
+        if (ResourcePatch.isCompiledXmlTarget(path)) {
+            Need need = new Need(Kind.RESOURCES,
+                    "edit compiled resource " + target
+                            + (step.regex ? " (regex)" : ""),
+                    Status.GUEST_CHECK);
+            need.step = step;
+            if (path.contains("*")) {
+                need.guestEntryPattern = path;
+            } else {
+                need.guestEntry = path;
+            }
+            need.detail = "engine decodes the binary XML, applies"
+                    + " the edit, re-encodes it and redefines the"
+                    + " entry in a generated overlay"
+                    + " resources.arsc so guest Resources serves"
+                    + " the edited file";
+            needs.add(need);
+            addResourceReferenceNeeds(step, step.replace, needs);
+            return;
+        }
         if (path.endsWith(".arsc") || isCompiledResource(path)) {
             Need need = new Need(Kind.RESOURCES,
                     "edit compiled resource " + target,
                     Status.UNSUPPORTED);
             need.step = step;
-            need.detail = "resources.arsc / res values are compiled; "
-                    + "binary resource editing is not supported yet, "
-                    + "this step is skipped";
+            need.detail = path.endsWith(".arsc")
+                    ? "direct resources.arsc editing is not"
+                            + " supported; target res/layout/*.xml"
+                            + " or res/values/*.xml instead"
+                    : "only compiled res XML and res/values can"
+                            + " be edited; this binary resource"
+                            + " step is skipped";
             needs.add(need);
             return;
         }
@@ -355,19 +394,30 @@ public final class PatchNeeds {
         } else if (dest.startsWith("assets/")) {
             kind = Kind.ASSET;
             detail = "engine overlays it via the guest AssetManager";
+        } else if (ResourcePatch.isValuesTarget(dest)) {
+            kind = Kind.RESOURCES;
+            detail = "engine redefines matching simple values"
+                    + " entries in a generated overlay arsc";
+        } else if (ResourcePatch.isCompiledXmlTarget(dest)) {
+            kind = Kind.RESOURCES;
+            detail = "engine encodes it to binary XML and"
+                    + " redefines the guest arsc entry for this"
+                    + " path (new paths cannot resolve)";
         } else if (dest.startsWith("res/")
                 && !dest.startsWith("res/raw/")) {
             kind = Kind.RESOURCES;
-            detail = "uncompiled res file: guest Resources cannot "
+            detail = "binary res file: guest Resources cannot "
                     + "resolve it without resources.arsc entries; "
                     + "overlaid as a file only";
         } else {
             kind = Kind.ADDED_FILE;
             detail = "engine overlays it via the guest AssetManager";
         }
+        boolean editableRes = ResourcePatch.isValuesTarget(dest)
+                || ResourcePatch.isCompiledXmlTarget(dest);
         Need need = new Need(kind, "add " + source + " -> " + dest,
-                kind == Kind.RESOURCES ? Status.UNSUPPORTED
-                        : Status.SUPPLIED);
+                kind == Kind.RESOURCES && !editableRes
+                        ? Status.UNSUPPORTED : Status.SUPPLIED);
         need.step = step;
         need.detail = detail;
         return need;
@@ -422,9 +472,9 @@ public final class PatchNeeds {
             Need need = new Need(Kind.RESOURCES,
                     "resource reference " + ref, Status.UNSUPPORTED);
             need.step = step;
-            need.detail = "only resolves if the guest already has this "
-                    + "resource; new resources need resources.arsc "
-                    + "editing, which is not supported yet";
+            need.detail = "only resolves if the guest already has"
+                    + " this resource; brand-new resources cannot"
+                    + " be created (no ID to allocate)";
             needs.add(need);
         }
     }
@@ -450,6 +500,28 @@ public final class PatchNeeds {
                         need.status = Status.MISSING;
                         need.detail = "guest has no class "
                                 + need.guestClass + "; step skipped";
+                    }
+                } else if (need.guestEntryPattern != null
+                        && guestEntries != null) {
+                    boolean present = false;
+                    for (String entry : guestEntries) {
+                        if (ResourcePatch.globMatches(
+                                need.guestEntryPattern, entry)) {
+                            present = true;
+                            break;
+                        }
+                    }
+                    if (present) {
+                        need.status = Status.SUPPLIED;
+                        need.detail = "guest has entries matching "
+                                + need.guestEntryPattern + "; "
+                                + need.detail;
+                    } else {
+                        need.status = Status.MISSING;
+                        need.detail = "guest APK has no entry"
+                                + " matching "
+                                + need.guestEntryPattern
+                                + "; step skipped";
                     }
                 } else if (need.guestEntry != null
                         && guestEntries != null) {
@@ -573,8 +645,8 @@ public final class PatchNeeds {
 
     private static boolean isCompiledResource(String path) {
         if (!path.startsWith("res/")) return false;
-        // res/raw files are plain entries; values/layout/drawable
-        // XML is compiled into resources.arsc in the guest APK.
+        // res/raw files are plain entries; other res files are
+        // compiled (XML handled above, binary left unsupported).
         return !path.startsWith("res/raw/");
     }
 
@@ -590,7 +662,7 @@ public final class PatchNeeds {
     private static String unsupportedDetail(String unsupported) {
         String lower = unsupported.toLowerCase(Locale.ROOT);
         if (lower.contains(".arsc")) {
-            return "binary resources.arsc editing is not supported yet";
+            return "direct resources.arsc editing is not supported; use res/layout/*.xml or res/values/*.xml";
         }
         if (lower.contains("min_engine_ver")) {
             return "patch was made for a newer APK Editor engine; "

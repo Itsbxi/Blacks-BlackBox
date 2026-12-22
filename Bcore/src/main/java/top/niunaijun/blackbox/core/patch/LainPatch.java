@@ -732,9 +732,12 @@ public final class LainPatch {
                 addOverlayRule(label, block, target, match, replace);
             } else if (target.endsWith(".arsc")) {
                 unsupported.add(label + " MATCH_REPLACE target=" + target
-                        + " (resources.arsc editing not supported yet)");
+                        + " (direct resources.arsc editing not"
+                        + " supported; use res/layout/*.xml or"
+                        + " res/values/*.xml)");
             }
-            // Other text targets (assets/, res/raw/) run as steps.
+            // Other targets (assets/, res/raw/, compiled res XML,
+            // res/values) run as overlay steps.
             return;
         }
         String body = methodBody(replace);

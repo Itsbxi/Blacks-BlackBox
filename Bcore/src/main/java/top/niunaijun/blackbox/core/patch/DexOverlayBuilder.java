@@ -101,7 +101,10 @@ import top.niunaijun.blackbox.core.xposed.VirtualRootManager;
  * Binary AndroidManifest.xml editing runs MATCH/REPLACE rules on
  * the decoded manifest and merges the activity diff (added /
  * removed / launcher / meta-data) into the virtual package
- * manager; resources.arsc editing is not done and is reported.
+ * manager. Compiled res XML (layouts etc.) and simple res/values
+ * are edited via ResourcePatch: binary AXML decode/edit/re-encode
+ * plus a generated overlay resources.arsc redefining the edited
+ * entry IDs in the overlay zip (see ResourcePatch).
  */
 public final class DexOverlayBuilder {
     private static final String TAG = "LainPatch";
@@ -112,7 +115,7 @@ public final class DexOverlayBuilder {
      * before manifest meta-data/removal support) are rebuilt instead
      * of silently reused.
      */
-    static final int ENGINE_VERSION = 16;
+    static final int ENGINE_VERSION = 17;
 
     /** Serialises overlay work within this process; the file lock
      *  below serialises it across guest/UI processes. */
@@ -981,6 +984,11 @@ public final class DexOverlayBuilder {
         // In-memory dexlib2 index (MT Manager style): class defs by
         // path + lazily built search text, so wildcard steps
         // prefilter without disassembling 16k classes to files.
+        ResourcePatch.Arsc guestArsc;
+        Map<String, byte[]> modifiedResources =
+                new LinkedHashMap<>();
+        Map<String, ResourcePatch.OverlayEntry> resourceOverlays =
+                new LinkedHashMap<>();
         Map<String, ClassDef> classDefsByPath;
         Map<String, String> classIndexText = new ConcurrentHashMap<>();
         Set<String> disassembledClasses = new LinkedHashSet<>();
@@ -1203,13 +1211,53 @@ public final class DexOverlayBuilder {
             if (!ok && overlayDex.exists()) overlayDex.delete();
         }
 
+        if (!work.resourceOverlays.isEmpty()) {
+            byte[] overlayArsc = ResourcePatch.buildOverlayArsc(
+                    new ArrayList<>(work.resourceOverlays.values()),
+                    work.guestArsc);
+            if (work.overlayEntries.containsKey("resources.arsc")) {
+                report.add("Overlay resources.arsc generated ("
+                        + work.resourceOverlays.size()
+                        + " entr(ies)); merged resources.arsc"
+                        + " replaced by generated one");
+            } else {
+                report.add("Overlay resources.arsc generated: "
+                        + work.resourceOverlays.size()
+                        + " entr(ies) redefined, "
+                        + work.modifiedResources.size()
+                        + " res XML file(s) modified");
+            }
+            work.overlayEntries.put("resources.arsc", overlayArsc);
+        }
         if (!work.overlayEntries.isEmpty()) {
             cacheDir.mkdirs();
             File assetsZip = new File(cacheDir, "overlay-assets.zip");
             try (ZipOutputStream zip = new ZipOutputStream(
                     new FileOutputStream(assetsZip))) {
+                // resources.arsc first and STORED (4-byte aligned
+                // at offset 44) so AssetManager can mmap the
+                // overlay table like a real APK.
+                byte[] arscBytes =
+                        work.overlayEntries.get("resources.arsc");
+                if (arscBytes != null) {
+                    ZipEntry arscEntry =
+                            new ZipEntry("resources.arsc");
+                    arscEntry.setMethod(ZipEntry.STORED);
+                    arscEntry.setSize(arscBytes.length);
+                    arscEntry.setCompressedSize(arscBytes.length);
+                    java.util.zip.CRC32 crc =
+                            new java.util.zip.CRC32();
+                    crc.update(arscBytes);
+                    arscEntry.setCrc(crc.getValue());
+                    zip.putNextEntry(arscEntry);
+                    zip.write(arscBytes);
+                    zip.closeEntry();
+                }
                 for (Map.Entry<String, byte[]> entry
                         : work.overlayEntries.entrySet()) {
+                    if ("resources.arsc".equals(entry.getKey())) {
+                        continue;
+                    }
                     zip.putNextEntry(new ZipEntry(entry.getKey()));
                     zip.write(entry.getValue());
                     zip.closeEntry();
@@ -1323,7 +1371,9 @@ public final class DexOverlayBuilder {
             if (need.guestClass != null && classes == null) {
                 classes = guestClasses(work);
             }
-            if (need.guestEntry != null && entries == null) {
+            if ((need.guestEntry != null
+                    || need.guestEntryPattern != null)
+                    && entries == null) {
                 entries = guestEntries(work);
             }
         }
@@ -1587,6 +1637,26 @@ public final class DexOverlayBuilder {
             }
             return content.toString();
         }
+        if (ResourcePatch.isValuesTarget(first)) {
+            return ResourcePatch.decodeValues(guestArsc(work), first);
+        }
+        if (ResourcePatch.isCompiledXmlTarget(first)) {
+            for (String entry : guestEntries(work)) {
+                if (!ResourcePatch.globMatches(first, entry)) {
+                    continue;
+                }
+                byte[] bytes = work.modifiedResources.get(entry);
+                if (bytes == null) {
+                    bytes = readGuestEntry(work.info, entry);
+                }
+                if (bytes != null) {
+                    return ResourcePatch.decodeToText(
+                            ResourcePatch.parse(bytes,
+                                    guestArsc(work)));
+                }
+            }
+            return "";
+        }
         byte[] bytes = readGuestEntry(work.info, first);
         if (bytes == null) return "";
         if (first.contains("AndroidManifest")) {
@@ -1726,9 +1796,16 @@ public final class DexOverlayBuilder {
                     + (result.count == 0 ? "  <-- NO MATCH" : ""));
             return;
         }
+        if (ResourcePatch.isValuesTarget(target)
+                || ResourcePatch.isCompiledXmlTarget(target)) {
+            matchReplaceResource(work, effective, target);
+            return;
+        }
         if (target.endsWith(".arsc")) {
             work.report.add("  " + step.describe()
-                    + ": resources.arsc editing not supported yet");
+                    + ": direct resources.arsc editing not supported;"
+                    + " target res/layout/*.xml or res/values/*.xml"
+                    + " instead");
             return;
         }
         // Text entry inside the APK (assets/, res/raw/, ...).
@@ -1748,6 +1825,162 @@ public final class DexOverlayBuilder {
         work.report.add("  " + step.describe() + ": " + result.count
                 + " replacement(s)"
                 + (result.count == 0 ? "  <-- NO MATCH" : ""));
+    }
+
+
+    // ---- Binary resources (layouts / values) ----------------------------
+
+    /** Guest resources.arsc (base + splits), parsed once. */
+    private static ResourcePatch.Arsc guestArsc(Work work) {
+        if (work.guestArsc != null) return work.guestArsc;
+        ResourcePatch.Arsc merged = new ResourcePatch.Arsc();
+        for (String apkPath : apkPaths(work.info)) {
+            File apk = new File(apkPath);
+            if (!apk.isFile()) continue;
+            try (ZipFile zip = new ZipFile(apk)) {
+                ZipEntry entry = zip.getEntry("resources.arsc");
+                if (entry == null) continue;
+                try (InputStream in = zip.getInputStream(entry)) {
+                    merged.merge(ResourcePatch.parseArsc(
+                            readAll(in)));
+                }
+            } catch (Throwable t) {
+                work.report.add("  resources.arsc parse failed for "
+                        + apk.getName() + ": " + t.getMessage());
+            }
+        }
+        work.guestArsc = merged;
+        work.report.add("  guest resources: " + merged.entries.size()
+                + " arsc entr(ies), " + merged.byPath.size()
+                + " file-backed, package " + merged.packageName);
+        return merged;
+    }
+
+    private static void registerResourceOverlay(
+            Work work, ResourcePatch.Entry guest, int dataType,
+            int data, String stringValue) {
+        String key = guest.packageId + "/" + guest.typeId + "/"
+                + guest.entryId + "|" + guest.configKey();
+        ResourcePatch.OverlayEntry overlay =
+                work.resourceOverlays.get(key);
+        if (overlay == null) {
+            overlay = new ResourcePatch.OverlayEntry(guest);
+            work.resourceOverlays.put(key, overlay);
+        }
+        overlay.dataType = dataType;
+        overlay.data = data;
+        overlay.stringValue = stringValue;
+    }
+
+    /**
+     * MATCH_REPLACE on compiled res XML / res/values: decode to
+     * text, edit, re-encode binary, and redefine the entry in
+     * the generated overlay resources.arsc so guest Resources
+     * serves the edited file/value for its own IDs.
+     */
+    private static void matchReplaceResource(
+            Work work, LainPatch.Step effective, String target) {
+        ResourcePatch.Arsc arsc = guestArsc(work);
+        if (ResourcePatch.isValuesTarget(target)) {
+            String text = ResourcePatch.decodeValues(arsc, target);
+            ApplyResult result = applyMatchReplace(text, effective,
+                    false, work.deadlineMs);
+            if (result.count == 0) {
+                work.report.add("  " + effective.describe() + ": 0"
+                        + " replacement(s) in decoded values"
+                        + "  <-- NO MATCH");
+                return;
+            }
+            List<String> warnings = new ArrayList<>();
+            List<ResourcePatch.OverlayEntry> changed =
+                    ResourcePatch.encodeValues(arsc, target,
+                            result.text, warnings);
+            for (ResourcePatch.OverlayEntry overlay : changed) {
+                registerResourceOverlay(work, overlay.guest,
+                        overlay.dataType, overlay.data,
+                        overlay.stringValue);
+            }
+            for (String warning : warnings) {
+                work.report.add("  values: " + warning);
+            }
+            work.report.add("  " + effective.describe() + ": "
+                    + result.count + " replacement(s) in decoded"
+                    + " values, " + changed.size()
+                    + " value entr(ies) redefined in overlay arsc");
+            return;
+        }
+        List<String> matches = new ArrayList<>();
+        for (String entry : guestEntries(work)) {
+            if (ResourcePatch.isCompiledXmlTarget(entry)
+                    && ResourcePatch.globMatches(target, entry)) {
+                matches.add(entry);
+            }
+        }
+        java.util.Collections.sort(matches);
+        if (matches.isEmpty()) {
+            work.report.add("  " + effective.describe()
+                    + ": no guest res XML matches " + target
+                    + "  <-- NO MATCH");
+            return;
+        }
+        int replacements = 0;
+        List<String> modified = new ArrayList<>();
+        for (String path : matches) {
+            checkAborted(work.deadlineMs);
+            byte[] bytes = work.modifiedResources.get(path);
+            if (bytes == null) {
+                bytes = readGuestEntry(work.info, path);
+            }
+            if (bytes == null) continue;
+            ResourcePatch.Doc doc = ResourcePatch.parse(bytes, arsc);
+            if (doc.root == null) {
+                work.report.add("  resource " + path
+                        + ": could not decode binary XML, skipped");
+                continue;
+            }
+            String text = ResourcePatch.decodeToText(doc);
+            ApplyResult result = applyMatchReplace(text, effective,
+                    false, work.deadlineMs);
+            if (result.count == 0) continue;
+            ResourcePatch.Doc edited =
+                    ResourcePatch.parseText(result.text);
+            if (edited.root == null) {
+                work.report.add("  resource " + path
+                        + ": edited XML did not parse, skipped");
+                continue;
+            }
+            List<String> warnings = new ArrayList<>();
+            byte[] encoded = ResourcePatch.encode(edited, doc, arsc,
+                    warnings);
+            for (String warning : warnings) {
+                work.report.add("  resource " + path + ": "
+                        + warning);
+            }
+            work.modifiedResources.put(path, encoded);
+            work.overlayEntries.put(path, encoded);
+            ResourcePatch.Entry guest = arsc.byPath.get(path);
+            if (guest != null) {
+                registerResourceOverlay(work, guest,
+                        ResourcePatch.TYPE_STRING, 0, path);
+            } else {
+                work.report.add("  resource " + path
+                        + ": no arsc entry defines it; file"
+                        + " overlayed only, may not resolve");
+            }
+            replacements += result.count;
+            modified.add(path);
+        }
+        work.report.add("  " + effective.describe() + ": "
+                + replacements + " replacement(s) in "
+                + modified.size() + "/" + matches.size()
+                + " res XML file(s)"
+                + (modified.isEmpty() ? "  <-- NO MATCH"
+                        : ": " + String.join(", ",
+                                modified.size() > 8
+                                        ? modified.subList(0, 8)
+                                        : modified)
+                                + (modified.size() > 8
+                                        ? ", ..." : "")));
     }
 
     private static LainPatch.Step copyStep(LainPatch.Step step) {
@@ -1838,6 +2071,58 @@ public final class DexOverlayBuilder {
             dir.mkdirs();
             writeBytes(new File(dir, new File(sourceName).getName()), bytes);
             work.report.add("  ADD_FILES native lib " + sourceName);
+        } else if (ResourcePatch.isValuesTarget(dest)) {
+            ResourcePatch.Arsc arsc = guestArsc(work);
+            List<String> warnings = new ArrayList<>();
+            List<ResourcePatch.OverlayEntry> changed =
+                    ResourcePatch.encodeValues(arsc, dest,
+                            new String(bytes,
+                                    StandardCharsets.UTF_8),
+                            warnings);
+            for (ResourcePatch.OverlayEntry overlay : changed) {
+                registerResourceOverlay(work, overlay.guest,
+                        overlay.dataType, overlay.data,
+                        overlay.stringValue);
+            }
+            for (String warning : warnings) {
+                work.report.add("  values: " + warning);
+            }
+            work.report.add("  ADD_FILES " + sourceName + " -> "
+                    + dest + ": " + changed.size()
+                    + " value entr(ies) redefined in overlay arsc");
+        } else if (ResourcePatch.isCompiledXmlTarget(dest)) {
+            ResourcePatch.Arsc arsc = guestArsc(work);
+            byte[] encoded = bytes;
+            if (!ResourcePatch.isBinaryXml(bytes)) {
+                ResourcePatch.Doc doc = ResourcePatch.parseText(
+                        new String(bytes, StandardCharsets.UTF_8));
+                byte[] guestBytes = readGuestEntry(work.info, dest);
+                ResourcePatch.Doc original = guestBytes == null
+                        ? null : ResourcePatch.parse(guestBytes,
+                                arsc);
+                List<String> warnings = new ArrayList<>();
+                encoded = ResourcePatch.encode(doc, original, arsc,
+                        warnings);
+                for (String warning : warnings) {
+                    work.report.add("  resource " + dest + ": "
+                            + warning);
+                }
+            }
+            work.modifiedResources.put(dest, encoded);
+            work.overlayEntries.put(dest, encoded);
+            ResourcePatch.Entry guest = arsc.byPath.get(dest);
+            if (guest != null) {
+                registerResourceOverlay(work, guest,
+                        ResourcePatch.TYPE_STRING, 0, dest);
+                work.report.add("  ADD_FILES " + sourceName
+                        + " -> " + dest
+                        + " (binary res XML, arsc entry redefined)");
+            } else {
+                work.report.add("  ADD_FILES " + sourceName
+                        + " -> " + dest + ": no guest arsc entry"
+                        + " for this path; new resources cannot"
+                        + " resolve, file overlayed only");
+            }
         } else {
             work.overlayEntries.put(dest, bytes);
             work.report.add("  ADD_FILES " + sourceName + " -> " + dest
@@ -1874,6 +2159,25 @@ public final class DexOverlayBuilder {
                 work.report.add("  REMOVE_FILES " + target
                         + ": smali class removal cannot shadow-remove;"
                         + " skipped");
+                continue;
+            }
+            if (ResourcePatch.isCompiledXmlTarget(target)) {
+                ResourcePatch.Arsc arsc = guestArsc(work);
+                int removed = 0;
+                for (String entry : guestEntries(work)) {
+                    if (!ResourcePatch.globMatches(target, entry)) {
+                        continue;
+                    }
+                    ResourcePatch.Entry guest = arsc.byPath.get(entry);
+                    if (guest != null) {
+                        registerResourceOverlay(work, guest,
+                                ResourcePatch.TYPE_NULL, 0, null);
+                        removed++;
+                    }
+                }
+                work.report.add("  REMOVE_FILES " + target + ": "
+                        + removed + " res entr(ies) nulled in"
+                        + " overlay arsc");
                 continue;
             }
             if (target.endsWith("/")) {

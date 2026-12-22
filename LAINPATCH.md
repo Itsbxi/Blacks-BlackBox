@@ -129,11 +129,20 @@ extracted with zip-slip protection.
    classes on first launch (cached afterwards), so first launch of a
    large app with overlay rules can be slow.
 2. `field`/`freeze` only cover static fields in v1.
-3. Binary resources.arsc edits are not done yet (merged `res/`
-   layouts with new resource IDs will not resolve); asset/res
-   overlay precedence depends on AssetManager ordering. Overlay
-   caches are keyed by engine version, so engine changes rebuild
-   instead of reusing a stale overlay.
+3. Compiled `res/**/*.xml` (layouts, drawables, menus) and simple
+   `res/values` entries (string/color/dimen/bool/integer/fraction)
+   are edited in engine v17: binary AXML is decoded, edited and
+   re-encoded, and a generated overlay `resources.arsc` in the
+   overlay zip redefines the edited entry IDs (same package/type/
+   entry/config) so guest Resources serves the edited file/value
+   via addAssetPath. Limits: brand-new resources cannot be created
+   (no ID to allocate; added res files only replace existing
+   paths), complex values (styles, arrays, plurals, attr formats)
+   are reported and left untouched, direct `resources.arsc`
+   targets are not supported, and overlay precedence depends on
+   AssetManager ordering (later asset path wins). Overlay caches
+   are keyed by engine version, so engine changes rebuild instead
+   of reusing a stale overlay.
 4. Not yet device-tested; CI build + on-device test with a real patch
    pack are required before merging to `main`.
 

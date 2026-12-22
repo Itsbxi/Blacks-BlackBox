@@ -665,4 +665,208 @@ public class LainPatchTest {
                 EngineScript.DEFAULT_SCRIPT).get(0)
                 .startsWith("\u2713"));
     }
+
+    @Test
+    public void binaryLayoutXmlRoundtripAndEdit() {
+        // Build-79 screenshot case: MATCH_REPLACE on
+        // res/layout*/*.xml showed unsupported/skipped. It must
+        // decode binary AXML, edit, and re-encode with typed
+        // values intact.
+        String layout = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n"
+                + "<LinearLayout"
+                + " xmlns:android=\"http://schemas.android.com/apk/res/android\""
+                + " android:layout_width=\"match_parent\""
+                + " android:layout_height=\"match_parent\""
+                + " android:orientation=\"vertical\">\n"
+                + "    <TextView android:id=\"@+id/title\""
+                + " android:layout_width=\"wrap_content\""
+                + " android:layout_height=\"wrap_content\""
+                + " android:visibility=\"gone\""
+                + " android:textSize=\"16sp\""
+                + " android:text=\"Hello\" />\n"
+                + "</LinearLayout>\n";
+        ResourcePatch.Resolver resolver =
+                new ResourcePatch.Resolver() {
+                    @Override
+                    public int resourceId(String type, String name) {
+                        if ("id".equals(type)
+                                && "title".equals(name)) {
+                            return 0x7f0a0001;
+                        }
+                        if ("layout".equals(type)
+                                && "main".equals(name)) {
+                            return 0x7f0b0002;
+                        }
+                        return 0;
+                    }
+
+                    @Override
+                    public String resourceName(int id) {
+                        if (id == 0x7f0a0001) return "@id/title";
+                        if (id == 0x7f0b0002) return "@layout/main";
+                        return null;
+                    }
+                };
+        java.util.List<String> log = new java.util.ArrayList<>();
+        byte[] binary = ResourcePatch.encode(
+                ResourcePatch.parseText(layout), null, resolver, log);
+        assertTrue(ResourcePatch.isBinaryXml(binary));
+        ResourcePatch.Doc decoded =
+                ResourcePatch.parse(binary, resolver);
+        String text = ResourcePatch.decodeToText(decoded);
+        assertTrue(text, text.contains("android:visibility=\"gone\""));
+        assertTrue(text, text.contains(
+                "android:layout_width=\"match_parent\""));
+        assertTrue(text, text.contains("android:textSize=\"16sp\""));
+        assertTrue(text, text.contains("android:text=\"Hello\""));
+        // Edit like a patch would, re-encode preserving typed
+        // values of unchanged attributes.
+        String edited = text.replace("android:visibility=\"gone\"",
+                "android:visibility=\"visible\"")
+                .replace("android:textSize=\"16sp\"",
+                        "android:textSize=\"24sp\"");
+        byte[] reencoded = ResourcePatch.encode(
+                ResourcePatch.parseText(edited), decoded, resolver,
+                log);
+        ResourcePatch.Doc reparsed =
+                ResourcePatch.parse(reencoded, resolver);
+        ResourcePatch.Element textView =
+                (ResourcePatch.Element) reparsed.root.children.get(0);
+        assertEquals(0, textView.attr("visibility").data);
+        assertEquals("visible", textView.attr("visibility").text);
+        assertEquals("24sp", textView.attr("textSize").text);
+        assertEquals(0x7f0a0001, textView.attr("id").data);
+        assertEquals(-1, reparsed.root.attr("layout_width").data);
+        assertEquals("Hello", textView.attr("text").text);
+        // Glob from the screenshot.
+        assertTrue(ResourcePatch.globMatches("res/layout*/*.xml",
+                "res/layout/activity_main.xml"));
+        assertTrue(ResourcePatch.globMatches("res/layout*/*.xml",
+                "res/layout-land/activity_main.xml"));
+        assertFalse(ResourcePatch.globMatches("res/layout*/*.xml",
+                "res/drawable/icon.xml"));
+    }
+
+    @Test
+    public void overlayArscRedefinesGuestEntry() {
+        // Guest arsc built with the same writer, then parsed back:
+        // the overlay must redefine the same ID/config/path.
+        ResourcePatch.Entry guest = new ResourcePatch.Entry();
+        guest.packageId = 0x7f;
+        guest.packageName = "com.example.app";
+        guest.typeId = 11;
+        guest.typeName = "layout";
+        guest.entryId = 3;
+        guest.keyName = "activity_main";
+        guest.config = new byte[64];
+        java.nio.ByteBuffer.wrap(guest.config)
+                .order(java.nio.ByteOrder.LITTLE_ENDIAN).putInt(64);
+        guest.dataType = ResourcePatch.TYPE_STRING;
+        guest.stringValue = "res/layout/activity_main.xml";
+        ResourcePatch.Arsc emptyGuest = new ResourcePatch.Arsc();
+        emptyGuest.typeNames.put(0x7f,
+                new java.util.LinkedHashMap<Integer, String>());
+        emptyGuest.typeNames.get(0x7f).put(11, "layout");
+        byte[] arscBytes = ResourcePatch.buildOverlayArsc(
+                java.util.Collections.singletonList(
+                        new ResourcePatch.OverlayEntry(guest)),
+                emptyGuest);
+        ResourcePatch.Arsc parsed =
+                ResourcePatch.parseArsc(arscBytes);
+        assertEquals(1, parsed.entries.size());
+        ResourcePatch.Entry entry = parsed.entries.get(0);
+        assertEquals(0x7f0b0003, entry.resourceId());
+        assertEquals("layout", entry.typeName);
+        assertEquals("activity_main", entry.keyName);
+        assertEquals("res/layout/activity_main.xml",
+                entry.stringValue);
+        assertEquals(entry, parsed.byPath.get(
+                "res/layout/activity_main.xml"));
+        assertEquals(0x7f0b0003,
+                parsed.resourceId("layout", "activity_main"));
+        assertEquals("@layout/activity_main",
+                parsed.resourceName(0x7f0b0003));
+    }
+
+    @Test
+    public void valuesDecodeEditEncode() {
+        ResourcePatch.Entry string = new ResourcePatch.Entry();
+        string.packageId = 0x7f;
+        string.packageName = "com.example.app";
+        string.typeId = 14;
+        string.typeName = "string";
+        string.entryId = 0;
+        string.keyName = "app_name";
+        string.config = new byte[64];
+        java.nio.ByteBuffer.wrap(string.config)
+                .order(java.nio.ByteOrder.LITTLE_ENDIAN).putInt(64);
+        string.dataType = ResourcePatch.TYPE_STRING;
+        string.stringValue = "Old Name";
+        ResourcePatch.Entry color = new ResourcePatch.Entry();
+        color.packageId = 0x7f;
+        color.packageName = "com.example.app";
+        color.typeId = 6;
+        color.typeName = "color";
+        color.entryId = 1;
+        color.keyName = "primary";
+        color.config = string.config;
+        color.dataType = 0x1c;
+        color.data = 0xff112233;
+        ResourcePatch.Arsc arsc = new ResourcePatch.Arsc();
+        arsc.entries.add(string);
+        arsc.entries.add(color);
+        String text = ResourcePatch.decodeValues(arsc,
+                "res/values/strings.xml");
+        assertTrue(text, text.contains(
+                "<string name=\"app_name\">Old Name</string>"));
+        assertFalse(text, text.contains("primary"));
+        java.util.List<String> log = new java.util.ArrayList<>();
+        java.util.List<ResourcePatch.OverlayEntry> changed =
+                ResourcePatch.encodeValues(arsc,
+                        "res/values/strings.xml",
+                        text.replace("Old Name", "New Name"), log);
+        assertEquals(1, changed.size());
+        assertEquals("New Name", changed.get(0).stringValue);
+        assertEquals(string, changed.get(0).guest);
+        // Unchanged values produce no overlay entries.
+        assertTrue(ResourcePatch.encodeValues(arsc,
+                "res/values/strings.xml", text, log).isEmpty());
+    }
+
+    @Test
+    public void layoutNeedsAreNotUnsupported() {
+        String text = "[MATCH_REPLACE]\n"
+                + "TARGET:\n    res/layout*/*.xml\n"
+                + "MATCH:\n    android:visibility=\"gone\"\n"
+                + "REGEX:\n    false\n"
+                + "REPLACE:\n    android:visibility=\"visible\"\n"
+                + "[/MATCH_REPLACE]\n"
+                + "[MATCH_REPLACE]\n"
+                + "TARGET:\n    res/values/strings.xml\n"
+                + "MATCH:\n    Old\n"
+                + "REGEX:\n    false\n"
+                + "REPLACE:\n    New\n"
+                + "[/MATCH_REPLACE]\n";
+        LainPatch patch = LainPatch.parse(text);
+        java.util.List<PatchNeeds.Need> needs = PatchNeeds.analyze(
+                patch, java.util.Collections.<String>emptyList());
+        assertEquals(2, needs.size());
+        assertEquals(PatchNeeds.Kind.RESOURCES, needs.get(0).kind);
+        assertEquals(PatchNeeds.Status.GUEST_CHECK,
+                needs.get(0).status);
+        assertEquals("res/layout*/*.xml",
+                needs.get(0).guestEntryPattern);
+        assertEquals(PatchNeeds.Status.GUEST_CHECK,
+                needs.get(1).status);
+        assertTrue(PatchNeeds.summary(needs),
+                PatchNeeds.summary(needs)
+                        .contains("0 unsupported"));
+        java.util.Set<String> entries = new java.util.HashSet<>(
+                java.util.Collections.singletonList(
+                        "res/layout/activity_main.xml"));
+        PatchNeeds.checkGuest(needs, null, entries);
+        assertEquals(PatchNeeds.Status.SUPPLIED,
+                needs.get(0).status);
+        assertTrue(PatchNeeds.stepsToSkip(needs).isEmpty());
+    }
 }
