@@ -53,7 +53,7 @@
         android:layout_marginStart="16dp" android:layout_marginTop="8dp" android:layout_marginEnd="16dp"
         android:orientation="vertical"
         app:layout_constraintEnd_toEndOf="parent" app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintTop_toBottomOf="@id/tools_row">
+        app:layout_constraintTop_toBottomOf="@id/action_row">
         <EditText android:id="@+id/search_view" android:layout_width="match_parent" android:layout_height="wrap_content"
             android:hint="Search name or album" android:inputType="text" android:singleLine="true" />
         <HorizontalScrollView android:layout_width="match_parent" android:layout_height="wrap_content">
@@ -61,7 +61,7 @@
                 <com.google.android.material.button.MaterialButton android:id="@+id/filter_button" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="All" android:textAllCaps="false" />
                 <com.google.android.material.button.MaterialButton android:id="@+id/album_button" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Albums" android:textAllCaps="false" />
                 <com.google.android.material.button.MaterialButton android:id="@+id/sort_button" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Newest" android:textAllCaps="false" />
-                <com.google.android.material.button.MaterialButton android:id="@+id/import_button" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Import" android:textAllCaps="false" />
+                <com.google.android.material.button.MaterialButton android:id="@+id/import_button" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="➕ Import media" android:textAllCaps="false" />
             </LinearLayout>
         </HorizontalScrollView>
         <TextView android:id="@+id/count_view" android:layout_width="match_parent" android:layout_height="wrap_content" />

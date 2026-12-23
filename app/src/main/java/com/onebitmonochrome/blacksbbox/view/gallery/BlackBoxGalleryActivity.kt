@@ -72,8 +72,28 @@ class BlackBoxGalleryActivity : LoadingActivity() {
         viewBinding.recyclerView.layoutManager = GridLayoutManager(this, 3)
         viewBinding.recyclerView.adapter = adapter
         viewBinding.refreshButton.setOnClickListener { loadMedia(true) }
+        refreshGuestButton()
         viewBinding.openGuestGalleryButton.setOnClickListener {
-            if (!BlackBoxGuestGalleryInstaller.launch(this, userId)) toast(R.string.blackbox_gallery_open_guest_failed)
+            showLoading()
+            lifecycleScope.launch {
+                val installed = withContext(Dispatchers.IO) {
+                    top.niunaijun.blackbox.BlackBoxCore.get()
+                        .isInstalled(BlackBoxGuestGalleryInstaller.PACKAGE_NAME, userId)
+                }
+                if (!installed) {
+                    val ok = withContext(Dispatchers.IO) {
+                        BlackBoxGuestGalleryInstaller.ensureInstalled(this@BlackBoxGalleryActivity, userId)
+                    }
+                    hideLoading(); refreshGuestButton()
+                    toast(if (ok) "✓ Gallery added to User $userId" else "Could not add gallery to User $userId (see logs)")
+                } else {
+                    val ok = withContext(Dispatchers.IO) {
+                        BlackBoxGuestGalleryInstaller.launch(this@BlackBoxGalleryActivity, userId)
+                    }
+                    hideLoading()
+                    if (!ok) toast(R.string.blackbox_gallery_open_guest_failed)
+                }
+            }
         }
         viewBinding.searchView.addTextChangedListener(object : TextWatcher {
             override fun afterTextChanged(s: Editable?) = applyFilter()
@@ -106,7 +126,18 @@ class BlackBoxGalleryActivity : LoadingActivity() {
         loadMedia(true)
     }
 
-    override fun onResume() { super.onResume(); if (all.isNotEmpty()) loadMedia(false) }
+    override fun onResume() { super.onResume(); refreshGuestButton(); if (all.isNotEmpty()) loadMedia(false) }
+
+    private fun refreshGuestButton() {
+        lifecycleScope.launch {
+            val installed = withContext(Dispatchers.IO) {
+                runCatching { top.niunaijun.blackbox.BlackBoxCore.get()
+                    .isInstalled(BlackBoxGuestGalleryInstaller.PACKAGE_NAME, userId) }.getOrDefault(false)
+            }
+            viewBinding.openGuestGalleryButton.text =
+                if (installed) "Open Guest App" else "➕ Add Gallery to User $userId"
+        }
+    }
 
     private fun toggleSelect(e: BlackBoxMediaEntry) {
         if (e.id in selected) selected.remove(e.id) else selected.add(e.id)

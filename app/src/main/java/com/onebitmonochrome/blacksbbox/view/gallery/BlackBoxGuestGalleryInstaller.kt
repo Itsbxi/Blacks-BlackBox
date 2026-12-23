@@ -5,7 +5,7 @@ import java.io.File
 import top.niunaijun.blackbox.BlackBoxCore
 
 object BlackBoxGuestGalleryInstaller {
-    private const val PACKAGE_NAME = "com.onebitmonochrome.blackboxgallery"
+    const val PACKAGE_NAME = "com.onebitmonochrome.blackboxgallery"
     private const val ASSET_NAME = "blackbox-gallery-stub.apk"
 
     fun ensureInstalled(context: Context, userId: Int): Boolean {
@@ -21,8 +21,10 @@ object BlackBoxGuestGalleryInstaller {
                 }
             }
             val result = blackBoxCore.installPackageAsUser(tempApk, userId)
+            android.util.Log.i("GalleryInstaller", "install user=$userId success=${result.success} msg=${result.msg}")
             result.success
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            android.util.Log.e("GalleryInstaller", "ensureInstalled user=$userId failed", e)
             false
         } finally {
             tempApk.delete()

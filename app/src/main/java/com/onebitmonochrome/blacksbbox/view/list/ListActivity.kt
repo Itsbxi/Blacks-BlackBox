@@ -17,7 +17,13 @@ import com.onebitmonochrome.blacksbbox.bean.InstalledAppBean
 import com.onebitmonochrome.blacksbbox.databinding.ActivityListBinding
 import com.onebitmonochrome.blacksbbox.util.InjectionUtil
 import com.onebitmonochrome.blacksbbox.util.inflate
+import com.onebitmonochrome.blacksbbox.util.toast
 import com.onebitmonochrome.blacksbbox.view.base.BaseActivity
+import com.onebitmonochrome.blacksbbox.view.gallery.BlackBoxGuestGalleryInstaller
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class ListActivity : BaseActivity() {
 
@@ -38,7 +44,18 @@ class ListActivity : BaseActivity() {
         mAdapter =
                 RVAdapter<InstalledAppBean>(this, ListAdapter())
                         .bind(viewBinding.recyclerView)
-                        .setItemClickListener { _, item, _ -> finishWithResult(item.packageName) }
+                        .setItemClickListener { _, item, _ ->
+                        if (item.packageName == BlackBoxGuestGalleryInstaller.PACKAGE_NAME) {
+                            val uid = intent.getIntExtra("userID", 0)
+                            CoroutineScope(Dispatchers.Main).launch {
+                                val ok = withContext(Dispatchers.IO) {
+                                    BlackBoxGuestGalleryInstaller.ensureInstalled(this@ListActivity, uid)
+                                }
+                                toast(if (ok) "✓ Gallery added to User $uid" else "Could not add gallery to User $uid")
+                                if (ok) finish()
+                            }
+                        } else finishWithResult(item.packageName)
+                    }
 
         viewBinding.recyclerView.layoutManager = LinearLayoutManager(this)
 
@@ -84,10 +101,20 @@ class ListActivity : BaseActivity() {
 
         viewModel.appsLiveData.observe(this) {
             if (it != null) {
-                this.appList = it
+                val uid = intent.getIntExtra("userID", 0)
+                val galleryInstalled = runCatching {
+                    top.niunaijun.blackbox.BlackBoxCore.get()
+                        .isInstalled(BlackBoxGuestGalleryInstaller.PACKAGE_NAME, uid)
+                }.getOrDefault(false)
+                this.appList = listOf(
+                    InstalledAppBean(
+                        "LainBox Virtual Gallery", null,
+                        BlackBoxGuestGalleryInstaller.PACKAGE_NAME, "", galleryInstalled
+                    )
+                ) + it.filter { a -> a.packageName != BlackBoxGuestGalleryInstaller.PACKAGE_NAME }
                 viewBinding.searchView.setQuery("", false)
                 filterApp("")
-                if (it.isNotEmpty()) {
+                if (this.appList.isNotEmpty()) {
                     viewBinding.stateView.showContent()
                     viewModel.previewInstalledList()
                 } else {
