@@ -36,6 +36,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import androidx.core.content.FileProvider
+import top.niunaijun.blackbox.BlackBoxCore
 import top.niunaijun.blackbox.core.patch.EngineScript
 import top.niunaijun.blackbox.core.patch.LogCollector
 import top.niunaijun.blackbox.core.patch.PatchEngineUpdater
@@ -113,6 +114,48 @@ class PatchManagerActivity : BaseActivity() {
             "failed" -> "${progress.percent}% — ${progress.phase}"
             "skipped" -> "${progress.percent}% — ${progress.phase}"
             else -> "${progress.percent}% — ${progress.phase}"
+        }
+    }
+
+    /**
+     * Launch the cloned app (same path as tapping it in the app
+     * list). Offered at the top of the Patch screen, in the Build
+     * Overlay section, and in the dialog shown when an overlay
+     * build finishes, so testing a patch never means backing out
+     * to the app list first.
+     */
+    private fun launchApp(button: Button? = null) {
+        if (overlayBuilding) {
+            Toast.makeText(
+                this,
+                "Overlay is still building — wait for it to finish, " +
+                    "then launch.",
+                Toast.LENGTH_LONG
+            ).show()
+            return
+        }
+        button?.isEnabled = false
+        lifecycleScope.launch {
+            val result = try {
+                withContext(Dispatchers.IO) {
+                    BlackBoxCore.get().launchApk(packageName, userId)
+                }
+            } catch (t: CancellationException) {
+                throw t
+            } catch (t: Throwable) {
+                logUiFailure("launch app", t)
+                false
+            }
+            if (isFinishing || isDestroyed) return@launch
+            button?.isEnabled = true
+            if (!result) {
+                Toast.makeText(
+                    this@PatchManagerActivity,
+                    "Could not launch $appName — see Last apply log / " +
+                        "Send logs.",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
         }
     }
 
@@ -513,6 +556,14 @@ class PatchManagerActivity : BaseActivity() {
             "↻" to { refresh() }))
         container.addView(LainUi.headerCard(this, "Patch — $appName",
             getString(R.string.patch_explanation)))
+        container.addView(Button(this).apply {
+            text = if (overlayBuilding) {
+                "▶ Launch $appName (after overlay build)"
+            } else {
+                "▶ Launch $appName"
+            }
+            setOnClickListener { launchApp(this) }
+        })
 
         val enabledFiles = data.patches.count { it.info.enabled }
         container.addView(textView(
@@ -809,7 +860,7 @@ class PatchManagerActivity : BaseActivity() {
                 text = if (overlayBuilding) {
                     "Cancel overlay build"
                 } else {
-                    "Build overlay now (test, no launch)"
+                    "Build overlay now"
                 }
                 setOnClickListener {
                     if (overlayBuilding) {
@@ -861,6 +912,7 @@ class PatchManagerActivity : BaseActivity() {
                         }
                     }
                     lifecycleScope.launch {
+                        var buildError: String? = null
                         try {
                             withContext(Dispatchers.IO) {
                                 try {
@@ -873,11 +925,12 @@ class PatchManagerActivity : BaseActivity() {
                                             this@PatchManagerActivity
                                         )
                                 } catch (t: Throwable) {
+                                    buildError = t.javaClass.simpleName +
+                                        ": " + t.message
                                     PatchStore.writeOverlayLog(
                                         userId, packageName,
                                         "Build overlay now FAILED: " +
-                                            t.javaClass.simpleName + ": " +
-                                            t.message
+                                            buildError
                                     )
                                 }
                             }
@@ -886,11 +939,69 @@ class PatchManagerActivity : BaseActivity() {
                             buildPollJob?.cancel()
                             updateBuildProgress()
                         }
-                        if (!isFinishing && !isDestroyed) refresh()
+                        if (!isFinishing && !isDestroyed) {
+                            refresh()
+                            // Offer to launch straight into the
+                            // patched clone instead of making the
+                            // user back out to the app list.
+                            val progress = PatchEngineUpdater
+                                .engine(this@PatchManagerActivity)
+                                .progress()
+                            val failed = buildError != null ||
+                                progress.state == "failed"
+                            val cancelled =
+                                progress.state == "cancelled"
+                            AlertDialog.Builder(
+                                this@PatchManagerActivity
+                            )
+                                .setTitle(
+                                    when {
+                                        failed ->
+                                            "Overlay build failed"
+                                        cancelled ->
+                                            "Overlay build cancelled"
+                                        else ->
+                                            "Overlay build finished"
+                                    }
+                                )
+                                .setMessage(
+                                    when {
+                                        failed ->
+                                            (buildError
+                                                ?: progress.phase) +
+                                                "\n\nLaunching now " +
+                                                "starts $appName " +
+                                                "without the new " +
+                                                "overlay."
+                                        cancelled ->
+                                            "The build was " +
+                                                "cancelled. Launching " +
+                                                "now starts $appName " +
+                                                "without the new " +
+                                                "overlay."
+                                        else ->
+                                            "100% — ${progress.phase}" +
+                                                "\n\nLaunch $appName " +
+                                                "now to test the " +
+                                                "patch?"
+                                    }
+                                )
+                                .setPositiveButton("▶ Launch app") {
+                                        _, _ ->
+                                    launchApp()
+                                }
+                                .setNegativeButton("Stay here", null)
+                                .show()
+                        }
                     }
                     // Re-render once so the button becomes Cancel.
                     refresh()
                 }
+            })
+            body.addView(Button(this).apply {
+                text = "▶ Launch $appName"
+                isEnabled = !overlayBuilding
+                setOnClickListener { launchApp(this) }
             })
         }
 
