@@ -484,14 +484,15 @@ public class IActivityManagerProxy extends ClassInvocationStub {
                             && args[callingPackageIndex] instanceof String) {
                         args[callingPackageIndex] = BlackBoxCore.getHostPkg();
                     }
-                    // Wrap the returned GMS broker binder so the guest
-                    // package name inside GetServiceRequest parcels is
-                    // rewritten to the host before GMS validates it
-                    // against the calling UID. Vending/billing binder is
-                    // left untouched so billing keeps the guest name.
-                    boolean vending = "com.android.vending".equals(tp)
-                            || (a != null && a.startsWith("com.android.vending"));
-                    if (!vending && connection != null && guestPkg != null
+                    // Wrap the returned Google binder so the guest
+                    // package name inside request parcels is rewritten
+                    // to the host before Google validates it against
+                    // the calling UID. This must include vending/
+                    // billing: Play Billing sends the guest package in
+                    // isSupported/getSkuDetails, Play rejects it for
+                    // this UID and BillingClient reports
+                    // "Google Play Service is unavailable".
+                    if (connection != null && guestPkg != null
                             && !guestPkg.equals(BlackBoxCore.getHostPkg())) {
                         IServiceConnection proxy = ServiceConnectionDelegate
                                 .createGoogleProxy(connection, intent, guestPkg,

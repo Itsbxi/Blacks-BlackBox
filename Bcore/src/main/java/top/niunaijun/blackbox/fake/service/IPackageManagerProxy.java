@@ -261,6 +261,9 @@ public class IPackageManagerProxy extends BinderInvocationStub {
             }
 
             int userId = BlackBoxCore.getUserId();
+            if (gmsEnabled() && isGooglePkg(packageName)) {
+                try { return hostCall(who, method, args); } catch (Throwable ignored) {}
+            }
             if (BlackBoxCore.get().isInstalled(packageName, userId)) {
                 Object info = createFakeInstallSourceInfo();
                 if (info != null) {
@@ -279,7 +282,10 @@ public class IPackageManagerProxy extends BinderInvocationStub {
         }
 
         private Object createFakeInstallSourceInfo() {
-            // Privacy-first: never leak host installer / store identity. Return an object with null fields.
+            // GMS on: Play availability/billing checks require the
+            // installer to be Google Play (com.android.vending);
+            // null installer made them report Play unavailable.
+            // GMS off: privacy-first null fields as before.
             try {
                 Class<?> cls = Class.forName("android.content.pm.InstallSourceInfo");
                 Constructor<?>[] ctors = cls.getDeclaredConstructors();
@@ -294,7 +300,7 @@ public class IPackageManagerProxy extends BinderInvocationStub {
                         for (int i = 0; i < types.length; i++) {
                             Class<?> t = types[i];
                             if (t == String.class) {
-                                params[i] = null;
+                                params[i] = gmsEnabled() ? "com.android.vending" : null;
                             } else if (t == int.class || t == Integer.class) {
                                 params[i] = 0;
                             } else if (t == boolean.class || t == Boolean.class) {
@@ -372,6 +378,10 @@ public class IPackageManagerProxy extends BinderInvocationStub {
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             ComponentName componentName = (ComponentName) args[0];
             String packageName = componentName != null ? componentName.getPackageName() : null;
+            if (gmsEnabled() && isGooglePkg(packageName)) {
+                try { return hostCall(who, method, args); } catch (Throwable ignored) {}
+                return PackageManager.COMPONENT_ENABLED_STATE_DEFAULT;
+            }
             if (packageName != null && BlackBoxCore.get().isInstalled(packageName, BlackBoxCore.getUserId())) {
                 return PackageManager.COMPONENT_ENABLED_STATE_DEFAULT;
             }
@@ -410,7 +420,7 @@ public class IPackageManagerProxy extends BinderInvocationStub {
                 PackageInfo fake = createFakeGooglePlayServicesPackageInfo();
                 // Privacy-first (OG): by default keep Play Store fully fake.
                 // If needed for compatibility, allow an explicit opt-in fallback.
-                if (shouldAttachSigningInfo(flags) && isHostSigningFallbackEnabled()) {
+                if (shouldAttachSigningInfo(flags) && (gmsEnabled() || isHostSigningFallbackEnabled())) {
                     PackageInfo real = tryGetRealHostPackageInfo(who, method, args);
                     if (real != null) {
                         attachSigningInfo(fake, real);
@@ -505,8 +515,9 @@ public class IPackageManagerProxy extends BinderInvocationStub {
             ApplicationInfo appInfo = new ApplicationInfo();
             appInfo.packageName = "com.android.vending";
             appInfo.name = "Google Play Store";
-            appInfo.flags = ApplicationInfo.FLAG_SYSTEM;
-            appInfo.uid = 10001; 
+            appInfo.flags = ApplicationInfo.FLAG_SYSTEM | ApplicationInfo.FLAG_INSTALLED;
+            appInfo.enabled = true;
+            appInfo.uid = 10001;
             packageInfo.applicationInfo = appInfo;
             
             Slog.d(TAG, "GetPackageInfo: Providing fake Google Play Services info");
@@ -518,7 +529,35 @@ public class IPackageManagerProxy extends BinderInvocationStub {
     public static class GetPackageUid extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            if (args != null && args.length > 0 && args[0] instanceof String
+                    && gmsEnabled() && isGooglePkg((String) args[0])) {
+                return hostCall(who, method, args);
+            }
             MethodParameterUtils.replaceFirstAppPkg(args);
+            return method.invoke(who, args);
+        }
+    }
+
+    @ProxyMethod("checkSignatures")
+    public static class CheckSignatures extends MethodHook {
+        @Override protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            if (gmsEnabled() && args != null && args.length >= 2
+                    && args[0] instanceof String && args[1] instanceof String
+                    && isGooglePkg((String) args[0]) && isGooglePkg((String) args[1])) {
+                try { return hostCall(who, method, args); } catch (Throwable ignored) {}
+            }
+            return method.invoke(who, args);
+        }
+    }
+
+    @ProxyMethod("isPackageAvailable")
+    public static class IsPackageAvailable extends MethodHook {
+        @Override protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            if (gmsEnabled() && args != null && args.length > 0
+                    && args[0] instanceof String && isGooglePkg((String) args[0])) {
+                try { return hostCall(who, method, args); } catch (Throwable ignored) {}
+                return true;
+            }
             return method.invoke(who, args);
         }
     }
@@ -611,6 +650,19 @@ public class IPackageManagerProxy extends BinderInvocationStub {
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             int flags = MethodParameterUtils.toInt(args[0]);
             List<ApplicationInfo> installedApplications = BlackBoxCore.getBPackageManager().getInstalledApplications(flags, BlackBoxCore.getUserId());
+            if (gmsEnabled()) {
+                installedApplications = new ArrayList<>(installedApplications);
+                for (String pkg : new String[]{"com.google.android.gms", "com.google.android.gsf", "com.android.vending"}) {
+                    try {
+                        ApplicationInfo real = BlackBoxCore.getPackageManager().getApplicationInfo(pkg, flags);
+                        if (real != null) {
+                            for (java.util.Iterator<ApplicationInfo> it = installedApplications.iterator(); it.hasNext();) { ApplicationInfo ai = it.next(); if (ai != null && pkg.equals(ai.packageName)) it.remove(); }
+                            real.enabled = true;
+                            installedApplications.add(real);
+                        }
+                    } catch (Throwable ignored) {}
+                }
+            }
             return ParceledListSliceCompat.create(installedApplications);
         }
     }
@@ -622,6 +674,19 @@ public class IPackageManagerProxy extends BinderInvocationStub {
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             int flags = MethodParameterUtils.toInt(args[0]);
             List<PackageInfo> installedPackages = BlackBoxCore.getBPackageManager().getInstalledPackages(flags, BlackBoxCore.getUserId());
+            if (gmsEnabled()) {
+                installedPackages = new ArrayList<>(installedPackages);
+                for (String pkg : new String[]{"com.google.android.gms", "com.google.android.gsf", "com.android.vending"}) {
+                    try {
+                        PackageInfo real = BlackBoxCore.getPackageManager().getPackageInfo(pkg, flags);
+                        if (real != null) {
+                            for (java.util.Iterator<PackageInfo> it = installedPackages.iterator(); it.hasNext();) { PackageInfo pi = it.next(); if (pi != null && pkg.equals(pi.packageName)) it.remove(); }
+                            if (real.applicationInfo != null) real.applicationInfo.enabled = true;
+                            installedPackages.add(real);
+                        }
+                    } catch (Throwable ignored) {}
+                }
+            }
             return ParceledListSliceCompat.create(installedPackages);
         }
     }
@@ -680,6 +745,9 @@ public class IPackageManagerProxy extends BinderInvocationStub {
             String type = MethodParameterUtils.getFirstParam(args, String.class);
             Integer flags = MethodParameterUtils.getFirstParam(args, Integer.class);
 
+            if (gmsEnabled() && isGoogleIntent(intent)) {
+                try { return hostCall(who, method, args); } catch (Throwable ignored) {}
+            }
             List<ResolveInfo> resolves = BlackBoxCore.getBPackageManager()
                     .queryIntentActivities(intent, flags, type, BActivityThread.getUserId());
 
@@ -728,6 +796,9 @@ public class IPackageManagerProxy extends BinderInvocationStub {
             Intent intent = MethodParameterUtils.getFirstParam(args, Intent.class);
             String type = MethodParameterUtils.getFirstParam(args, String.class);
             Integer flags = MethodParameterUtils.getFirstParam(args, Integer.class);
+            if (gmsEnabled() && isGoogleIntent(intent)) {
+                try { return hostCall(who, method, args); } catch (Throwable ignored) {}
+            }
             List<ResolveInfo> resolves = BlackBoxCore.getBPackageManager().queryBroadcastReceivers(intent, flags, type, BActivityThread.getUserId());
             Slog.d(TAG, "queryIntentReceivers count=" + (resolves == null ? 0 : resolves.size()));
 
@@ -786,6 +857,16 @@ public class IPackageManagerProxy extends BinderInvocationStub {
                 args[0] = BActivityThread.getBUid();
                 uid = (int) args[0];
             }
+            if (gmsEnabled()) {
+                try {
+                    Object host = hostCall(who, method, args.clone());
+                    if (host instanceof String[]) {
+                        for (String pkg : (String[]) host) {
+                            if (isGooglePkg(pkg)) return host;
+                        }
+                    }
+                } catch (Throwable ignored) {}
+            }
             String[] packagesForUid = BlackBoxCore.getBPackageManager().getPackagesForUid(uid);
             Slog.d(TAG, args[0] + " , " + BActivityThread.getAppProcessName() + " GetPackagesForUid: " + Arrays.toString(packagesForUid));
             return packagesForUid;
@@ -809,32 +890,6 @@ public class IPackageManagerProxy extends BinderInvocationStub {
             return ParceledListSliceCompat.create(new ArrayList<>());
         }
     }
-
-    @ProxyMethod("getComponentEnabledSetting")
-    public static class getComponentEnabledSetting extends MethodHook {
-        @Override
-        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            ComponentName componentName = (ComponentName) args[0];
-            String packageName = componentName.getPackageName();
-            ApplicationInfo applicationInfo = BlackBoxCore.getBPackageManager().getApplicationInfo(packageName,0, BActivityThread.getUserId());
-
-
-
-
-
-            if(applicationInfo != null){
-                return PackageManager.COMPONENT_ENABLED_STATE_DEFAULT;
-            }
-            if (AppSystemEnv.isOpenPackage(componentName)) {
-                return method.invoke(who, args);
-            }
-            throw new IllegalArgumentException();
-        }
-    }
-
-
-
-
 
     @ProxyMethod("checkPermission")
     public static class SimpleAudioPermissionHook extends MethodHook {
