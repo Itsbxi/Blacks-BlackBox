@@ -30,7 +30,8 @@ class BlackBoxLoader {
     private var mShowShortcutPermissionDialog by AppSharedPreferenceDelegate(App.getContext(), true)
 
     
-    private var mUseVpnNetwork by AppSharedPreferenceDelegate(App.getContext(), false)
+    // Default ON: unset = wiring enabled (on-demand connect in clone); explicit OFF blocks establish.
+    private var mUseVpnNetwork by AppSharedPreferenceDelegate(App.getContext(), true)
 
     private var mDisableFlagSecure by AppSharedPreferenceDelegate(App.getContext(), false)
 
@@ -107,7 +108,7 @@ class BlackBoxLoader {
             mUseVpnNetwork
         } catch (e: Exception) {
             Log.e(TAG, "Error getting useVpnNetwork: ${e.message}")
-            false
+            true
         }
     }
 
@@ -395,7 +396,7 @@ class BlackBoxLoader {
                                         mUseVpnNetwork
                                     } catch (e: Exception) {
                                         Log.e(TAG, "Error checking useVpnNetwork: ${e.message}")
-                                        false
+                                        true
                                     }
                                 }
 

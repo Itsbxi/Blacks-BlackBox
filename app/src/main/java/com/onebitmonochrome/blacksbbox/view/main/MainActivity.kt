@@ -255,12 +255,9 @@ class MainActivity : LoadingActivity() {
                 // Per UX requirement: only prompt for VPN permission when user explicitly
                 // enables the toggle in Settings. If permission is missing at startup,
                 // disable the toggle and let the user re-enable it to trigger the prompt.
-                Log.w(TAG, "VPN setting enabled but permission missing; disabling setting")
-                try {
-                    AppManager.mBlackBoxLoader.invalidUseVpnNetwork(false)
-                } catch (e: Exception) {
-                    Log.e(TAG, "Error disabling VPN setting: ${e.message}")
-                }
+                // Keep wiring enabled; consent can be granted on connect
+                // inside the clone or by toggling in menu/Settings.
+                Log.w(TAG, "VPN wiring enabled, consent not granted yet (on-demand)")
             } else {
                 
                 Log.d(TAG, "VPN permission already granted")
@@ -278,6 +275,9 @@ class MainActivity : LoadingActivity() {
                         
                     } else {
                         Log.w(TAG, "VPN permission denied by user")
+                        AppManager.mBlackBoxLoader.invalidUseVpnNetwork(false)
+                        invalidateOptionsMenu()
+                        toast(R.string.cloned_vpn_disabled)
                     }
                 } catch (e: Exception) {
                     Log.e(TAG, "Error handling VPN permission result: ${e.message}")
@@ -583,6 +583,16 @@ class MainActivity : LoadingActivity() {
         }
     }
 
+    override fun onPrepareOptionsMenu(menu: Menu?): Boolean {
+        try {
+            menu?.findItem(R.id.cloned_vpn_toggle)?.isChecked =
+                    AppManager.mBlackBoxLoader.useVpnNetwork()
+        } catch (e: Exception) {
+            Log.e(TAG, "Error preparing VPN menu toggle: ${e.message}")
+        }
+        return super.onPrepareOptionsMenu(menu)
+    }
+
     override fun onOptionsItemSelected(item: MenuItem): Boolean {
         try {
             when (item.itemId) {
@@ -606,6 +616,26 @@ class MainActivity : LoadingActivity() {
                 }
                 R.id.modules_lsposed -> {
                     LSPosedModulesActivity.start(this, currentUser)
+                }
+                R.id.cloned_vpn_toggle -> {
+                    val enable = !AppManager.mBlackBoxLoader.useVpnNetwork()
+                    if (!enable) {
+                        AppManager.mBlackBoxLoader.invalidUseVpnNetwork(false)
+                        item.isChecked = false
+                        toast(R.string.cloned_vpn_disabled)
+                    } else {
+                        val vpnIntent = VpnService.prepare(this)
+                        if (vpnIntent == null) {
+                            AppManager.mBlackBoxLoader.invalidUseVpnNetwork(true)
+                            item.isChecked = true
+                            toast(R.string.cloned_vpn_enabled)
+                        } else {
+                            // Consent first; result handler turns it off if denied.
+                            AppManager.mBlackBoxLoader.invalidUseVpnNetwork(true)
+                            item.isChecked = true
+                            vpnPermissionResult.launch(vpnIntent)
+                        }
+                    }
                 }
                 R.id.superuser_manager -> {
                     SuperuserManagerActivity.start(this, currentUser)

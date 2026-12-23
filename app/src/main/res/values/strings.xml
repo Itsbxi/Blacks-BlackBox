@@ -203,7 +203,9 @@
     <string name="other">Others</string>
     <string name="daemon_enable">Daemon</string>
     <string name="use_vpn_network">Cloned VPN apps (real TUN)</string>
-    <string name="use_vpn_network_summary">Let a cloned VPN app connect for real: Android routes the phone (or only LainBox, if the VPN app uses per-app mode) through it. Consent names LainBox Virtual; only one VPN can run at a time. Turn on to grant consent now, or just connect inside the clone.</string>
+    <string name="use_vpn_network_summary">Let a cloned VPN app connect for real: Android routes the phone (or only LainBox, if the VPN app uses per-app mode) through it. Consent names LainBox Virtual; only one VPN can run at a time. Turn off to block cloned VPNs from creating a real TUN (already-connected VPN stays until the clone disconnects). Turn on to grant consent now, or just connect inside the clone.</string>
+    <string name="cloned_vpn_enabled">Cloned VPN wiring ON (real TUN allowed)</string>
+    <string name="cloned_vpn_disabled">Cloned VPN wiring OFF (establish blocked; disconnect clone to drop current VPN)</string>
     <string name="vpn_not_supported_android14">VPN mode is not supported on Android 14+</string>
     <string name="disable_flag_secure">Disable Flag Secure</string>
     <string name="disable_flag_secure_summary">Allow screenshots and screen recording in apps</string>

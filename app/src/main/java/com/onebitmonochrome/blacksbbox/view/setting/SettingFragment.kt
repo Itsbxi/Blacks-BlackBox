@@ -72,9 +72,10 @@ class SettingFragment : PreferenceFragmentCompat() {
         }
 
         invalidHideState {
-            val vpnPreference: Preference = (findPreference("use_vpn_network")!!)
+            val vpnPreference: SwitchPreferenceCompat = (findPreference("use_vpn_network")!!)
             val mUseVpnNetwork = AppManager.mBlackBoxLoader.useVpnNetwork()
             vpnPreference.setDefaultValue(mUseVpnNetwork)
+            vpnPreference.isChecked = mUseVpnNetwork
             vpnPreference
         }
 
@@ -258,7 +259,7 @@ class SettingFragment : PreferenceFragmentCompat() {
                     val enableVpn = tmpHide
                     if (!enableVpn) {
                         AppManager.mBlackBoxLoader.invalidUseVpnNetwork(false)
-                        toast(R.string.restart_module)
+                        toast(R.string.cloned_vpn_disabled)
                         return@setOnPreferenceChangeListener true
                     }
 

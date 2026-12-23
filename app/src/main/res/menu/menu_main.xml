@@ -31,6 +31,12 @@
         android:title="@string/modules_lsposed"
         app:showAsAction="never" />
     <item
+        android:id="@+id/cloned_vpn_toggle"
+        android:title="@string/use_vpn_network"
+        android:checkable="true"
+        app:showAsAction="never" />
+
+    <item
         android:id="@+id/superuser_manager"
         android:title="@string/superuser_manager"
         app:showAsAction="never" />

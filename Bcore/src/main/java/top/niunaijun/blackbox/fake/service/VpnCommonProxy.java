@@ -2,7 +2,12 @@ package top.niunaijun.blackbox.fake.service;
 
 import android.content.pm.PackageManager;
 
+import java.io.File;
 import java.lang.reflect.Method;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -34,6 +39,31 @@ import top.niunaijun.blackbox.utils.Slog;
 public class VpnCommonProxy {
     private static final String TAG = "VpnCommonProxy";
 
+    /**
+     * Menu/Settings toggle "Cloned VPN apps (real TUN)" (pref
+     * mUseVpnNetwork, default ON when never set so on-demand connect inside
+     * a clone keeps working). Read the pref file fresh on every call:
+     * guest processes cache SharedPreferences, so a toggle in the main
+     * process would otherwise not apply until the clone restarts. When OFF,
+     * establishVpn is blocked (null fd) and no real TUN is created; an
+     * already-connected VPN stays up until the clone disconnects.
+     */
+    static boolean isVpnWiringEnabled() {
+        try {
+            File prefs = new File(BlackBoxCore.getContext().getFilesDir().getParentFile(),
+                    "shared_prefs/AppSharedPreferenceDelegate.xml");
+            if (prefs.isFile()) {
+                String xml = new String(Files.readAllBytes(prefs.toPath()), StandardCharsets.UTF_8);
+                Matcher m = Pattern.compile(
+                        "name=\"mUseVpnNetwork\"\\s+value=\"(true|false)\"").matcher(xml);
+                if (m.find()) return Boolean.parseBoolean(m.group(1));
+            }
+        } catch (Throwable t) {
+            Slog.w(TAG, "reading VPN toggle failed, defaulting enabled: " + t);
+        }
+        return true;
+    }
+
     @ProxyMethod("setVpnPackageAuthorization")
     public static class setVpnPackageAuthorization extends MethodHook {
         @Override
@@ -57,6 +87,11 @@ public class VpnCommonProxy {
     public static class establishVpn extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            if (!isVpnWiringEnabled()) {
+                Slog.w(TAG, "establishVpn BLOCKED: cloned VPN wiring disabled in menu/Settings"
+                        + " guest=" + BActivityThread.getAppPackageName());
+                return null;
+            }
             VpnConfigContext config = BRVpnConfig.get(args[0]);
             // System identifies the VPN service class by this name; it must be a
             // real host class. The TUN fd is still returned to the guest caller.
