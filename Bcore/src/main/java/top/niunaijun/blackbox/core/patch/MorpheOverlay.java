@@ -79,12 +79,39 @@ final class MorpheOverlay {
                     + info.sourceDir + "); declarative fallback");
             return false;
         }
+        // Split guests (TikTok: 22 splits): hand the runner a
+        // directory of base+split modules; it merges them with
+        // Morphe's ApkMerger before patching, falling back to
+        // base-only if the merge fails. Symlinks avoid copying
+        // hundreds of MB; copy only if symlinking is refused.
         if (info.splitSourceDirs != null
                 && info.splitSourceDirs.length > 0) {
-            host.log("  Morphe: guest has "
-                    + info.splitSourceDirs.length
-                    + " split APK(s); patcher runs on base APK only, "
-                    + "patches needing split dex/resources may fail");
+            File modules = new File(cacheDir, "morphe-modules-"
+                    + patch.id.replaceAll("[^A-Za-z0-9._-]", "_"));
+            try {
+                deleteTree(modules);
+                modules.mkdirs();
+                linkOrCopy(guestApk, new File(modules, "base.apk"));
+                int linked = 0;
+                for (String split : info.splitSourceDirs) {
+                    if (split == null) continue;
+                    File splitFile = new File(split);
+                    if (!splitFile.isFile()) continue;
+                    linkOrCopy(splitFile,
+                            new File(modules, splitFile.getName()));
+                    linked++;
+                }
+                if (linked > 0) {
+                    host.log("  Morphe: guest has " + linked
+                            + " split APK(s); merging base+splits "
+                            + "before patching");
+                    guestApk = modules;
+                }
+            } catch (Throwable t) {
+                host.log("  Morphe: split staging failed ("
+                        + t.getClass().getSimpleName() + ": "
+                        + t.getMessage() + "); base APK only");
+            }
         }
         MorpheBridge.Runner runner;
         try {
@@ -264,5 +291,33 @@ final class MorpheOverlay {
                 out.write(buffer, 0, read);
             }
         }
+    }
+
+    private static void linkOrCopy(File from, File to)
+            throws Exception {
+        try {
+            android.system.Os.symlink(from.getAbsolutePath(),
+                    to.getAbsolutePath());
+            return;
+        } catch (Throwable ignored) {
+            // Fall through to a plain copy.
+        }
+        try (FileInputStream in = new FileInputStream(from);
+             FileOutputStream out = new FileOutputStream(to)) {
+            byte[] buffer = new byte[64 * 1024];
+            int read;
+            while ((read = in.read(buffer)) > 0) {
+                out.write(buffer, 0, read);
+            }
+        }
+    }
+
+    private static void deleteTree(File file) {
+        if (file == null || !file.exists()) return;
+        File[] children = file.listFiles();
+        if (children != null) {
+            for (File child : children) deleteTree(child);
+        }
+        file.delete();
     }
 }

@@ -4,12 +4,18 @@ import app.morphe.patcher.Patcher
 import app.morphe.patcher.PatcherConfig
 import app.morphe.patcher.PatcherProgress
 import app.morphe.patcher.patch.Patch
+import app.morphe.patcher.apk.ApkMerger
 import app.morphe.patcher.patch.loadPatchesFromDex
+import com.android.tools.smali.dexlib2.DexFileFactory
+import com.android.tools.smali.dexlib2.Opcodes
+import com.android.tools.smali.dexlib2.immutable.ImmutableDexFile
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.runBlocking
 import top.niunaijun.blackbox.core.patch.MorpheBridge
 import java.io.File
+import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
+import java.util.zip.ZipOutputStream
 
 /**
  * Runs the embedded Morphe Patcher engine
@@ -59,7 +65,99 @@ object MorphePatcherRunner : MorpheBridge.Runner {
      * jar loader's URLClassLoader cannot load .class files here.
      */
     private fun loadBundle(bundle: File): Set<Patch> =
-        loadPatchesFromDex(setOf(bundle))
+        loadPatchesFromDex(setOf(filteredBundle(bundle)))
+
+    /**
+     * Bundles shade their own copies of libraries the host already
+     * provides (Gson, Guava, Kotlin, smali, ...). DexClassLoader is
+     * parent-first, so a class the host copy lacks (e.g. Gson's
+     * ReflectiveTypeAdapterFactory$2 from a newer Gson) loads from
+     * the bundle while its superclass loads from the host: same
+     * package name, two runtime packages, IllegalAccessError on
+     * package-private access (build-94 TikTok bundle). Strip every
+     * host-provided package from the bundle dex so each library
+     * resolves from exactly one loader: the host's (pinned current
+     * in app/build.gradle). Cached beside the bundle; any failure
+     * falls back to the original bundle.
+     */
+    private val hostPackages = listOf(
+        "Lcom/google/gson/", "Lcom/google/common/",
+        "Lkotlin/", "Lkotlinx/", "Lorg/jetbrains/",
+        "Lcom/android/tools/smali/", "Lorg/jf/",
+        "Lorg/bouncycastle/", "Lcom/beust/jcommander/",
+        "Lapp/morphe/patcher/", "Lcom/reandroid/",
+        "Lcom/android/tools/build/apksig/",
+        "Lcom/android/tools/build/apkzlib/"
+    )
+
+    private fun filteredBundle(bundle: File): File {
+        val parent = bundle.parentFile ?: return bundle
+        val filtered = File(
+            parent,
+            ".filtered-${bundle.length()}-${bundle.lastModified()}-" +
+                bundle.name
+        )
+        if (filtered.isFile && filtered.length() > 0) return filtered
+        return try {
+            var stripped = 0
+            ZipFile(bundle).use { zip ->
+                ZipOutputStream(filtered.outputStream()).use { out ->
+                    val entries = zip.entries()
+                    while (entries.hasMoreElements()) {
+                        val entry = entries.nextElement()
+                        if (entry.isDirectory) continue
+                        val bytes = zip.getInputStream(entry)
+                            .use { it.readBytes() }
+                        val isDex = entry.name.matches(
+                            Regex("classes\\d*\\.dex")
+                        )
+                        out.putNextEntry(ZipEntry(entry.name))
+                        if (isDex) {
+                            val temp = File.createTempFile(
+                                "bundle-dex", ".dex", parent
+                            )
+                            try {
+                                temp.writeBytes(bytes)
+                                val dex = DexFileFactory.loadDexFile(
+                                    temp, Opcodes.forApi(28)
+                                )
+                                val kept = dex.classes.filter { def ->
+                                    hostPackages.none {
+                                        def.type.startsWith(it)
+                                    }.also { keep ->
+                                        if (!keep) stripped++
+                                    }
+                                }
+                                val outDex = File.createTempFile(
+                                    "bundle-dex-out", ".dex", parent
+                                )
+                                try {
+                                    DexFileFactory.writeDexFile(
+                                        outDex.absolutePath,
+                                        ImmutableDexFile(
+                                            Opcodes.forApi(28), kept
+                                        )
+                                    )
+                                    out.write(outDex.readBytes())
+                                } finally {
+                                    outDex.delete()
+                                }
+                            } finally {
+                                temp.delete()
+                            }
+                        } else {
+                            out.write(bytes)
+                        }
+                        out.closeEntry()
+                    }
+                }
+            }
+            if (stripped == 0) bundle else filtered
+        } catch (t: Throwable) {
+            filtered.delete()
+            bundle
+        }
+    }
 
     override fun run(
         bundle: File,
@@ -69,7 +167,7 @@ object MorphePatcherRunner : MorpheBridge.Runner {
         listener: MorpheBridge.Listener
     ): MorpheBridge.Result {
         require(bundle.isFile) { "Bundle file missing: $bundle" }
-        require(guestApk.isFile) { "Guest APK missing: $guestApk" }
+        require(guestApk.exists()) { "Guest APK missing: $guestApk" }
         // OOM guard: Morphe decodes every guest dex + resource
         // table in-process. Refuse early with a clear reason
         // instead of dying mid-build and tripping the overlay
@@ -91,10 +189,16 @@ object MorphePatcherRunner : MorpheBridge.Runner {
                     "host process"
             )
         }
-        if (guestApk.length() > 400L * 1024 * 1024) {
+        val guestBytes = if (guestApk.isDirectory) {
+            guestApk.walkTopDown().filter { it.isFile }
+                .sumOf { it.length() }
+        } else {
+            guestApk.length()
+        }
+        if (guestBytes > 900L * 1024 * 1024) {
             throw IllegalStateException(
                 "Guest APK too large to patch in-process " +
-                    "(${guestApk.length() / (1024 * 1024)}MB)"
+                    "(${guestBytes / (1024 * 1024)}MB)"
             )
         }
 
@@ -124,6 +228,35 @@ object MorphePatcherRunner : MorpheBridge.Runner {
         )
 
         outputDir.mkdirs()
+        // Directory guest = base+split modules staged by the
+        // engine. Merge into one APK for the patcher; on any
+        // merge failure fall back to base.apk alone (logged).
+        var effectiveGuest = guestApk
+        if (guestApk.isDirectory) {
+            val merged = File(outputDir, "guest-merged.apk")
+            try {
+                listener.log(
+                    "Morphe: merging base+" +
+                        (guestApk.listFiles()?.size?.minus(1) ?: 0) +
+                        " split APK(s)..."
+                )
+                ApkMerger().merge(guestApk, merged)
+                effectiveGuest = merged
+                listener.log(
+                    "Morphe: merged guest APK " +
+                        "(${merged.length() / (1024 * 1024)}MB)"
+                )
+            } catch (t: Throwable) {
+                val base = File(guestApk, "base.apk")
+                listener.log(
+                    "Morphe: split merge failed " +
+                        "(${t.javaClass.simpleName}: ${t.message}); " +
+                        "patching base APK only, patches needing " +
+                        "split dex/resources may fail"
+                )
+                if (base.isFile) effectiveGuest = base
+            }
+        }
         val tempDir = File(outputDir, "morphe-temp")
         val result = MorpheBridge.Result()
         val progress = PatcherProgress { task, done, total ->
@@ -133,7 +266,7 @@ object MorphePatcherRunner : MorpheBridge.Runner {
             listener.progress(task.name, done, total)
         }
         val config = PatcherConfig(
-            apkFile = guestApk,
+            apkFile = effectiveGuest,
             temporaryFilesPath = tempDir,
             progress = progress
         )

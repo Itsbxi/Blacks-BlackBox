@@ -171,7 +171,8 @@ tasks.named("preBuild").configure {
 // never let a transitive dep pull a second copy of these classes.
 configurations.configureEach {
     resolutionStrategy {
-        force 'com.android.tools.smali:smali-dexlib2:3.0.9',
+        force 'com.google.code.gson:gson:2.15.0',
+                'com.android.tools.smali:smali-dexlib2:3.0.9',
                 'com.android.tools.smali:smali-baksmali:3.0.9',
                 'com.android.tools.smali:smali:3.0.9',
                 'com.android.tools.smali:smali-util:3.0.9',
@@ -250,5 +251,12 @@ dependencies {
         exclude group: 'com.github.MorpheApp.smali'
         exclude group: 'org.jcommander', module: 'jcommander'
     }
+    // Bundles compile against current Gson and bundle their own copy;
+    // pin the host to the newest so parent-first bundle loading never
+    // splits com.google.gson across two classloaders (IllegalAccessError
+    // on ReflectiveTypeAdapterFactory$BoundField vs bundle $2, build-94).
+    implementation 'com.google.code.gson:gson:2.15.0'
+    // Dex rewriting for stripping host-duplicate classes from bundles.
+    implementation 'com.android.tools.smali:smali-dexlib2:3.0.9'
 
 }
