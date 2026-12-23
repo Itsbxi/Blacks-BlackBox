@@ -65,6 +65,27 @@ class PatchManagerActivity : BaseActivity() {
     private var buildProgressBar: ProgressBar? = null
     private var buildPercentView: TextView? = null
     private var buildPollJob: Job? = null
+    private var loadingStatusView: TextView? = null
+
+    private fun setLoadingPhase(phase: String) {
+        runOnUiThread {
+            if (!isFinishing && !isDestroyed) {
+                loadingStatusView?.text = phase
+            }
+        }
+    }
+
+    /** Never let a UI/load failure crash the screen; log it. */
+    private fun logUiFailure(where: String, t: Throwable) {
+        try {
+            PatchStore.appendApplyLog(
+                userId, packageName,
+                "Patch screen $where failed (guarded): " +
+                    t.javaClass.name + ": " + (t.message ?: "null")
+            )
+        } catch (ignored: Throwable) {
+        }
+    }
 
     /** Main thread: paint the live 0-100% bar from the builder. */
     private fun updateBuildProgress() {
@@ -142,7 +163,7 @@ class PatchManagerActivity : BaseActivity() {
                 refresh()
             } catch (t: CancellationException) {
                 throw t
-            } catch (t: Exception) {
+            } catch (t: Throwable) {
                 if (isFinishing || isDestroyed) return@launch
                 Toast.makeText(
                     this@PatchManagerActivity,
@@ -189,7 +210,7 @@ class PatchManagerActivity : BaseActivity() {
                 refresh()
             } catch (t: CancellationException) {
                 throw t
-            } catch (t: Exception) {
+            } catch (t: Throwable) {
                 if (isFinishing || isDestroyed) return@launch
                 Toast.makeText(
                     this@PatchManagerActivity,
@@ -215,13 +236,20 @@ class PatchManagerActivity : BaseActivity() {
         scrollView = ScrollView(this).apply { addView(container) }
         setContentView(scrollView)
         // Daily background engine check (toggle in Engine section).
-        PatchEngineUpdater.maybeAutoUpdate(this)
+        try {
+            PatchEngineUpdater.maybeAutoUpdate(this)
+        } catch (t: Throwable) {
+            logUiFailure("engine auto-update check", t)
+        }
         refresh()
     }
 
     override fun onDestroy() {
-        if (overlayBuilding) {
-            PatchEngineUpdater.engine(this).requestCancelBuild()
+        try {
+            if (overlayBuilding) {
+                PatchEngineUpdater.engine(this).requestCancelBuild()
+            }
+        } catch (ignored: Throwable) {
         }
         super.onDestroy()
     }
@@ -235,14 +263,24 @@ class PatchManagerActivity : BaseActivity() {
             container.addView(textView(
                 getString(R.string.patch_explanation), 14f, bottomPad = 12
             ))
-            container.addView(textView("Loading…", 14f))
+            loadingStatusView = textView("Loading patches…", 14f, bottomPad = 8)
+            container.addView(loadingStatusView)
+            container.addView(ProgressBar(
+                this, null, android.R.attr.progressBarStyleHorizontal
+            ).apply {
+                isIndeterminate = true
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(14)
+                )
+            })
         }
         lifecycleScope.launch {
             val data = try {
                 withContext(Dispatchers.IO) { loadRefreshData() }
             } catch (t: CancellationException) {
                 throw t
-            } catch (t: Exception) {
+            } catch (t: Throwable) {
+                logUiFailure("load", t)
                 if (generation == refreshGeneration &&
                     !isFinishing && !isDestroyed
                 ) {
@@ -253,16 +291,27 @@ class PatchManagerActivity : BaseActivity() {
             if (generation != refreshGeneration || isFinishing || isDestroyed) {
                 return@launch
             }
-            render(data)
+            try {
+                render(data)
+            } catch (t: Throwable) {
+                logUiFailure("render", t)
+                try {
+                    renderLoadError(t)
+                } catch (ignored: Throwable) {
+                }
+            }
         }
     }
 
     /** Runs on Dispatchers.IO. No view access here. */
     private fun loadRefreshData(): RefreshData {
+        setLoadingPhase("Loading patches…")
         val rootEnabled = VirtualRootManager.isEnabledSafe(userId, packageName)
         val universalEnabled =
             PatchStore.enabledUniversalPatches(userId, packageName).toSet()
         val patches = PatchStore.list(userId, packageName).map { listed ->
+          try {
+            setLoadingPhase("Loading patch: ${listed.name}…")
             val lines = previewLines(listed)
             // Preview may auto-repair a corrupted patch.txt and
             // update meta (declared patches, needsReimport):
@@ -274,8 +323,21 @@ class PatchManagerActivity : BaseActivity() {
             val bundle = PatchStore.bundleFile(info)
             if (bundle != null) {
                 try {
-                    val realNames = MorphePatcherRunner
-                        .loadPatchNames(bundle)
+                    // Heavy (dex classloading): cache per bundle
+                    // file version, never reload on every refresh.
+                    val cacheKey = bundle.absolutePath + ":" +
+                        bundle.length() + ":" + bundle.lastModified()
+                    val realNames = synchronized(morpheNameCache) {
+                        morpheNameCache[cacheKey]
+                    } ?: MorphePatcherRunner.loadPatchNames(bundle)
+                        .also { names ->
+                            synchronized(morpheNameCache) {
+                                if (morpheNameCache.size > 16) {
+                                    morpheNameCache.clear()
+                                }
+                                morpheNameCache[cacheKey] = names
+                            }
+                        }
                     if (realNames.isNotEmpty() &&
                         realNames != info.declaredPatches
                     ) {
@@ -286,7 +348,7 @@ class PatchManagerActivity : BaseActivity() {
                             .firstOrNull { it.id == listed.id }
                             ?: info
                     }
-                } catch (t: Exception) {
+                } catch (t: Throwable) {
                     // Keep metadata/dex-derived names.
                 }
             }
@@ -295,6 +357,21 @@ class PatchManagerActivity : BaseActivity() {
                 lines.filter { !it.startsWith(ADD_FILE_PREFIX) },
                 lines.mapNotNull { parseAddFileOption(it) }
             )
+          } catch (t: Throwable) {
+            // One broken/heavy patch must not crash the screen.
+            logUiFailure("load patch ${listed.name}", t)
+            LoadedPatch(
+                listed,
+                listOf(
+                    "✗ Could not load this patch (guarded): " +
+                        t.javaClass.simpleName + ": " +
+                        (t.message ?: "null"),
+                    "Other patches still work. Delete or " +
+                        "re-import this patch if it repeats."
+                ),
+                emptyList()
+            )
+          }
         }
         val overlayLog = PatchStore.readOverlayLog(userId, packageName)
         val applyLog = PatchStore.readApplyLog(userId, packageName)
@@ -316,7 +393,7 @@ class PatchManagerActivity : BaseActivity() {
         }
         val customUniversals = try {
             EngineScript.load().customUniversals.map { it.definition() }
-        } catch (t: Exception) {
+        } catch (t: Throwable) {
             emptyList()
         }
         return RefreshData(
@@ -351,12 +428,12 @@ class PatchManagerActivity : BaseActivity() {
     private fun previewLines(info: PatchStore.PatchInfo): List<String> {
         return try {
             PatchEngineUpdater.engine(this).previewLines(info.dir)
-        } catch (t: Exception) {
+        } catch (t: Throwable) {
             listOf("✗ ${t.message}")
         }
     }
 
-    private fun renderLoadError(t: Exception) {
+    private fun renderLoadError(t: Throwable) {
         container.removeAllViews()
         container.addView(textView(
             getString(R.string.patch_explanation), 14f, bottomPad = 12
@@ -516,7 +593,7 @@ class PatchManagerActivity : BaseActivity() {
                         }
                     } catch (t: CancellationException) {
                         throw t
-                    } catch (t: Exception) {
+                    } catch (t: Throwable) {
                         registryStatus =
                             "Registry failed: ${t.message ?: ""}"
                     } finally {
@@ -571,7 +648,7 @@ class PatchManagerActivity : BaseActivity() {
                             }
                         } catch (t: CancellationException) {
                             throw t
-                        } catch (t: Exception) {
+                        } catch (t: Throwable) {
                             if (!isFinishing && !isDestroyed) {
                                 Toast.makeText(
                                     this@PatchManagerActivity,
@@ -810,7 +887,7 @@ class PatchManagerActivity : BaseActivity() {
                         refresh()
                     } catch (t: CancellationException) {
                         throw t
-                    } catch (t: Exception) {
+                    } catch (t: Throwable) {
                         if (!isFinishing && !isDestroyed) {
                             Toast.makeText(
                                 this@PatchManagerActivity,
@@ -986,7 +1063,7 @@ class PatchManagerActivity : BaseActivity() {
                         refresh()
                     } catch (t: CancellationException) {
                         throw t
-                    } catch (t: Exception) {
+                    } catch (t: Throwable) {
                         if (!isFinishing && !isDestroyed) {
                             Toast.makeText(
                                 this@PatchManagerActivity,
@@ -1063,6 +1140,10 @@ class PatchManagerActivity : BaseActivity() {
 
         /** Display cap for the apply/overlay log (tail kept). */
         private const val MAX_LOG_CHARS = 64 * 1024
+
+        /** Bundle path+size+mtime -> Morphe patch names. */
+        private val morpheNameCache =
+            HashMap<String, List<String>>()
 
         // Translucent neutrals that read on light and dark themes.
         private const val DIVIDER_COLOR = 0x40808080
