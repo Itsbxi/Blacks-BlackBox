@@ -176,8 +176,17 @@ final class MorpheOverlay {
         }
         try {
             // Patched dex: full replacements, injected first.
+            // Clear stale dex from an earlier run in this cache
+            // (different bundle/selection) so an old extension or
+            // settings class can never shadow the fresh output.
             File morpheDexDir = new File(cacheDir, "morphe-dex");
             morpheDexDir.mkdirs();
+            File[] stale = morpheDexDir.listFiles();
+            if (stale != null) {
+                for (File old : stale) {
+                    if (old.getName().endsWith(".dex")) old.delete();
+                }
+            }
             for (File dex : result.dexFiles) {
                 File out = new File(morpheDexDir,
                         patch.id.replaceAll("[^A-Za-z0-9._-]", "_")
@@ -203,8 +212,13 @@ final class MorpheOverlay {
                 }
             }
             if (entryCount > 0) {
+                byte[] arsc = overlayEntries.get("resources.arsc");
                 host.log("  Morphe overlay resource entries: "
-                        + entryCount);
+                        + entryCount
+                        + (arsc != null
+                                ? " (resources.arsc " + arsc.length
+                                        + " bytes)"
+                                : " (no resources.arsc)"));
             }
             for (String deleted : result.deletedEntries) {
                 host.log("  Morphe deleted entry (overlay can only "
@@ -212,24 +226,51 @@ final class MorpheOverlay {
             }
             // Patched manifest: decode both, diff like a manifest
             // MATCH_REPLACE so added/removed activities apply in
-            // the virtual package manager.
+            // the virtual package manager. Split guests stage
+            // base+splits in a directory (guestApk above), so the
+            // original manifest must be read from base.apk inside
+            // it — opening the directory as a zip threw and the
+            // whole Morphe output was reported failed, falling
+            // back to declarative steps that overwrote the patched
+            // resources (TikTok/Metra settings never appeared).
+            // A manifest-diff failure is isolated: patched dex and
+            // resources still apply.
             if (result.manifestFile != null
                     && result.manifestFile.isFile()) {
-                byte[] guestManifest = readGuestEntry(guestApk,
-                        "AndroidManifest.xml");
-                if (guestManifest != null) {
-                    String original = ManifestPatch.decodeAxml(
-                            guestManifest);
-                    String patched = ManifestPatch.decodeAxml(
-                            readBytes(result.manifestFile));
-                    if (original != null && patched != null
-                            && !original.equals(patched)) {
-                        manifestOut[0] = original;
-                        manifestOut[1] = patched;
-                        host.log("  Morphe manifest changed; "
-                                + "diff will apply to virtual "
-                                + "package manager");
+                try {
+                    File manifestGuest = manifestGuestApk(guestApk);
+                    byte[] guestManifest = manifestGuest == null
+                            ? null : readGuestEntry(manifestGuest,
+                                    "AndroidManifest.xml");
+                    if (guestManifest == null) {
+                        host.log("  Morphe manifest: original not "
+                                + "found in " + guestApk.getName()
+                                + "; manifest diff skipped, dex/"
+                                + "resources still apply");
+                    } else {
+                        String original = ManifestPatch.decodeAxml(
+                                guestManifest);
+                        String patched = ManifestPatch.decodeAxml(
+                                readBytes(result.manifestFile));
+                        if (original != null && patched != null
+                                && !original.equals(patched)) {
+                            manifestOut[0] = original;
+                            manifestOut[1] = patched;
+                            host.log("  Morphe manifest changed; "
+                                    + "diff will apply to virtual "
+                                    + "package manager"
+                                    + addedActivitiesNote(original,
+                                            patched));
+                        } else {
+                            host.log("  Morphe manifest unchanged");
+                        }
                     }
+                } catch (Throwable t) {
+                    host.log("  Morphe manifest diff FAILED ("
+                            + t.getClass().getSimpleName() + ": "
+                            + t.getMessage() + "); patched dex/"
+                            + "resources still apply, added "
+                            + "activities will not register");
                 }
             }
             host.log("  Morphe overlay ready: "
@@ -244,6 +285,53 @@ final class MorpheOverlay {
                     + t.getMessage() + "; declarative fallback");
             return false;
         }
+    }
+
+    /**
+     * APK to read the original manifest from: the guest file
+     * itself, or base.apk inside a staged split-modules directory.
+     */
+    static File manifestGuestApk(File guestApk) {
+        if (guestApk == null) return null;
+        if (guestApk.isFile()) return guestApk;
+        if (guestApk.isDirectory()) {
+            File base = new File(guestApk, "base.apk");
+            if (base.isFile()) return base;
+            File[] children = guestApk.listFiles();
+            if (children != null) {
+                for (File child : children) {
+                    if (child.isFile() && child.getName()
+                            .toLowerCase(java.util.Locale.ROOT)
+                            .endsWith(".apk")) {
+                        return child;
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    /** Names of activities the patched manifest adds, for the log. */
+    private static String addedActivitiesNote(String original,
+                                              String patched) {
+        java.util.Set<String> before = activityNames(original);
+        java.util.List<String> added = new ArrayList<>();
+        for (String name : activityNames(patched)) {
+            if (!before.contains(name)) added.add(name);
+        }
+        return added.isEmpty() ? ""
+                : "; activities added: " + added;
+    }
+
+    private static java.util.Set<String> activityNames(String xml) {
+        java.util.Set<String> names = new LinkedHashSet<>();
+        if (xml == null) return names;
+        java.util.regex.Matcher matcher = java.util.regex.Pattern
+                .compile("<activity(?:-alias)?\\b[^>]*?android:name"
+                        + "\\s*=\\s*\"([^\"]+)\"")
+                .matcher(xml);
+        while (matcher.find()) names.add(matcher.group(1));
+        return names;
     }
 
     private static void collect(File dir, List<File> out) {

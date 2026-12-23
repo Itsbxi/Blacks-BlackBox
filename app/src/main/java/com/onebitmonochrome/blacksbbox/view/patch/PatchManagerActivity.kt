@@ -1367,10 +1367,27 @@ class PatchManagerActivity : BaseActivity() {
                     "none checked = bundle defaults):",
                 13f, bottomPad = 2, startPad = 8, bold = true
             ))
+            row.addView(textView(
+                "For the in-app settings page (e.g. Metra " +
+                    "settings inside TikTok), the bundle's " +
+                    "\"Settings\" patch must run: leave none " +
+                    "checked for defaults, or check Settings " +
+                    "too. Then Build overlay now and relaunch " +
+                    "the clone; the log's \"settings hook\" " +
+                    "line proves it landed.",
+                12f, bottomPad = 6, startPad = 8
+            ))
             val selected = info.selectedPatches.toMutableSet()
             for (patchName in info.declaredPatches) {
                 row.addView(CheckBox(this).apply {
-                    text = patchName
+                    text = if (patchName.equals(
+                            "Settings", ignoreCase = true
+                        )
+                    ) {
+                        "$patchName (adds in-app settings page)"
+                    } else {
+                        patchName
+                    }
                     isChecked = patchName in selected
                     setOnCheckedChangeListener { _, checked ->
                         if (checked) selected.add(patchName)

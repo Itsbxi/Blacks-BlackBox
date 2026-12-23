@@ -203,18 +203,40 @@ object MorphePatcherRunner : MorpheBridge.Runner {
         }
 
         val all = loadBundle(bundle)
-        val selected = if (selectedPatches.isNullOrEmpty()) {
+        fun norm(name: String?) = name.orEmpty().lowercase()
+            .replace(Regex("[^a-z0-9]"), "")
+        val picked = if (selectedPatches.isNullOrEmpty()) {
             all.filter { it.default }.toSet()
                 .ifEmpty { all }
         } else {
             // Names may come from dex class-name derivation
             // ("Hide ads") vs the loader's real name ("Hide Ads"):
             // match normalized so selection still works.
-            fun norm(name: String?) = name.orEmpty().lowercase()
-                .replace(Regex("[^a-z0-9]"), "")
             val wanted = selectedPatches.map { norm(it) }.toSet()
             all.filter { norm(it.name) in wanted }.toSet()
         }
+        // Expand dependencies explicitly (extension, settings
+        // defaults, ...): a manually picked patch whose dependency
+        // is missing patches nothing or crashes the guest, and the
+        // log must show what was added and why.
+        val selected = expandDependencies(picked, listener)
+        // The in-app settings page (e.g. Metra settings inside
+        // TikTok) comes from the bundle's "Settings" patch, which
+        // is default-on but NOT a dependency of the feature
+        // patches: picking patches by hand without it silently
+        // drops the settings page. Say so in the log.
+        val settingsPatch = all.firstOrNull {
+            norm(it.name) == "settings"
+        }
+        if (settingsPatch != null && settingsPatch !in selected) {
+            listener.log(
+                "Morphe WARNING: 'Settings' patch not selected; " +
+                    "the in-app settings page will NOT appear. " +
+                    "Check Settings too, or clear the selection " +
+                    "to use bundle defaults."
+            )
+        }
+        logCompatibleTargets(all, listener)
         if (selected.isEmpty()) {
             throw IllegalStateException(
                 "No selected patches found in ${bundle.name} " +
@@ -336,12 +358,153 @@ object MorphePatcherRunner : MorpheBridge.Runner {
         }
         // Temp holds decoded guest copies; never keep them.
         tempDir.deleteRecursively()
+        logDexDiagnostics(result, listener)
         listener.log(
             "Morphe done: ${result.patchesSucceeded} ok, " +
                 "${result.patchesFailed} failed, " +
                 "${result.dexFiles.size} dex file(s)"
         )
         return result
+    }
+
+    /**
+     * Selected patches plus their transitive dependencies.
+     * Read reflectively so a Morphe API rename degrades to
+     * "patcher resolves dependencies itself" instead of a
+     * compile/runtime break.
+     */
+    private fun expandDependencies(
+        picked: Set<Patch>,
+        listener: MorpheBridge.Listener
+    ): Set<Patch> {
+        val result = LinkedHashSet(picked)
+        val queue = ArrayDeque(picked)
+        val added = mutableListOf<String>()
+        while (queue.isNotEmpty()) {
+            val patch = queue.removeFirst()
+            for (dependency in dependenciesOf(patch)) {
+                if (result.add(dependency)) {
+                    queue.addLast(dependency)
+                    dependency.name?.let { added.add(it) }
+                }
+            }
+        }
+        if (added.isNotEmpty()) {
+            listener.log(
+                "Morphe dependencies added: " +
+                    added.sorted().joinToString(", ")
+            )
+        }
+        return result
+    }
+
+    private fun dependenciesOf(patch: Patch): List<Patch> = try {
+        val method = patch.javaClass.methods.firstOrNull {
+            it.name == "getDependencies" && it.parameterCount == 0
+        } ?: return emptyList()
+        (method.invoke(patch) as? Iterable<*>)
+            ?.filterIsInstance<Patch>() ?: emptyList()
+    } catch (t: Throwable) {
+        emptyList()
+    }
+
+    /**
+     * Bundle target app versions (reflective): fingerprints are
+     * built for these, so a different guest version is the usual
+     * reason a patch (Settings included) fails to apply.
+     */
+    private fun logCompatibleTargets(
+        all: Set<Patch>,
+        listener: MorpheBridge.Listener
+    ) {
+        val targets = sortedSetOf<String>()
+        for (patch in all) {
+            try {
+                val method = patch.javaClass.methods.firstOrNull {
+                    (it.name == "getCompatiblePackages" ||
+                        it.name == "getCompatibility") &&
+                        it.parameterCount == 0
+                } ?: continue
+                val value = method.invoke(patch) ?: continue
+                val text = value.toString()
+                if (text.isNotEmpty() && text != "{}" &&
+                    text != "[]"
+                ) {
+                    targets.add(
+                        if (text.length > 200) {
+                            text.substring(0, 200) + "…"
+                        } else {
+                            text
+                        }
+                    )
+                }
+            } catch (t: Throwable) {
+                // Diagnostics only; never fail the run for it.
+            }
+        }
+        if (targets.isNotEmpty()) {
+            listener.log(
+                "Morphe bundle target version(s): " +
+                    targets.joinToString(" | ") +
+                    " (guest on a different version = fingerprint " +
+                    "failures, incl. Settings)"
+            )
+        }
+    }
+
+    /**
+     * Prove the extension/settings code actually landed in the
+     * patched dex, instead of guessing from patch OK lines.
+     */
+    private fun logDexDiagnostics(
+        result: MorpheBridge.Result,
+        listener: MorpheBridge.Listener
+    ) {
+        var extension = false
+        var settingsHook = false
+        for (dex in result.dexFiles) {
+            try {
+                val text = String(
+                    dex.readBytes(), Charsets.ISO_8859_1
+                )
+                if ("app/morphe/extension" in text ||
+                    "app/revanced/extension" in text
+                ) {
+                    extension = true
+                }
+                if ("TikTokActivityHook" in text ||
+                    "morphe_settings" in text ||
+                    "SettingsActivity" in text
+                ) {
+                    settingsHook = true
+                }
+            } catch (t: Throwable) {
+                // Diagnostics only.
+            }
+        }
+        listener.log(
+            "Morphe output check: extension classes in patched " +
+                "dex=$extension, settings hook=$settingsHook" +
+                if (!settingsHook) {
+                    " — no in-app settings page in this output; " +
+                        "check 'Settings' patch selected and OK " +
+                        "above, and guest version vs target"
+                } else {
+                    ""
+                }
+        )
+        val settingsFailure = result.failures.firstOrNull {
+            it.startsWith("Settings:", ignoreCase = true) ||
+                it.startsWith("Settings ", ignoreCase = true)
+        }
+        if (settingsFailure != null) {
+            listener.log(
+                "Morphe WARNING: Settings patch failed " +
+                    "($settingsFailure); in-app settings page " +
+                    "will not appear until it applies (usually " +
+                    "guest version != bundle target version)."
+            )
+        }
     }
 
     /** Extract a compiled resources.apk into overlay entries. */

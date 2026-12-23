@@ -1442,6 +1442,26 @@ public class LainPatchTest {
         assertEquals(2, names.size());
     }
 
+    @Test
+    public void morpheManifestGuestApkSplitDir() throws Exception {
+        // Split guests stage base+splits in a directory; the
+        // original manifest must come from base.apk inside it,
+        // not from opening the directory as a zip.
+        java.io.File dir = java.nio.file.Files
+                .createTempDirectory("morphe-modules").toFile();
+        java.io.File base = new java.io.File(dir, "base.apk");
+        java.io.File split = new java.io.File(dir, "split_config.apk");
+        assertTrue(base.createNewFile());
+        assertTrue(split.createNewFile());
+        assertEquals(base, MorpheOverlay.manifestGuestApk(dir));
+        assertEquals(base, MorpheOverlay.manifestGuestApk(base));
+        assertEquals(null, MorpheOverlay.manifestGuestApk(
+                new java.io.File(dir, "missing")));
+        base.delete();
+        split.delete();
+        dir.delete();
+    }
+
     private static void putLe32(byte[] out, int offset, int value) {
         out[offset] = (byte) value;
         out[offset + 1] = (byte) (value >> 8);

@@ -279,8 +279,19 @@ OK/FAILED, and heap size log to the overlay log; cancel/deadline
 and heap/size guards refuse early instead of OOM-crashing, and any
 engine failure falls back to the bundle's declarative steps
 (extension dexes, bundled res/assets) with the reason logged,
-never faked as success. Limits: split APKs are not merged (base
-APK only, logged), deleted resource entries can only be shadowed,
+never faked as success. Split guests merge base+splits before
+patching; the manifest diff reads the original from `base.apk`
+inside the staged modules and a diff failure no longer discards
+the patched dex/resources. Dependencies of picked patches are
+added explicitly, the bundle's target version(s) log before the
+run, and an output check logs whether extension/settings-hook
+classes landed in the patched dex. In-app settings pages (e.g.
+Metra settings inside TikTok from
+icysymmetra/tiktok-patches-for-morphe, target TikTok 48.1.3)
+come from the bundle's default-on `Settings` patch: leave no
+patches checked for defaults, or check `Settings` too — picking
+feature patches alone drops the settings page, and the log warns
+when that happens. Limits: deleted resource entries can only be shadowed,
 and heavy bundles may still OOM under ART — use Build overlay now
 from the Patch screen so progress/cancel are visible. ReVanced's
 patcher is GitHub-Packages-only (token required), so Morphe's fork
