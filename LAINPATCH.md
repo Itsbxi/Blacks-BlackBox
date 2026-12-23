@@ -326,3 +326,14 @@ original is quarantined as `patch.txt.corrupt-*`, never deleted.
 If nothing can regenerate it, a safe placeholder is written, the
 patch is skipped with a **Re-import patch file** button on the
 Patch screen, and other patches/universals still apply.
+
+## Send logs
+
+Patch screen → **Send logs**: collects apply/overlay logs, per-patch
+meta/patch.txt/selection/registry source, universal toggles, engine
+script, recorded crash stack traces, a filtered logcat tail, and
+device/build/engine/guest info into one zip (secrets/tokens
+redacted). Buttons: share zip (e.g. to Muse on WhatsApp), copy,
+export zip, GitHub issue draft (prefilled; you review/submit and
+attach the zip), or upload once to your own https endpoint after an
+explicit consent dialog. Nothing is ever uploaded automatically.

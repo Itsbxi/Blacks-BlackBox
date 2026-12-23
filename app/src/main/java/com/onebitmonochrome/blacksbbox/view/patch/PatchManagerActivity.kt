@@ -1,6 +1,8 @@
 package com.onebitmonochrome.blacksbbox.view.patch
 
 import android.app.AlertDialog
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Typeface
@@ -28,7 +30,9 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import androidx.core.content.FileProvider
 import top.niunaijun.blackbox.core.patch.EngineScript
+import top.niunaijun.blackbox.core.patch.LogCollector
 import top.niunaijun.blackbox.core.patch.PatchEngineUpdater
 import top.niunaijun.blackbox.core.patch.PatchRegistry
 import top.niunaijun.blackbox.core.patch.PatchStore
@@ -217,6 +221,34 @@ class PatchManagerActivity : BaseActivity() {
                     "Add file failed: ${t.message ?: ""}",
                     Toast.LENGTH_LONG
                 ).show()
+            }
+        }
+    }
+
+    /** Exported log zip awaiting the SAF destination. */
+    private var pendingLogZip: java.io.File? = null
+
+    private val exportLogs = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("application/zip")
+    ) { uri: Uri? ->
+        val zip = pendingLogZip
+        pendingLogZip = null
+        if (uri == null || zip == null) return@registerForActivityResult
+        lifecycleScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    contentResolver.openOutputStream(uri)?.use { out ->
+                        zip.inputStream().use { it.copyTo(out) }
+                    } ?: throw IllegalStateException("Cannot open destination")
+                }
+                Toast.makeText(this@PatchManagerActivity,
+                    "Logs exported: ${zip.name}", Toast.LENGTH_LONG).show()
+            } catch (t: CancellationException) {
+                throw t
+            } catch (t: Throwable) {
+                Toast.makeText(this@PatchManagerActivity,
+                    "Export failed: ${t.message ?: ""}",
+                    Toast.LENGTH_LONG).show()
             }
         }
     }
@@ -809,6 +841,36 @@ class PatchManagerActivity : BaseActivity() {
             })
         }
 
+        container.addView(sectionHeader("Send logs"))
+        container.addView(textView(
+            "Collects apply/overlay/patch/crash logs + device, " +
+                "build and engine info into one zip (secrets " +
+                "redacted). Nothing is uploaded automatically — " +
+                "you pick where it goes, e.g. share it to Muse " +
+                "on WhatsApp so the failure can be seen and fixed.",
+            13f, bottomPad = 6
+        ))
+        container.addView(Button(this).apply {
+            text = "📤 Send logs (share zip)"
+            setOnClickListener { shareLogs() }
+        })
+        container.addView(Button(this).apply {
+            text = "Copy logs"
+            setOnClickListener { copyLogs() }
+        })
+        container.addView(Button(this).apply {
+            text = "Export logs zip"
+            setOnClickListener { exportLogsZip() }
+        })
+        container.addView(Button(this).apply {
+            text = "GitHub issue draft with logs"
+            setOnClickListener { githubIssueDraft() }
+        })
+        container.addView(Button(this).apply {
+            text = "Upload logs to my endpoint…"
+            setOnClickListener { uploadLogsDialog() }
+        })
+
         container.addView(sectionHeader(getString(R.string.patch_last_apply_log)))
         container.addView(textView(
             if (data.log.isEmpty()) {
@@ -830,6 +892,112 @@ class PatchManagerActivity : BaseActivity() {
         if (scrollY > 0) {
             container.post { scrollView.scrollTo(0, scrollY) }
         }
+    }
+
+    private fun collectLogs(
+        action: (LogCollector.Report) -> Unit
+    ) {
+        lifecycleScope.launch {
+            try {
+                val report = withContext(Dispatchers.IO) {
+                    LogCollector.collect(
+                        this@PatchManagerActivity, userId,
+                        packageName, appName
+                    )
+                }
+                if (!isFinishing && !isDestroyed) action(report)
+            } catch (t: CancellationException) {
+                throw t
+            } catch (t: Throwable) {
+                logUiFailure("collect logs", t)
+                Toast.makeText(this@PatchManagerActivity,
+                    "Collect logs failed: ${t.message ?: ""}",
+                    Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    private fun shareLogs() = collectLogs { report ->
+        val uri = FileProvider.getUriForFile(
+            this, "${applicationContext.packageName}.fileprovider", report.zipFile
+        )
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "application/zip"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            putExtra(Intent.EXTRA_SUBJECT, report.summary)
+            putExtra(Intent.EXTRA_TEXT, report.summary)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        startActivity(Intent.createChooser(intent, "Send logs"))
+    }
+
+    private fun copyLogs() = collectLogs { report ->
+        val clipboard = getSystemService(
+            ClipboardManager::class.java
+        )
+        clipboard?.setPrimaryClip(
+            ClipData.newPlainText("LainBox logs", report.text)
+        )
+        Toast.makeText(this, "Logs copied (${report.text.length} chars)",
+            Toast.LENGTH_LONG).show()
+    }
+
+    private fun exportLogsZip() = collectLogs { report ->
+        pendingLogZip = report.zipFile
+        exportLogs.launch(report.zipFile.name)
+    }
+
+    private fun githubIssueDraft() = collectLogs { report ->
+        // Opens a prefilled draft only; the user reviews and
+        // submits it themselves. Attach the exported zip there.
+        startActivity(Intent(
+            Intent.ACTION_VIEW,
+            Uri.parse(LogCollector.githubIssueUrl(
+                report.summary, report.text))
+        ))
+    }
+
+    private fun uploadLogsDialog() {
+        val prefs = getSharedPreferences("lainpatch_logs", MODE_PRIVATE)
+        val input = EditText(this).apply {
+            hint = "https://your-server.example/logs"
+            setText(prefs.getString("endpoint", ""))
+            setSingleLine(true)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Upload logs?")
+            .setMessage(
+                "This uploads the log zip (secrets redacted) to " +
+                    "the endpoint below, once, only because you " +
+                    "tap Upload. No automatic upload ever happens."
+            )
+            .setView(input)
+            .setPositiveButton("Upload") { _, _ ->
+                val endpoint = input.text.toString().trim()
+                prefs.edit().putString("endpoint", endpoint).apply()
+                collectLogs { report ->
+                    lifecycleScope.launch {
+                        try {
+                            val result = withContext(Dispatchers.IO) {
+                                LogCollector.upload(
+                                    report.zipFile, endpoint)
+                            }
+                            Toast.makeText(
+                                this@PatchManagerActivity, result,
+                                Toast.LENGTH_LONG).show()
+                        } catch (t: CancellationException) {
+                            throw t
+                        } catch (t: Throwable) {
+                            Toast.makeText(
+                                this@PatchManagerActivity,
+                                "Upload failed: ${t.message ?: ""}",
+                                Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
     }
 
     private fun sectionHeader(title: String): LinearLayout {

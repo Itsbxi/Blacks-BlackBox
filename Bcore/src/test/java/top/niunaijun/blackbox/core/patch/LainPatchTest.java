@@ -1448,4 +1448,23 @@ public class LainPatchTest {
         out[offset + 2] = (byte) (value >> 16);
         out[offset + 3] = (byte) (value >> 24);
     }
+
+    @Test
+    public void logCollectorRedactsSecrets() {
+        String out = LogCollector.redact(
+                "token=abc123 password: hunter2 "
+                        + "ghp_1234567890abcdefghij1234567890 "
+                        + "Bearer abcdefghijklmnop "
+                        + "https://user:pass@example.com/x "
+                        + "package=com.example.app");
+        assertFalse(out, out.contains("abc123"));
+        assertFalse(out, out.contains("hunter2"));
+        assertFalse(out, out.contains("ghp_"));
+        assertFalse(out, out.contains("abcdefghijklmnop"));
+        assertFalse(out, out.contains("user:pass"));
+        assertTrue(out, out.contains("com.example.app"));
+        assertTrue(LogCollector.githubIssueUrl("s", "body")
+                .startsWith("https://github.com/Itsbxi/"
+                        + "Blacks-BlackBox/issues/new?title="));
+    }
 }

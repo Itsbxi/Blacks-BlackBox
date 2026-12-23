@@ -3,6 +3,7 @@ package top.niunaijun.blackbox.core;
 import android.os.Process;
 
 import top.niunaijun.blackbox.BlackBoxCore;
+import top.niunaijun.blackbox.core.patch.LogCollector;
 import top.niunaijun.blackbox.utils.Slog;
 
 
@@ -28,6 +29,7 @@ public class CrashHandler implements Thread.UncaughtExceptionHandler {
     @Override
     public void uncaughtException(Thread t, Throwable e) {
         Slog.e(TAG, "Guest uncaught exception in thread \"" + t.getName() + "\"", e);
+        LogCollector.recordCrash("guest", e);
         try {
             Thread.UncaughtExceptionHandler clientHandler =
                     BlackBoxCore.get().getExceptionHandler();
