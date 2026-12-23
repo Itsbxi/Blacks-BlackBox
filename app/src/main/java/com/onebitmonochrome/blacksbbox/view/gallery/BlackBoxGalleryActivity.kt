@@ -37,7 +37,7 @@ class BlackBoxGalleryActivity : LoadingActivity() {
     private var sort = 0 // 0 newest 1 oldest 2 name 3 largest
     private val selected = linkedSetOf<Long>()
 
-    private val adapter = BlackBoxGalleryAdapter(
+    private val adapter: BlackBoxGalleryAdapter = BlackBoxGalleryAdapter(
         onClicked = { entry ->
             if (selected.isNotEmpty()) toggleSelect(entry) else
                 previewLauncher.launch(BlackBoxGalleryPreviewActivity.intentFor(
