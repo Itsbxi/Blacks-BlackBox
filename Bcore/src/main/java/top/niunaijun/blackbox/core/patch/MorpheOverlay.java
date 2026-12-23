@@ -58,7 +58,10 @@ final class MorpheOverlay {
     }
 
     /**
-     * @param overlayEntries mutated with patched resource entries
+     * @param overlayEntryFiles mutated with patched resource
+     *        entry files (streamed into the overlay zip later;
+     *        resources.arsc and res files are never held as
+     *        byte[] in the overlay builder's heap)
      * @param manifestOut    [original, patched] decoded manifest
      *                       texts, set when Morphe changed it
      * @return true when the engine ran (even if some patches
@@ -67,7 +70,7 @@ final class MorpheOverlay {
     static boolean run(ApplicationInfo info,
                        PatchStore.PatchInfo patch,
                        File cacheDir,
-                       Map<String, byte[]> overlayEntries,
+                       Map<String, File> overlayEntryFiles,
                        String[] manifestOut,
                        Host host) {
         File bundle = PatchStore.bundleFile(patch);
@@ -207,17 +210,17 @@ final class MorpheOverlay {
                     if ("AndroidManifest.xml".equals(relative)) {
                         continue; // handled as manifest diff below
                     }
-                    overlayEntries.put(relative, readBytes(file));
+                    overlayEntryFiles.put(relative, file);
                     entryCount++;
                 }
             }
             if (entryCount > 0) {
-                byte[] arsc = overlayEntries.get("resources.arsc");
+                File arsc = overlayEntryFiles.get("resources.arsc");
                 host.log("  Morphe overlay resource entries: "
                         + entryCount
                         + (arsc != null
-                                ? " (resources.arsc " + arsc.length
-                                        + " bytes)"
+                                ? " (resources.arsc " + arsc.length()
+                                        + " bytes, file-backed)"
                                 : " (no resources.arsc)"));
             }
             for (String deleted : result.deletedEntries) {

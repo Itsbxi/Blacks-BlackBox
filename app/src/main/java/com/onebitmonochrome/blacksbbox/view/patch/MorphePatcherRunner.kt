@@ -11,8 +11,25 @@ import com.android.tools.smali.dexlib2.Opcodes
 import com.android.tools.smali.dexlib2.immutable.ImmutableDexFile
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.runBlocking
+import android.app.ActivityManager
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.ServiceConnection
+import android.os.Bundle
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.IBinder
+import android.os.Message
+import android.os.Messenger
+import android.os.Process
+import com.onebitmonochrome.blacksbbox.app.App
 import top.niunaijun.blackbox.core.patch.MorpheBridge
 import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
@@ -34,6 +51,43 @@ import java.util.zip.ZipOutputStream
  * compile dependency on this module or on Morphe.
  */
 object MorphePatcherRunner : MorpheBridge.Runner {
+
+    // PatchProcessService IPC (dedicated :patch process).
+    internal const val MSG_RUN = 1
+    internal const val MSG_CANCEL = 2
+    internal const val MSG_LOG = 10
+    internal const val MSG_PROGRESS = 11
+    internal const val MSG_DONE = 12
+    internal const val MSG_ERROR = 13
+
+    private fun inPatchProcess(context: Context): Boolean = try {
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE)
+            as ActivityManager
+        val name = am.runningAppProcesses
+            ?.firstOrNull { it.pid == Process.myPid() }
+            ?.processName
+        name?.endsWith(":patch") == true
+    } catch (t: Throwable) {
+        false
+    }
+
+    /** Free heap after dropping large transient graphs. */
+    private fun gcPoint(listener: MorpheBridge.Listener, where: String) {
+        val runtime = Runtime.getRuntime()
+        val freeMb = (runtime.maxMemory() - runtime.totalMemory()
+            + runtime.freeMemory()) / (1024 * 1024)
+        if (freeMb < 128) {
+            System.gc()
+            val afterMb = (runtime.maxMemory()
+                - runtime.totalMemory() + runtime.freeMemory()) /
+                (1024 * 1024)
+            listener.log(
+                "Morphe memory: GC at $where " +
+                    "(free ~${freeMb}MB -> ~${afterMb}MB of " +
+                    "${runtime.maxMemory() / (1024 * 1024)}MB)"
+            )
+        }
+    }
 
     fun isAvailable(): Boolean = try {
         Class.forName("app.morphe.patcher.Patcher")
@@ -106,8 +160,6 @@ object MorphePatcherRunner : MorpheBridge.Runner {
                     while (entries.hasMoreElements()) {
                         val entry = entries.nextElement()
                         if (entry.isDirectory) continue
-                        val bytes = zip.getInputStream(entry)
-                            .use { it.readBytes() }
                         val isDex = entry.name.matches(
                             Regex("classes\\d*\\.dex")
                         )
@@ -117,7 +169,13 @@ object MorphePatcherRunner : MorpheBridge.Runner {
                                 "bundle-dex", ".dex", parent
                             )
                             try {
-                                temp.writeBytes(bytes)
+                                // Stream: bundle dex entries are
+                                // never held whole in RAM.
+                                zip.getInputStream(entry).use { input ->
+                                    temp.outputStream().use {
+                                        input.copyTo(it)
+                                    }
+                                }
                                 val dex = DexFileFactory.loadDexFile(
                                     temp, Opcodes.forApi(28)
                                 )
@@ -138,7 +196,9 @@ object MorphePatcherRunner : MorpheBridge.Runner {
                                             Opcodes.forApi(28), kept
                                         )
                                     )
-                                    out.write(outDex.readBytes())
+                                    outDex.inputStream().use {
+                                        it.copyTo(out)
+                                    }
                                 } finally {
                                     outDex.delete()
                                 }
@@ -146,7 +206,9 @@ object MorphePatcherRunner : MorpheBridge.Runner {
                                 temp.delete()
                             }
                         } else {
-                            out.write(bytes)
+                            zip.getInputStream(entry).use {
+                                it.copyTo(out)
+                            }
                         }
                         out.closeEntry()
                     }
@@ -160,6 +222,199 @@ object MorphePatcherRunner : MorpheBridge.Runner {
     }
 
     override fun run(
+        bundle: File,
+        guestApk: File,
+        outputDir: File,
+        selectedPatches: Set<String>?,
+        listener: MorpheBridge.Listener
+    ): MorpheBridge.Result {
+        // Dedicated :patch process: fresh largeHeap, isolated
+        // from UI/guest retention, killed after the run. Only
+        // fall back in-process when the service never started;
+        // a started run that dies (OOM) is reported, not retried
+        // in a heap that would die the same way.
+        val context = try {
+            App.getContext()
+        } catch (t: Throwable) {
+            null
+        }
+        if (context != null && !inPatchProcess(context)) {
+            try {
+                return runRemote(
+                    context, bundle, guestApk, outputDir,
+                    selectedPatches, listener
+                )
+            } catch (t: PatchProcessUnavailable) {
+                listener.log(
+                    "Morphe: patch process unavailable " +
+                        "(${t.message}); running in-process"
+                )
+            }
+        }
+        return runLocal(bundle, guestApk, outputDir,
+            selectedPatches, listener)
+    }
+
+    private class PatchProcessUnavailable(message: String) :
+        Exception(message)
+
+    private fun runRemote(
+        context: Context,
+        bundle: File,
+        guestApk: File,
+        outputDir: File,
+        selectedPatches: Set<String>?,
+        listener: MorpheBridge.Listener
+    ): MorpheBridge.Result {
+        val replyThread = HandlerThread("lainpatch-patch-reply")
+        replyThread.start()
+        val done = CountDownLatch(1)
+        val resultRef = AtomicReference<MorpheBridge.Result?>()
+        val errorRef = AtomicReference<Throwable?>()
+        val started = AtomicBoolean(false)
+        val replyMessenger = Messenger(
+            Handler(replyThread.looper) { msg ->
+                when (msg.what) {
+                    MSG_LOG -> listener.log(
+                        msg.data.getString("line") ?: ""
+                    )
+                    MSG_PROGRESS -> listener.progress(
+                        msg.data.getString("task") ?: "",
+                        msg.data.getLong("done"),
+                        msg.data.getLong("total")
+                    )
+                    MSG_DONE -> {
+                        val data = msg.data
+                        resultRef.set(MorpheBridge.Result().apply {
+                            patchesSucceeded =
+                                data.getInt("succeeded")
+                            patchesFailed = data.getInt("failed")
+                            failures.addAll(
+                                data.getStringArrayList("failures")
+                                    ?: emptyList()
+                            )
+                            dexFiles.addAll(
+                                (data.getStringArrayList("dexFiles")
+                                    ?: emptyList()).map { File(it) }
+                            )
+                            entriesDir = data.getString("entriesDir")
+                                ?.let { File(it) }
+                            manifestFile =
+                                data.getString("manifestFile")
+                                    ?.let { File(it) }
+                            deletedEntries.addAll(
+                                data.getStringArrayList(
+                                    "deletedEntries"
+                                ) ?: emptyList()
+                            )
+                        })
+                        done.countDown()
+                    }
+                    MSG_ERROR -> {
+                        val data = msg.data
+                        val message = (data.getString("errorClass")
+                            ?: "Error") + ": " +
+                            (data.getString("errorMessage") ?: "")
+                        errorRef.set(
+                            if (data.getBoolean("oom")) {
+                                OutOfMemoryError(message)
+                            } else {
+                                IllegalStateException(message)
+                            }
+                        )
+                        done.countDown()
+                    }
+                }
+                true
+            }
+        )
+        val connected = CountDownLatch(1)
+        val serviceRef = AtomicReference<Messenger?>()
+        val connection = object : ServiceConnection {
+            override fun onServiceConnected(
+                name: ComponentName?, service: IBinder?
+            ) {
+                serviceRef.set(Messenger(service))
+                connected.countDown()
+            }
+
+            override fun onServiceDisconnected(name: ComponentName?) {
+                if (started.get() && done.count > 0) {
+                    // Process died mid-run (OOM kill): report it,
+                    // never retry in this process's heap.
+                    errorRef.compareAndSet(null,
+                        OutOfMemoryError(
+                            "patch process died during Morphe run " +
+                                "(likely OOM); UI/guest survived"
+                        ))
+                    done.countDown()
+                }
+                connected.countDown()
+            }
+        }
+        try {
+            val intent = Intent(context, PatchProcessService::class.java)
+            val bound = try {
+                context.bindService(
+                    intent, connection, Context.BIND_AUTO_CREATE
+                )
+            } catch (t: Throwable) {
+                throw PatchProcessUnavailable(
+                    "${t.javaClass.simpleName}: ${t.message}"
+                )
+            }
+            if (!bound || !connected.await(15, TimeUnit.SECONDS)
+                || serviceRef.get() == null
+            ) {
+                throw PatchProcessUnavailable("bind timed out")
+            }
+            listener.log(
+                "Morphe: running in dedicated :patch process " +
+                    "(fresh largeHeap, freed after run)"
+            )
+            started.set(true)
+            serviceRef.get()?.send(
+                Message.obtain(null, MSG_RUN).apply {
+                    replyTo = replyMessenger
+                    data = Bundle().apply {
+                        putString("bundle", bundle.absolutePath)
+                        putString("guest", guestApk.absolutePath)
+                        putString("outputDir",
+                            outputDir.absolutePath)
+                        if (!selectedPatches.isNullOrEmpty()) {
+                            putStringArrayList("selected",
+                                ArrayList(selectedPatches))
+                        }
+                    }
+                }
+            )
+            var cancelSent = false
+            while (!done.await(500, TimeUnit.MILLISECONDS)) {
+                if (!cancelSent && listener.cancelled()) {
+                    cancelSent = true
+                    try {
+                        serviceRef.get()?.send(
+                            Message.obtain(null, MSG_CANCEL)
+                        )
+                    } catch (ignored: Throwable) {
+                    }
+                }
+            }
+            errorRef.get()?.let { throw it }
+            return resultRef.get()
+                ?: throw IllegalStateException(
+                    "patch process returned no result"
+                )
+        } finally {
+            try {
+                context.unbindService(connection)
+            } catch (ignored: Throwable) {
+            }
+            replyThread.quitSafely()
+        }
+    }
+
+    internal fun runLocal(
         bundle: File,
         guestApk: File,
         outputDir: File,
@@ -203,6 +458,7 @@ object MorphePatcherRunner : MorpheBridge.Runner {
         }
 
         val all = loadBundle(bundle)
+        val declaredCount = all.size
         fun norm(name: String?) = name.orEmpty().lowercase()
             .replace(Regex("[^a-z0-9]"), "")
         val picked = if (selectedPatches.isNullOrEmpty()) {
@@ -243,8 +499,13 @@ object MorphePatcherRunner : MorpheBridge.Runner {
                     "(declared: ${all.mapNotNull { it.name }})"
             )
         }
+        // Release unselected patch objects (136-patch bundles:
+        // only the picked set + dependencies stay reachable).
+        @Suppress("UNCHECKED_CAST")
+        (all as? MutableSet<Patch>)?.retainAll(selected)
+        gcPoint(listener, "bundle load")
         listener.log(
-            "Morphe patches selected (${selected.size}/${all.size}): " +
+            "Morphe patches selected (${selected.size}/${declaredCount}): " +
                 selected.mapNotNull { it.name }.sorted()
                     .joinToString(", ")
         )
@@ -256,14 +517,37 @@ object MorphePatcherRunner : MorpheBridge.Runner {
         var effectiveGuest = guestApk
         if (guestApk.isDirectory) {
             val merged = File(outputDir, "guest-merged.apk")
-            try {
+            // Partial cache: merging 22 splits writes a 462MB
+            // APK and spikes memory; reuse it while the staged
+            // modules (name+size+mtime) are unchanged, so a
+            // retry after OOM/failure skips the merge entirely.
+            val modules = guestApk.listFiles()
+                ?.filter { it.isFile }?.sortedBy { it.name }
+                ?: emptyList()
+            val fingerprint = modules.joinToString("|") {
+                "${it.name}:${it.length()}:${it.lastModified()}"
+            }
+            val fingerprintFile = File(outputDir,
+                "guest-merged.fingerprint")
+            if (merged.isFile && merged.length() > 0
+                && fingerprintFile.isFile
+                && fingerprintFile.readText() == fingerprint
+            ) {
+                effectiveGuest = merged
+                listener.log(
+                    "Morphe: reusing cached merged guest APK " +
+                        "(${merged.length() / (1024 * 1024)}MB)"
+                )
+            } else try {
                 listener.log(
                     "Morphe: merging base+" +
                         (guestApk.listFiles()?.size?.minus(1) ?: 0) +
                         " split APK(s)..."
                 )
                 ApkMerger().merge(guestApk, merged)
+                fingerprintFile.writeText(fingerprint)
                 effectiveGuest = merged
+                gcPoint(listener, "split merge")
                 listener.log(
                     "Morphe: merged guest APK " +
                         "(${merged.length() / (1024 * 1024)}MB)"
@@ -320,6 +604,7 @@ object MorphePatcherRunner : MorpheBridge.Runner {
             if (listener.cancelled()) {
                 throw IllegalStateException("cancelled by user")
             }
+            gcPoint(listener, "patches executed")
             // Compile patched dex + resources. This ends patching;
             // outputs are extracted, never assembled into an APK.
             val patched = patcher.get()
@@ -462,21 +747,35 @@ object MorphePatcherRunner : MorpheBridge.Runner {
     ) {
         var extension = false
         var settingsHook = false
+        // Stream each dex in chunks with an overlap tail:
+        // patched dex total hundreds of MB and must never be
+        // read whole into RAM just for diagnostics.
         for (dex in result.dexFiles) {
+            if (extension && settingsHook) break
             try {
-                val text = String(
-                    dex.readBytes(), Charsets.ISO_8859_1
-                )
-                if ("app/morphe/extension" in text ||
-                    "app/revanced/extension" in text
-                ) {
-                    extension = true
-                }
-                if ("TikTokActivityHook" in text ||
-                    "morphe_settings" in text ||
-                    "SettingsActivity" in text
-                ) {
-                    settingsHook = true
+                dex.inputStream().buffered().use { input ->
+                    val buffer = ByteArray(64 * 1024)
+                    var tail = ""
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        val text = tail + String(
+                            buffer, 0, read, Charsets.ISO_8859_1
+                        )
+                        if ("app/morphe/extension" in text ||
+                            "app/revanced/extension" in text
+                        ) {
+                            extension = true
+                        }
+                        if ("TikTokActivityHook" in text ||
+                            "morphe_settings" in text ||
+                            "SettingsActivity" in text
+                        ) {
+                            settingsHook = true
+                        }
+                        if (extension && settingsHook) break
+                        tail = text.takeLast(64)
+                    }
                 }
             } catch (t: Throwable) {
                 // Diagnostics only.

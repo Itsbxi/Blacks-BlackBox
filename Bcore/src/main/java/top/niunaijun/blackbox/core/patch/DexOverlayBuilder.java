@@ -115,7 +115,7 @@ public final class DexOverlayBuilder {
      * before manifest meta-data/removal support) are rebuilt instead
      * of silently reused.
      */
-    static final int ENGINE_VERSION = 31;
+    static final int ENGINE_VERSION = 32;
 
     /** Serialises overlay work within this process; the file lock
      *  below serialises it across guest/UI processes. */
@@ -1055,6 +1055,9 @@ public final class DexOverlayBuilder {
         Map<File, String> modifiedSmali = new LinkedHashMap<>();
         List<File> addedSmali = new ArrayList<>();
         Map<String, byte[]> overlayEntries = new LinkedHashMap<>();
+        // File-backed overlay entries (Morphe patched resources):
+        // streamed into the zip, never byte[] in heap.
+        Map<String, File> overlayEntryFiles = new LinkedHashMap<>();
         Map<String, String> variables = new HashMap<>();
         Set<String> disassembled = new LinkedHashSet<>();
         List<File> guestDexFiles;
@@ -1241,9 +1244,17 @@ public final class DexOverlayBuilder {
                 // Morphe Patcher on the guest APK and fold patched
                 // dex/resources/manifest into this overlay. Only on
                 // engine failure do the declarative steps run.
+                // Drop the builder's dex index/search text before
+                // Morphe loads the whole guest class graph; it is
+                // rebuilt on demand for later declarative steps.
+                work.classDefsByPath = null;
+                work.classIndexText.clear();
+                work.guestClasses = null;
+                work.dexClassPaths.clear();
+                System.gc();
                 String[] manifestOut = new String[2];
                 boolean ran = MorpheOverlay.run(info, patch.info,
-                        cacheDir, work.overlayEntries, manifestOut,
+                        cacheDir, work.overlayEntryFiles, manifestOut,
                         new MorpheOverlay.Host() {
                             @Override public void log(String line) {
                                 DexOverlayBuilder.progress(work, line);
@@ -1350,7 +1361,9 @@ public final class DexOverlayBuilder {
             byte[] overlayArsc = ResourcePatch.buildOverlayArsc(
                     new ArrayList<>(work.resourceOverlays.values()),
                     work.guestArsc);
-            if (work.overlayEntries.containsKey("resources.arsc")) {
+            if (work.overlayEntries.containsKey("resources.arsc")
+                    || work.overlayEntryFiles.containsKey(
+                            "resources.arsc")) {
                 report.add("Overlay resources.arsc generated ("
                         + work.resourceOverlays.size()
                         + " entr(ies)); merged resources.arsc"
@@ -1362,31 +1375,61 @@ public final class DexOverlayBuilder {
                         + work.modifiedResources.size()
                         + " res XML file(s) modified");
             }
+            work.overlayEntryFiles.remove("resources.arsc");
             work.overlayEntries.put("resources.arsc", overlayArsc);
         }
-        if (!work.overlayEntries.isEmpty()) {
+        if (!work.overlayEntries.isEmpty()
+                || !work.overlayEntryFiles.isEmpty()) {
             cacheDir.mkdirs();
             File assetsZip = new File(cacheDir, "overlay-assets.zip");
+            int zipEntries = 0;
             try (ZipOutputStream zip = new ZipOutputStream(
                     new FileOutputStream(assetsZip))) {
                 // resources.arsc first and STORED (4-byte aligned
                 // at offset 44) so AssetManager can mmap the
-                // overlay table like a real APK.
+                // overlay table like a real APK. Byte-backed
+                // (generated) or file-backed (Morphe): CRC and
+                // copy are streamed either way.
                 byte[] arscBytes =
                         work.overlayEntries.get("resources.arsc");
-                if (arscBytes != null) {
+                File arscFile =
+                        work.overlayEntryFiles.get("resources.arsc");
+                if (arscBytes != null || arscFile != null) {
+                    long arscSize = arscBytes != null
+                            ? arscBytes.length : arscFile.length();
+                    java.util.zip.CRC32 crc =
+                            new java.util.zip.CRC32();
+                    if (arscBytes != null) {
+                        crc.update(arscBytes);
+                    } else {
+                        crcFile(arscFile, crc);
+                    }
                     ZipEntry arscEntry =
                             new ZipEntry("resources.arsc");
                     arscEntry.setMethod(ZipEntry.STORED);
-                    arscEntry.setSize(arscBytes.length);
-                    arscEntry.setCompressedSize(arscBytes.length);
-                    java.util.zip.CRC32 crc =
-                            new java.util.zip.CRC32();
-                    crc.update(arscBytes);
+                    arscEntry.setSize(arscSize);
+                    arscEntry.setCompressedSize(arscSize);
                     arscEntry.setCrc(crc.getValue());
                     zip.putNextEntry(arscEntry);
-                    zip.write(arscBytes);
+                    if (arscBytes != null) {
+                        zip.write(arscBytes);
+                    } else {
+                        copyFileTo(arscFile, zip);
+                    }
                     zip.closeEntry();
+                    zipEntries++;
+                }
+                for (Map.Entry<String, File> entry
+                        : work.overlayEntryFiles.entrySet()) {
+                    if ("resources.arsc".equals(entry.getKey())
+                            || work.overlayEntries.containsKey(
+                                    entry.getKey())) {
+                        continue;
+                    }
+                    zip.putNextEntry(new ZipEntry(entry.getKey()));
+                    copyFileTo(entry.getValue(), zip);
+                    zip.closeEntry();
+                    zipEntries++;
                 }
                 for (Map.Entry<String, byte[]> entry
                         : work.overlayEntries.entrySet()) {
@@ -1396,11 +1439,15 @@ public final class DexOverlayBuilder {
                     zip.putNextEntry(new ZipEntry(entry.getKey()));
                     zip.write(entry.getValue());
                     zip.closeEntry();
+                    zipEntries++;
                 }
             }
+            // Release entry bytes before assembly/cache writes.
+            work.overlayEntries.clear();
+            work.overlayEntryFiles.clear();
             progressAdd(work, 20, "Writing overlay assets");
-            report.add("Overlay assets zip: " + work.overlayEntries.size()
-                    + " entr(ies)");
+            report.add("Overlay assets zip: " + zipEntries
+                    + " entr(ies) (streamed)");
         }
         // Replay these lines on a cache hit so the log still proves
         // what the cached overlay contains.
@@ -4223,6 +4270,30 @@ public final class DexOverlayBuilder {
             out.write(buffer, 0, read);
         }
         return out.toByteArray();
+    }
+
+    private static void copyFileTo(File file,
+                                   java.io.OutputStream out)
+            throws IOException {
+        try (FileInputStream in = new FileInputStream(file)) {
+            byte[] buffer = new byte[65536];
+            int read;
+            while ((read = in.read(buffer)) != -1) {
+                out.write(buffer, 0, read);
+            }
+        }
+    }
+
+    private static void crcFile(File file,
+                                java.util.zip.CRC32 crc)
+            throws IOException {
+        try (FileInputStream in = new FileInputStream(file)) {
+            byte[] buffer = new byte[65536];
+            int read;
+            while ((read = in.read(buffer)) != -1) {
+                crc.update(buffer, 0, read);
+            }
+        }
     }
 
     private static byte[] readBytes(File file) throws IOException {

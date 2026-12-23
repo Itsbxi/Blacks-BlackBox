@@ -44,6 +44,7 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.BlackBox"
         android:enableOnBackInvokedCallback="true"
+        android:largeHeap="true"
         tools:targetApi="n">
         <activity
             android:name=".view.fake.FollowMyLocationOverlay"
@@ -73,6 +74,13 @@
         <activity android:name=".view.patch.PatchManagerActivity" />
         <activity android:name=".view.patch.EngineEditorActivity" />
         <activity android:name=".view.patch.DiscoveryActivity" />
+        <!-- Dedicated process for Morphe overlay builds: fresh
+             largeHeap, isolated from UI/guest heap, killed after
+             each run so retained dex classes are freed. -->
+        <service
+            android:name=".view.patch.PatchProcessService"
+            android:exported="false"
+            android:process=":patch" />
         <activity
             android:name=".view.superuser.SuRequestActivity"
             android:excludeFromRecents="true"

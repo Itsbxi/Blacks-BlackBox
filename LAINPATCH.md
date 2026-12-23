@@ -366,3 +366,16 @@ redacted). Buttons: share zip (e.g. to Muse on WhatsApp), copy,
 export zip, GitHub issue draft (prefilled; you review/submit and
 attach the zip), or upload once to your own https endpoint after an
 explicit consent dialog. Nothing is ever uploaded automatically.
+
+
+## Morphe memory (engine v32)
+
+Morphe runs in a dedicated `:patch` process with `largeHeap`
+(fresh heap, isolated from UI/guest, killed after each run so
+retained dex classes are freed; an OOM there is reported and
+falls back instead of crashing the host). Bundle filtering,
+patched-dex diagnostics, and overlay resource entries are
+streamed/file-backed, never read whole into RAM. Unselected
+bundle patches are released before the run, GC points run when
+free heap is tight, and the merged base+splits guest APK is
+cached by module fingerprint so retries skip the merge.
