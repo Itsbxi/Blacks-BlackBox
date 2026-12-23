@@ -169,22 +169,30 @@ tasks.named("preBuild").configure {
 
 // Single smali/jcommander stack for LainPatch + Morphe Patcher:
 // never let a transitive dep pull a second copy of these classes.
+// The stack is Morphe's smali fork (a68ae1212f, the exact version
+// morphe-patcher 2.9.0 depends on): Morphe Patcher calls fork-only
+// dexlib2 APIs (DexBackedDexFile(Opcodes, ByteBuffer)) that
+// upstream smali 3.0.9 does not have, so forcing upstream made
+// every compiled Morphe bundle fail with NoSuchMethodError
+// (build-100 TikTok log). LainPatch uses the same fork; its
+// baksmali/smali/dexlib2 API surface is upstream-compatible.
 configurations.configureEach {
     resolutionStrategy {
         force 'com.google.code.gson:gson:2.15.0',
-                'com.android.tools.smali:smali-dexlib2:3.0.9',
-                'com.android.tools.smali:smali-baksmali:3.0.9',
-                'com.android.tools.smali:smali:3.0.9',
-                'com.android.tools.smali:smali-util:3.0.9',
-                'com.beust:jcommander:1.64'
+                'com.github.MorpheApp.smali:smali-dexlib2:a68ae1212f',
+                'com.github.MorpheApp.smali:smali-baksmali:a68ae1212f',
+                'com.github.MorpheApp.smali:smali:a68ae1212f',
+                'com.github.MorpheApp.smali:smali-util:a68ae1212f',
+                'org.jcommander:jcommander:1.85'
         eachDependency { details ->
-            if (details.requested.group == 'com.github.MorpheApp.smali') {
-                details.useTarget "com.android.tools.smali:${details.requested.name}:3.0.9"
-                details.because 'duplicate com.android.tools.smali.* classes; LainPatch stack wins'
+            if (details.requested.group == 'com.android.tools.smali') {
+                details.useTarget "com.github.MorpheApp.smali:${details.requested.name}:a68ae1212f"
+                details.because 'Morphe Patcher needs fork-only dexlib2 APIs; one smali stack'
             }
-            if (details.requested.group == 'org.jcommander') {
-                details.useTarget 'com.beust:jcommander:1.64'
-                details.because 'duplicate com.beust.jcommander.* classes'
+            if (details.requested.group == 'com.beust'
+                    && details.requested.name == 'jcommander') {
+                details.useTarget 'org.jcommander:jcommander:1.85'
+                details.because 'duplicate com.beust.jcommander.* classes; fork stack wins'
             }
         }
     }
@@ -240,16 +248,10 @@ dependencies {
     // from scratch. Maven Central + JitPack (smali) already in
     // settings.gradle repositories.
     implementation('io.github.morpheapp:morphe-patcher:2.9.0') {
-        // Morphe's JitPack smali fork (com.github.MorpheApp.smali:*)
-        // ships the exact same com.android.tools.smali.* classes as
-        // LainPatch's com.android.tools.smali:*:3.0.9 (via :Bcore),
-        // and its org.jcommander:jcommander:1.85 duplicates
-        // com.beust:jcommander:1.64 from smali/baksmali - both fail
-        // dexing with duplicate-class errors (run #87). Keep the
-        // LainPatch smali stack (proven on-device) and let Morphe
-        // Patcher resolve dexlib2/jcommander from it at runtime.
-        exclude group: 'com.github.MorpheApp.smali'
-        exclude group: 'org.jcommander', module: 'jcommander'
+        // Its smali fork + jcommander are NOT excluded anymore:
+        // LainPatch now uses that exact fork stack (via :Bcore and
+        // the resolutionStrategy above), so Gradle dedupes to one
+        // copy and Morphe's fork-only dexlib2 calls resolve.
     }
     // Bundles compile against current Gson and bundle their own copy;
     // pin the host to the newest so parent-first bundle loading never
@@ -257,6 +259,6 @@ dependencies {
     // on ReflectiveTypeAdapterFactory$BoundField vs bundle $2, build-94).
     implementation 'com.google.code.gson:gson:2.15.0'
     // Dex rewriting for stripping host-duplicate classes from bundles.
-    implementation 'com.android.tools.smali:smali-dexlib2:3.0.9'
+    implementation 'com.github.MorpheApp.smali:smali-dexlib2:a68ae1212f'
 
 }

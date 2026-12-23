@@ -115,7 +115,7 @@ public final class DexOverlayBuilder {
      * before manifest meta-data/removal support) are rebuilt instead
      * of silently reused.
      */
-    static final int ENGINE_VERSION = 30;
+    static final int ENGINE_VERSION = 31;
 
     /** Serialises overlay work within this process; the file lock
      *  below serialises it across guest/UI processes. */
@@ -662,10 +662,13 @@ public final class DexOverlayBuilder {
         File building = new File(cacheDir, "building.marker");
         boolean diffMissing = manifestDiffMissing(appDir, cacheDir,
                 patches);
-        if (!lockHeld && !cacheReady(appDir, cacheDir, patches)) {
+        if (!lockHeld && (!cacheReady(appDir, cacheDir, patches)
+                || !apply)) {
             // Another process is still building and there is no
-            // completed cache to fall back on. Never build the same
-            // cache concurrently.
+            // completed cache to fall back on - or this is an
+            // explicit rebuild, which mutates the cache and so
+            // must never run concurrently with another build.
+            // Never build the same cache concurrently.
             progressFinish("Another process is building the overlay",
                     "skipped");
             if (apply) {
@@ -679,17 +682,37 @@ public final class DexOverlayBuilder {
             }
             return;
         }
-        if (marker.isFile() && !diffMissing) {
+        // "Build overlay now" (apply=false) is the user's retry
+        // button: it must actually rebuild, never replay a cached
+        // result. A build whose Morphe run FAILED was previously
+        // cached as done, so retrying just replayed the failure
+        // forever (build-100 TikTok log: cache hit + cached
+        // "Morphe FAILED"). Guest launches (apply=true) still use
+        // the cache so a failing bundle does not re-merge/retry
+        // on every launch.
+        boolean explicitRebuild = !apply && marker.isFile();
+        if (marker.isFile() && !diffMissing && apply) {
             progressFinish("Overlay cache ready", "done");
             report.add("Overlay cache hit: " + cacheDir.getName()
                     + " (engine v" + ENGINE_VERSION + ")");
             restoreManifestDiff(appDir, cacheDir, report);
             File summary = new File(cacheDir, "build-summary.txt");
             if (summary.isFile()) {
+                boolean cachedFailure = false;
                 for (String line : readText(summary).split("\n")) {
                     if (!line.trim().isEmpty()) {
                         report.add("  [cached] " + line.trim());
+                        if (line.contains("Morphe FAILED")
+                                || line.contains("Script FAILED")) {
+                            cachedFailure = true;
+                        }
                     }
+                }
+                if (cachedFailure) {
+                    report.add("  [cached] ⚠ cached build had a"
+                            + " failure; tap Build overlay now in"
+                            + " Patch Files to retry (it rebuilds"
+                            + " instead of reusing this cache)");
                 }
             }
         } else if (apply && !diffMissing
@@ -717,12 +740,26 @@ public final class DexOverlayBuilder {
         } else {
             report.add("Overlay fresh build: " + cacheDir.getName()
                     + " (engine v" + ENGINE_VERSION + ")"
-                    + (diffMissing ? ", manifest diff was missing" : ""));
+                    + (diffMissing ? ", manifest diff was missing" : "")
+                    + (explicitRebuild
+                            ? ", explicit rebuild - cached result"
+                                    + " discarded" : ""));
             cacheDir.mkdirs();
             if (!apply) {
                 // Explicit rebuild is the retry path.
                 new File(cacheDir, "build-failed.marker").delete();
             }
+            // Never let outputs from a previous (possibly failed)
+            // build leak into this one: a stale overlay.dex /
+            // assets zip / morphe-dex would otherwise still apply
+            // if this build produces none, and a stale done.marker
+            // would mark an aborted rebuild as complete.
+            marker.delete();
+            new File(cacheDir, "build-summary.txt").delete();
+            new File(cacheDir, "overlay.dex").delete();
+            new File(cacheDir, "overlay-assets.zip").delete();
+            deleteRecursively(new File(cacheDir, "morphe-dex"));
+            deleteRecursively(new File(cacheDir, "modified-smali"));
             writeText(building, "building");
             try {
                 build(info, appDir, cacheDir, patches, report,

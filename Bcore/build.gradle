@@ -100,9 +100,18 @@ dependencies {
     // classes, apply APK Editor MATCH_REPLACE smali edits, assemble a
     // small overlay dex prepended to the guest classloader. The guest
     // APK file itself is never modified or re-signed.
-    implementation 'com.android.tools.smali:smali-dexlib2:3.0.9'
-    implementation 'com.android.tools.smali:smali-baksmali:3.0.9'
-    implementation 'com.android.tools.smali:smali:3.0.9'
+    // Morphe's smali fork, NOT upstream 3.0.9: embedded Morphe
+    // Patcher 2.9.0 was compiled against this fork and calls
+    // fork-only APIs (DexBackedDexFile(Opcodes, ByteBuffer));
+    // upstream dexlib2 lacks them, so every Morphe run died with
+    // NoSuchMethodError (TikTok log, build-100). One stack for
+    // LainPatch + Morphe: the fork is upstream smali plus Morphe's
+    // additions, same com.android.tools.smali.* API LainPatch uses.
+    // Keep in lockstep with morphe-patcher's own smali version
+    // (see app/build.gradle resolutionStrategy).
+    implementation 'com.github.MorpheApp.smali:smali-dexlib2:a68ae1212f'
+    implementation 'com.github.MorpheApp.smali:smali-baksmali:a68ae1212f'
+    implementation 'com.github.MorpheApp.smali:smali:a68ae1212f'
 
     implementation 'com.github.tiann:FreeReflection:3.2.2'
 

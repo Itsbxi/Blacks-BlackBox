@@ -338,6 +338,24 @@ If nothing can regenerate it, a safe placeholder is written, the
 patch is skipped with a **Re-import patch file** button on the
 Patch screen, and other patches/universals still apply.
 
+## Morphe smali fork + cache retry (engine v31)
+
+LainPatch and the embedded Morphe Patcher share **Morphe's smali
+fork** (`com.github.MorpheApp.smali:*:a68ae1212f`, the version
+morphe-patcher 2.9.0 depends on), not upstream smali 3.0.9.
+Morphe Patcher calls fork-only dexlib2 APIs
+(`DexBackedDexFile(Opcodes, ByteBuffer)`); forcing upstream made
+every compiled bundle fail with `NoSuchMethodError`. Keep the fork
+version in lockstep when updating morphe-patcher.
+
+**Build overlay now always rebuilds** instead of replaying the
+cached overlay, so a cached `Morphe FAILED` result can be retried
+after a fix/update. Guest launches still use the cache (a failing
+bundle does not re-merge splits on every launch) and log a hint
+when the cached build had a failure. Note a bundle only patches
+its target app version (e.g. TikTok 46.2.3); on a different guest
+version expect fingerprint failures even when the engine runs.
+
 ## Send logs
 
 Patch screen → **Send logs**: collects apply/overlay logs, per-patch
