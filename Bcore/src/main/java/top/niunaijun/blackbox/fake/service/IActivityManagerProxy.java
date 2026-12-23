@@ -455,22 +455,62 @@ public class IActivityManagerProxy extends ClassInvocationStub {
 
             // Play Billing / GMS services must bind to the REAL host
             // service, not the virtual vending/GMS clone (which cannot
-            // serve billing). Keep original calling package so Play
-            // sees the guest package name.
+            // serve billing). The calling package MUST be rewritten to
+            // the host: the guest package is not installed for this UID
+            // on the real phone, so system/GMS reject it with
+            // SecurityException "Unknown calling package name '<guest>'"
+            // (fatal in measurement/ads broker threads). Billing
+            // detection still works (real vending service + signatures);
+            // only the caller identity becomes the host.
+            // A component inside the guest itself (e.g. Firebase
+            // AppMeasurementService with a gms.* action) is a LOCAL
+            // service and must go through the virtual path, not host.
             try {
                 String a = intent.getAction();
-                String tp = intent.getPackage() != null ? intent.getPackage()
-                        : intent.getComponent() != null ? intent.getComponent().getPackageName() : null;
-                boolean google = tp != null && (tp.equals("com.android.vending")
+                String compPkg = intent.getComponent() != null
+                        ? intent.getComponent().getPackageName() : null;
+                String tp = intent.getPackage() != null ? intent.getPackage() : compPkg;
+                String guestPkg = BActivityThread.getAppPackageName();
+                boolean localComponent = compPkg != null && compPkg.equals(guestPkg);
+                boolean googleTarget = tp != null && (tp.equals("com.android.vending")
                         || tp.startsWith("com.google.android.gms")
-                        || tp.startsWith("com.google.android.gsf"))
-                        || a != null && (a.startsWith("com.android.vending")
+                        || tp.startsWith("com.google.android.gsf"));
+                boolean googleAction = compPkg == null && a != null
+                        && (a.startsWith("com.android.vending")
                         || a.startsWith("com.google.android.gms"));
-                if (google && BlackBoxCore.get().isInstallGms(BActivityThread.getUserId())) {
-                    Slog.d(TAG, "BindService: host Google service " + a + " pkg=" + tp);
+                if (!localComponent && (googleTarget || googleAction)
+                        && BlackBoxCore.get().isInstallGms(BActivityThread.getUserId())) {
+                    if (callingPackageIndex >= 0 && callingPackageIndex < args.length
+                            && args[callingPackageIndex] instanceof String) {
+                        args[callingPackageIndex] = BlackBoxCore.getHostPkg();
+                    }
+                    // Wrap the returned GMS broker binder so the guest
+                    // package name inside GetServiceRequest parcels is
+                    // rewritten to the host before GMS validates it
+                    // against the calling UID. Vending/billing binder is
+                    // left untouched so billing keeps the guest name.
+                    boolean vending = "com.android.vending".equals(tp)
+                            || (a != null && a.startsWith("com.android.vending"));
+                    if (!vending && connection != null && guestPkg != null
+                            && !guestPkg.equals(BlackBoxCore.getHostPkg())) {
+                        IServiceConnection proxy = ServiceConnectionDelegate
+                                .createGoogleProxy(connection, intent, guestPkg,
+                                        BlackBoxCore.getHostPkg());
+                        args[4] = proxy;
+                        try {
+                            WeakReference<?> weakReference = BRLoadedApkServiceDispatcherInnerConnection.get(connection).mDispatcher();
+                            if (weakReference != null) {
+                                BRLoadedApkServiceDispatcher.get(weakReference.get())._set_mConnection(proxy);
+                            }
+                        } catch (Throwable ignored) {}
+                    }
+                    Slog.d(TAG, "BindService: host Google service " + a + " pkg=" + tp
+                            + " callingPackage=" + BlackBoxCore.getHostPkg());
                     return method.invoke(who, args);
                 }
-            } catch (Throwable ignored) {}
+            } catch (Throwable t) {
+                Slog.w(TAG, "BindService: Google host bind check failed", t);
+            }
             int userId = intent.getIntExtra("_B_|_UserId", -1);
             userId = userId == -1 ? BActivityThread.getUserId() : userId;
             ResolveInfo resolveInfo = BlackBoxCore.getBPackageManager().resolveService(intent, 0, resolvedType, userId);
