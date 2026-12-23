@@ -115,7 +115,7 @@ public final class DexOverlayBuilder {
      * before manifest meta-data/removal support) are rebuilt instead
      * of silently reused.
      */
-    static final int ENGINE_VERSION = 32;
+    static final int ENGINE_VERSION = 33;
 
     /** Serialises overlay work within this process; the file lock
      *  below serialises it across guest/UI processes. */
@@ -624,6 +624,52 @@ public final class DexOverlayBuilder {
         }
     }
 
+
+    /** Marker format: engine=<v>\ntime=<epochMs>\nreason=<text>.
+     *  Legacy markers ("building"/bare message) parse as engine -1,
+     *  so an engine bump invalidates them instead of skipping
+     *  forever (build-102: stale crash marker -> unpatched, no
+     *  Morphe settings, every launch). */
+    private static String markerText(String reason) {
+        return "engine=" + ENGINE_VERSION + "\ntime="
+                + System.currentTimeMillis() + "\nreason=" + reason + "\n";
+    }
+    private static int markerEngine(File f) {
+        try {
+            for (String line : readText(f).split("\n")) {
+                if (line.startsWith("engine="))
+                    return Integer.parseInt(line.substring(7).trim());
+            }
+        } catch (Throwable ignored) {}
+        return -1;
+    }
+    private static String markerDescribe(File f) {
+        try {
+            String t = readText(f).replace("\n", " ").trim();
+            return t.isEmpty() ? "(empty marker)" : t;
+        } catch (Throwable e) { return "(unreadable marker)"; }
+    }
+    /** One automatic retry per cache+engine after a crash/timeout
+     *  marker, then skip (no crash loop). Returns true to retry. */
+    private static boolean claimAutoRetry(File cacheDir, List<String> report,
+                                          String what) {
+        File retry = new File(cacheDir, "auto-retry.marker");
+        if (retry.isFile() && markerEngine(retry) == ENGINE_VERSION) {
+            report.add("SKIPPED overlay: " + what + " again after the"
+                    + " one automatic retry (engine v" + ENGINE_VERSION
+                    + ", " + markerDescribe(retry) + "); launching"
+                    + " unpatched. Use Build overlay now in Patch Files"
+                    + " to retry with a visible log.");
+            progressFinish("Skipped: previous build crashed", "skipped");
+            return false;
+        }
+        try { writeText(retry, markerText(what)); } catch (Throwable ignored) {}
+        report.add("Overlay auto-retry: " + what + "; retrying build"
+                + " once automatically (engine v" + ENGINE_VERSION + ", "
+                + new java.util.Date() + ") instead of skipping forever.");
+        return true;
+    }
+
     private static boolean manifestDiffMissing(File appDir, File cacheDir,
                                                List<PatchSteps> patches) {
         // A cache built without its manifest diff (or with the diff
@@ -716,26 +762,15 @@ public final class DexOverlayBuilder {
                 }
             }
         } else if (apply && !diffMissing
-                && new File(cacheDir, "build-failed.marker").isFile()) {
-            // A previous launch build timed out/was cancelled.
-            // Do not re-hang every launch: run unpatched until the
-            // user explicitly rebuilds from Patch Files.
-            progressFinish("Skipped: previous build timed out",
-                    "skipped");
-            report.add("SKIPPED overlay: previous overlay build"
-                    + " timed out or was cancelled; launching"
-                    + " unpatched. Use Build overlay now in Patch"
-                    + " Files to retry with progress + Cancel.");
-            return;
-        } else if (building.isFile() && apply && !diffMissing) {
-            // A previous launch died mid-build (OOM/crash). Do not
-            // loop crashing the guest: launch unpatched and say so.
-            // "Build overlay now" in Patch Files clears this.
-            progressFinish("Skipped: previous build crashed",
-                    "skipped");
-            report.add("SKIPPED overlay: previous build crashed;"
-                    + " launching unpatched. Use Build overlay now"
-                    + " in Patch Files to retry with a visible log.");
+                && (new File(cacheDir, "build-failed.marker").isFile()
+                    || building.isFile())
+                && !claimAutoRetry(cacheDir, report,
+                        building.isFile()
+                            ? "previous build crashed mid-build ("
+                                + markerDescribe(building) + ")"
+                            : "previous build timed out/cancelled ("
+                                + markerDescribe(new File(cacheDir,
+                                    "build-failed.marker")) + ")")) {
             return;
         } else {
             report.add("Overlay fresh build: " + cacheDir.getName()
@@ -748,6 +783,7 @@ public final class DexOverlayBuilder {
             if (!apply) {
                 // Explicit rebuild is the retry path.
                 new File(cacheDir, "build-failed.marker").delete();
+                new File(cacheDir, "auto-retry.marker").delete();
             }
             // Never let outputs from a previous (possibly failed)
             // build leak into this one: a stale overlay.dex /
@@ -760,16 +796,21 @@ public final class DexOverlayBuilder {
             new File(cacheDir, "overlay-assets.zip").delete();
             deleteRecursively(new File(cacheDir, "morphe-dex"));
             deleteRecursively(new File(cacheDir, "modified-smali"));
-            writeText(building, "building");
+            writeText(building, markerText("building"));
             try {
                 build(info, appDir, cacheDir, patches, report,
                         packageName, userId, deadlineMs);
-                writeText(marker, "ok");
+                writeText(marker, markerText("ok"));
+                // Successful build (incl. Morphe): clear every
+                // crash/timeout/retry guard so nothing stale can
+                // skip the overlay on a later launch.
                 new File(cacheDir, "build-failed.marker").delete();
+                new File(cacheDir, "auto-retry.marker").delete();
             } catch (BuildAborted aborted) {
                 try {
                     writeText(new File(cacheDir, "build-failed.marker"),
-                            aborted.getMessage());
+                            markerText(String.valueOf(
+                                    aborted.getMessage())));
                 } catch (Throwable ignored) {
                 }
                 progressFinish("cancelled by user".equals(

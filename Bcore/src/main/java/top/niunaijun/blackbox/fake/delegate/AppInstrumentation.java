@@ -403,30 +403,15 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
     }
 
     private static Context ensureNonNullApplicationContext(Context context) {
-        if (context == null) {
-            return null;
-        }
-        try {
-            if (context.getApplicationContext() != null) {
-                return context;
-            }
-        } catch (Throwable ignored) {
-        }
-
-        final Context base = context;
-        return new android.content.ContextWrapper(base) {
-            @Override
-            public Context getApplicationContext() {
-                try {
-                    Context app = base.getApplicationContext();
-                    if (app != null) {
-                        return app;
-                    }
-                } catch (Throwable ignored) {
-                }
-                return this;
-            }
-        };
+        // Do NOT wrap: LoadedApk.makeApplication attaches this
+        // context as the Application's base and sets it as the
+        // outer context, so a wrapper's getApplicationContext()
+        // returning itself leaks AppInstrumentation$1 to guests
+        // doing (Application) getApplicationContext() (TikTok
+        // InitPushTask ClassCastException, first-boot crash).
+        // A null application context pre-attach is normal; the
+        // framework fills it in during attach.
+        return context;
     }
 
     @Override

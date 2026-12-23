@@ -379,3 +379,7 @@ streamed/file-backed, never read whole into RAM. Unselected
 bundle patches are released before the run, GC points run when
 free heap is tight, and the merged base+splits guest APK is
 cached by module fingerprint so retries skip the merge.
+
+## Engine v33
+- Crash/timeout markers record engine+time+reason; one automatic overlay rebuild retry per cache+engine instead of permanent SKIPPED/unpatched; guards cleared after successful build (incl. Morphe) and on explicit rebuild.
+- AppInstrumentation no longer wraps the Application base context (wrapper leaked as getApplicationContext(), TikTok InitPushTask ClassCastException first-boot crash).
