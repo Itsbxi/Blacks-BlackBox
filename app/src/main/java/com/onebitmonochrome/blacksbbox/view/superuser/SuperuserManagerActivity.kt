@@ -11,16 +11,15 @@ import android.text.TextWatcher
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
-import android.widget.AdapterView
-import android.widget.ArrayAdapter
-import android.widget.Spinner
-import android.widget.Switch
+import android.graphics.drawable.Drawable
+import android.widget.ImageView
 import android.widget.TextView
 import androidx.appcompat.app.AlertDialog
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.onebitmonochrome.blacksbbox.R
+import com.google.android.material.switchmaterial.SwitchMaterial
 import com.onebitmonochrome.blacksbbox.databinding.ActivitySuperuserBinding
 import com.onebitmonochrome.blacksbbox.util.inflate
 import com.onebitmonochrome.blacksbbox.view.base.BaseActivity
@@ -37,6 +36,7 @@ class SuperuserManagerActivity : BaseActivity() {
     private lateinit var adapter: AppAdapter
     private var pendingNotifyPermission = false
     private var userId = 0
+    private var selectedFilter = 0
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -87,6 +87,7 @@ class SuperuserManagerActivity : BaseActivity() {
                             AppEntry(
                                 app = app,
                                 label = app.loadLabel(packageManager).toString(),
+                                icon = runCatching { app.loadIcon(packageManager) }.getOrNull(),
                                 policy = policy,
                                 hasPolicy = hasPolicy,
                                 expiresAt = expiresAt,
@@ -97,6 +98,10 @@ class SuperuserManagerActivity : BaseActivity() {
                         .sortedBy { it.label.lowercase() }
                 }
                 adapter.submit(entries)
+                binding.summaryCounts.text = getString(
+                    R.string.superuser_summary_counts,
+                    entries.count { it.granted }, entries.size
+                )
             } catch (e: Exception) {
                 android.widget.Toast.makeText(
                     this@SuperuserManagerActivity,
@@ -108,30 +113,20 @@ class SuperuserManagerActivity : BaseActivity() {
     }
 
     private fun bindFilters() {
-        binding.filter.adapter = ArrayAdapter.createFromResource(
-            this,
-            R.array.superuser_filters,
-            android.R.layout.simple_spinner_item
-        ).also {
-            it.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
-        }
-        binding.filter.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-            override fun onNothingSelected(parent: AdapterView<*>?) = Unit
-
-            override fun onItemSelected(
-                parent: AdapterView<*>?,
-                view: View?,
-                position: Int,
-                id: Long
-            ) {
-                adapter.setFilter(position, binding.search.text.toString())
+        binding.filterChips.setOnCheckedStateChangeListener { _, checkedIds ->
+            selectedFilter = when (checkedIds.firstOrNull()) {
+                R.id.filterGranted -> 1
+                R.id.filterDenied -> 2
+                R.id.filterRecent -> 3
+                else -> 0
             }
+            adapter.setFilter(selectedFilter, binding.search.text.toString())
         }
         binding.search.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
 
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
-                adapter.setFilter(binding.filter.selectedItemPosition, s?.toString().orEmpty())
+                adapter.setFilter(selectedFilter, s?.toString().orEmpty())
             }
 
             override fun afterTextChanged(s: Editable?) = Unit
@@ -214,7 +209,7 @@ class SuperuserManagerActivity : BaseActivity() {
         fun submit(values: List<AppEntry>) {
             allApps.clear()
             allApps.addAll(values)
-            setFilter(binding.filter.selectedItemPosition, binding.search.text.toString())
+            setFilter(selectedFilter, binding.search.text.toString())
         }
 
         fun setFilter(filterPosition: Int, query: String) {
@@ -233,6 +228,8 @@ class SuperuserManagerActivity : BaseActivity() {
                 matchesSearch && matchesFilter
             })
             notifyDataSetChanged()
+            binding.emptyView.visibility =
+                if (visibleApps.isEmpty()) View.VISIBLE else View.GONE
         }
 
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): AppHolder {
@@ -247,7 +244,15 @@ class SuperuserManagerActivity : BaseActivity() {
             val entry = visibleApps[position]
             holder.name.text = entry.label
             holder.packageName.text = entry.app.packageName
+            holder.appIcon.setImageDrawable(entry.icon)
             holder.status.text = grantDescription(entry)
+            holder.status.setBackgroundResource(
+                when {
+                    entry.granted -> R.drawable.bg_superuser_pill_granted
+                    entry.hasPolicy -> R.drawable.bg_superuser_pill_denied
+                    else -> R.drawable.bg_superuser_pill_prompt
+                }
+            )
             holder.enable.setOnCheckedChangeListener(null)
             holder.enable.isChecked = entry.granted
             holder.enable.setOnCheckedChangeListener { _, checked ->
@@ -334,6 +339,7 @@ class SuperuserManagerActivity : BaseActivity() {
     private data class AppEntry(
         val app: ApplicationInfo,
         val label: String,
+        val icon: Drawable?,
         val policy: SuGrantPolicy,
         val hasPolicy: Boolean,
         val expiresAt: Long,
@@ -342,10 +348,11 @@ class SuperuserManagerActivity : BaseActivity() {
     )
 
     class AppHolder(view: View) : RecyclerView.ViewHolder(view) {
+        val appIcon: ImageView = view.findViewById(R.id.appIcon)
         val name: TextView = view.findViewById(R.id.name)
         val packageName: TextView = view.findViewById(R.id.packageName)
         val status: TextView = view.findViewById(R.id.status)
-        val enable: Switch = view.findViewById(R.id.enable)
+        val enable: SwitchMaterial = view.findViewById(R.id.enable)
     }
 
     companion object {

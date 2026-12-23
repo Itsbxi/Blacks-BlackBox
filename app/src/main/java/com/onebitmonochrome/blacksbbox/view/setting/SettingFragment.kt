@@ -329,14 +329,7 @@ class SettingFragment : PreferenceFragmentCompat() {
 
     private fun initAboutLinks() {
         val linkMap = mapOf(
-            "about_owner" to "https://github.com/Black00Z",
-            "about_newblackbox" to "https://github.com/ALEX5402/NewBlackbox",
-            "about_virtualapp" to "https://github.com/asLody/VirtualApp",
-            "about_virtualapk" to "https://github.com/didi/VirtualAPK",
-            "about_dobby" to "https://github.com/jmpews/Dobby",
-            "about_xdl" to "https://github.com/hexhacking/xDL",
-            "about_blackreflection" to "https://github.com/CodingGay/BlackReflection",
-            "about_freereflection" to "https://github.com/tiann/FreeReflection"
+            "about_owner" to "https://github.com/Itsbxi"
         )
 
         for ((key, url) in linkMap) {
@@ -346,7 +339,6 @@ class SettingFragment : PreferenceFragmentCompat() {
             }
         }
 
-        findPreference<Preference>("about_ai_note")?.isSelectable = false
     }
 
     private fun openLink(url: String) {

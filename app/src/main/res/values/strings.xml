@@ -32,12 +32,13 @@
     <string name="superuser_app_details">Virtual su access: %1$s\n\nRecent requests:\n%2$s</string>
     <string name="superuser_no_recent_requests">No recent requests</string>
     <string name="superuser_revoke">Revoke</string>
-    <string-array name="superuser_filters">
-        <item>All apps</item>
-        <item>Granted</item>
-        <item>Denied</item>
-        <item>Recent</item>
-    </string-array>
+    <string name="superuser_explanation">Virtual apps share the host UID. A virtual su grant is a compatibility toggle, not UID isolation or host-root access.</string>
+    <string name="superuser_summary_counts">%1$d granted · %2$d apps</string>
+    <string name="superuser_notify">Notify on virtual su requests</string>
+    <string name="superuser_notify_summary">Show a notification when an app asks for virtual root</string>
+    <string name="superuser_filter_all">All apps</string>
+    <string name="superuser_filter_recent">Recent</string>
+    <string name="superuser_empty">No apps match</string>
     <string name="app_virtual_root_enable">Enable Virtual Root</string>
     <string name="app_virtual_root_disable">Disable Virtual Root</string>
     <string name="app_patch_files">Patch</string>
@@ -244,38 +245,8 @@
     <string name="send_logs_summary">Create a debug log and share it with any app</string>
 
     <string name="about_title">About</string>
-    <string name="about_owner_title">Black00Z - LainBox Virtual</string>
-    <string name="about_owner_summary">Author and maintainer</string>
-    <string name="about_link_summary">Tap to open source</string>
-
-    <string name="about_main_base_title">Main Project / Current Base</string>
-    <string name="about_main_base_summary">Fork lineage and active base</string>
-    <string name="about_newblackbox_title">ALEX5402 - NewBlackbox</string>
-    <string name="about_newblackbox_summary">@string/about_link_summary</string>
-
-    <string name="about_framework_base_title">Framework Base / Core Architecture</string>
-    <string name="about_framework_base_summary">Core virtualization architecture roots</string>
-    <string name="about_virtualapp_title">asLody - VirtualApp</string>
-    <string name="about_virtualapp_summary">@string/about_link_summary</string>
-    <string name="about_virtualapk_title">didi - VirtualAPK</string>
-    <string name="about_virtualapk_summary">@string/about_link_summary</string>
-
-    <string name="about_native_hooking_title">Native Hooking / Loader</string>
-    <string name="about_native_hooking_summary">Native patching and loader internals</string>
-    <string name="about_dobby_title">jmpews - Dobby</string>
-    <string name="about_dobby_summary">@string/about_link_summary</string>
-    <string name="about_xdl_title">hexhacking - xDL</string>
-    <string name="about_xdl_summary">@string/about_link_summary</string>
-
-    <string name="about_reflection_title">Reflection / Access Helpers</string>
-    <string name="about_reflection_summary">Reflection and hidden API access helpers</string>
-    <string name="about_blackreflection_title">CodingGay - BlackReflection</string>
-    <string name="about_blackreflection_summary">@string/about_link_summary</string>
-    <string name="about_freereflection_title">tiann - FreeReflection</string>
-    <string name="about_freereflection_summary">@string/about_link_summary</string>
-
-    <string name="about_ai_note_title">Build Note</string>
-    <string name="about_ai_note_summary">Made with Legacy Code and AI.</string>
+    <string name="about_owner_title">Itsbxi - LainBox Virtual</string>
+    <string name="about_owner_summary">github.com/Itsbxi · Tap to open GitHub</string>
 
     <string name="share_logs_chooser_title">Share debug logs</string>
     <string name="share_logs_preparing">Preparing logs...</string>

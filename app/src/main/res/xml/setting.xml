@@ -65,46 +65,6 @@
                 android:title="@string/about_owner_title"
                 android:summary="@string/about_owner_summary" />
 
-        <Preference
-                android:key="about_newblackbox"
-                android:title="@string/about_newblackbox_title"
-                android:summary="@string/about_newblackbox_summary" />
-
-        <Preference
-                android:key="about_virtualapp"
-                android:title="@string/about_virtualapp_title"
-                android:summary="@string/about_virtualapp_summary" />
-
-        <Preference
-                android:key="about_blackreflection"
-                android:title="@string/about_blackreflection_title"
-                android:summary="@string/about_blackreflection_summary" />
-
-        <Preference
-                android:key="about_virtualapk"
-                android:title="@string/about_virtualapk_title"
-                android:summary="@string/about_virtualapk_summary" />
-
-        <Preference
-                android:key="about_xdl"
-                android:title="@string/about_xdl_title"
-                android:summary="@string/about_xdl_summary" />
-
-        <Preference
-                android:key="about_dobby"
-                android:title="@string/about_dobby_title"
-                android:summary="@string/about_dobby_summary" />
-
-        <Preference
-                android:key="about_freereflection"
-                android:title="@string/about_freereflection_title"
-                android:summary="@string/about_freereflection_summary" />
-
-        <Preference
-                android:key="about_ai_note"
-                android:title="@string/about_ai_note_title"
-                android:summary="@string/about_ai_note_summary" />
-
     </PreferenceCategory>
 
 </PreferenceScreen>
