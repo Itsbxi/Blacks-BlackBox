@@ -383,3 +383,7 @@ cached by module fingerprint so retries skip the merge.
 ## Engine v33
 - Crash/timeout markers record engine+time+reason; one automatic overlay rebuild retry per cache+engine instead of permanent SKIPPED/unpatched; guards cleared after successful build (incl. Morphe) and on explicit rebuild.
 - AppInstrumentation no longer wraps the Application base context (wrapper leaked as getApplicationContext(), TikTok InitPushTask ClassCastException first-boot crash).
+
+## Gallery + cloned VPN (build after 105)
+- Gallery (ideas from Fossify/Aves): search, Photos/Videos/Favorites filter, albums by bucket, sort, favorites, long-press multi-select with share/export-to-phone/delete, import picker, async cached thumbnails with EXIF rotation, viewer prev/next + swipe, pinch/double-tap zoom, details, export, share inside/outside, delete confirm + advance.
+- Cloned VPN: guest VPN app establishes a real TUN via host UID identity (VpnCommonProxy sanitizes allowed/disallowed packages: clones map to host, non-real packages dropped). No allowed-apps = whole phone routed through clone; per-app mode = only LainBox UID. Host stub never establishes (no blackhole). One VPN at a time; consent names LainBox Virtual; always-on restart of the stub is not supported (connect inside clone). Settings toggle pre-grants consent, works on Android 14+.

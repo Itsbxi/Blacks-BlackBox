@@ -244,17 +244,6 @@ class MainActivity : LoadingActivity() {
                 false
             }
 
-            if (android.os.Build.VERSION.SDK_INT >= 34) {
-                if (vpnEnabled) {
-                    Log.w(TAG, "VPN setting enabled on SDK>=34; forcing disable (unsupported)")
-                    try {
-                        AppManager.mBlackBoxLoader.invalidUseVpnNetwork(false)
-                    } catch (e: Exception) {
-                        Log.e(TAG, "Error disabling VPN setting: ${e.message}")
-                    }
-                }
-                return
-            }
 
             if (!vpnEnabled) {
                 Log.d(TAG, "VPN setting disabled; skipping VPN permission")

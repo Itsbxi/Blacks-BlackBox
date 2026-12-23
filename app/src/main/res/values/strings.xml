@@ -202,8 +202,8 @@
     <string name="uninstall_module_toast">Please uninstall the xposed module in the Module Manager</string>
     <string name="other">Others</string>
     <string name="daemon_enable">Daemon</string>
-    <string name="use_vpn_network">Use VPN Network</string>
-    <string name="use_vpn_network_summary">Route traffic through VPN for sandboxed apps (may improve network access)</string>
+    <string name="use_vpn_network">Cloned VPN apps (real TUN)</string>
+    <string name="use_vpn_network_summary">Let a cloned VPN app connect for real: Android routes the phone (or only LainBox, if the VPN app uses per-app mode) through it. Consent names LainBox Virtual; only one VPN can run at a time. Turn on to grant consent now, or just connect inside the clone.</string>
     <string name="vpn_not_supported_android14">VPN mode is not supported on Android 14+</string>
     <string name="disable_flag_secure">Disable Flag Secure</string>
     <string name="disable_flag_secure_summary">Allow screenshots and screen recording in apps</string>

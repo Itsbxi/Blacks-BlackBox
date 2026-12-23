@@ -56,18 +56,6 @@ class SettingFragment : PreferenceFragmentCompat() {
         initHostSigningFallback()
         initInstantFreezeButton()
 
-        if (Build.VERSION.SDK_INT >= 34) {
-            val vpnPref = findPreference<SwitchPreferenceCompat>("use_vpn_network")
-            if (vpnPref != null) {
-                try {
-                    AppManager.mBlackBoxLoader.invalidUseVpnNetwork(false)
-                } catch (_: Exception) {
-                }
-                vpnPref.isChecked = false
-                vpnPref.isEnabled = false
-                vpnPref.summary = getString(R.string.vpn_not_supported_android14)
-            }
-        }
 
         invalidHideState {
             val rootHidePreference: Preference = (findPreference("root_hide")!!)
@@ -266,14 +254,6 @@ class SettingFragment : PreferenceFragmentCompat() {
                     AppManager.mBlackBoxLoader.invalidDaemonEnable(tmpHide)
                 }
                 "use_vpn_network" -> {
-                    if (Build.VERSION.SDK_INT >= 34) {
-                        try {
-                            AppManager.mBlackBoxLoader.invalidUseVpnNetwork(false)
-                        } catch (_: Exception) {
-                        }
-                        toast(R.string.vpn_not_supported_android14)
-                        return@setOnPreferenceChangeListener false
-                    }
 
                     val enableVpn = tmpHide
                     if (!enableVpn) {

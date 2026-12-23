@@ -20,6 +20,10 @@
             android:contentDescription="@null"
             android:scaleType="centerCrop" />
 
+        <TextView android:id="@+id/selected_badge" android:layout_width="wrap_content" android:layout_height="wrap_content"
+            android:layout_gravity="top|start" android:layout_margin="8dp" android:background="?attr/colorPrimary"
+            android:paddingStart="8dp" android:paddingTop="4dp" android:paddingEnd="8dp" android:paddingBottom="4dp"
+            android:text="✓" android:textColor="@color/white" android:textSize="14sp" android:textStyle="bold" android:visibility="gone" />
         <TextView
             android:id="@+id/video_badge"
             android:layout_width="wrap_content"
@@ -47,4 +51,6 @@
         android:maxLines="2"
         android:textColor="?attr/colorOnSurface"
         android:textSize="13sp" />
+    <TextView android:id="@+id/meta_view" android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:ellipsize="end" android:maxLines="1" android:textColor="?attr/colorOnSurfaceVariant" android:textSize="11sp" />
 </LinearLayout>
