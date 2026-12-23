@@ -66,6 +66,8 @@ class DiscoveryActivity : BaseActivity() {
     private var progressTextRef: TextView? = null
     private var lastProgressUi: Long = 0
     private val cancelDownload = AtomicBoolean(false)
+    private val importedKeys = mutableSetOf<String>()
+    private val importedNames = mutableMapOf<String, String>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -512,8 +514,10 @@ class DiscoveryActivity : BaseActivity() {
                     "Downloading ${bundle.fileName()}…"
                 ))
             } else {
+                val alreadyAdded = bundleKey(bundle) in importedKeys
                 val button = TextView(this).apply {
-                    text = "Download + import"
+                    text = if (alreadyAdded)
+                        "✓ Added to patch list" else "Download + import"
                     textSize = 15f
                     gravity = Gravity.CENTER
                     setTextColor(Color.WHITE)
@@ -523,8 +527,8 @@ class DiscoveryActivity : BaseActivity() {
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.WRAP_CONTENT
                     ).apply { topMargin = dp(14) }
-                    isEnabled = !busy
-                    alpha = if (busy) 0.5f else 1f
+                    isEnabled = !busy && !alreadyAdded
+                    alpha = if (busy || alreadyAdded) 0.6f else 1f
                     setOnClickListener { confirmImport(bundle) }
                 }
                 card.addView(button)
@@ -582,16 +586,38 @@ class DiscoveryActivity : BaseActivity() {
                     }
                     imported
                 }
-                status = "Imported ${info.name} (${info.ruleCount} rule(s))"
+                importedKeys.add(bundleKey(bundle))
+                importedNames[bundleKey(bundle)] = info.name
+                status = "✓ Added to patch list: ${info.name} " +
+                    "(${info.ruleCount} rule(s), enabled)"
+                if (!isFinishing && !isDestroyed) {
+                    Toast.makeText(
+                        this@DiscoveryActivity, status, Toast.LENGTH_LONG
+                    ).show()
+                    AlertDialog.Builder(this@DiscoveryActivity)
+                        .setTitle("✓ Patch added")
+                        .setMessage(
+                            "${info.name} was downloaded and added " +
+                                "to the patch list for $packageName " +
+                                "(enabled). Build the overlay from " +
+                                "the Patch screen to apply it."
+                        )
+                        .setPositiveButton("View patches") { _, _ ->
+                            finish()
+                        }
+                        .setNegativeButton("Stay in Discovery", null)
+                        .show()
+                }
+            } catch (t: CancellationException) {
+                throw t
+            } catch (t: Throwable) {
+                status = "Import failed: " +
+                    (t.message ?: t.javaClass.simpleName)
                 if (!isFinishing && !isDestroyed) {
                     Toast.makeText(
                         this@DiscoveryActivity, status, Toast.LENGTH_LONG
                     ).show()
                 }
-            } catch (t: CancellationException) {
-                throw t
-            } catch (t: Exception) {
-                status = "Import failed: ${t.message ?: ""}"
             } finally {
                 busy = false
                 progressKey = ""

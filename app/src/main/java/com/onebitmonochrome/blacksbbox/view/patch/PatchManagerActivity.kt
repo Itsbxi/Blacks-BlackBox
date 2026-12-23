@@ -281,6 +281,15 @@ class PatchManagerActivity : BaseActivity() {
         refresh()
     }
 
+    private var resumedOnce = false
+
+    override fun onResume() {
+        super.onResume()
+        // Returning from Discovery (download + import) or the file
+        // picker must show newly added patches without reopening.
+        if (resumedOnce) refresh() else resumedOnce = true
+    }
+
     override fun onDestroy() {
         try {
             if (overlayBuilding) {
