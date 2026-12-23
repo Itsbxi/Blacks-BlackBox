@@ -1,5 +1,8 @@
 package com.onebitmonochrome.blacksbbox.view.patch
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
+import android.animation.ValueAnimator
 import android.app.AlertDialog
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -10,7 +13,9 @@ import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
 import android.view.View
+import android.view.Gravity
 import android.view.ViewGroup
+import android.view.animation.DecelerateInterpolator
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
@@ -70,6 +75,9 @@ class PatchManagerActivity : BaseActivity() {
     private var buildPercentView: TextView? = null
     private var buildPollJob: Job? = null
     private var loadingStatusView: TextView? = null
+
+    /** Collapsible section state, seeded from prefs, kept across refresh(). */
+    private val sectionExpanded = mutableMapOf<String, Boolean>()
 
     private fun setLoadingPhase(phase: String) {
         runOnUiThread {
@@ -164,6 +172,7 @@ class PatchManagerActivity : BaseActivity() {
                     getString(R.string.patch_imported, info.name, info.ruleCount),
                     Toast.LENGTH_LONG
                 ).show()
+                setSectionExpanded("installed", true)
                 refresh()
             } catch (t: CancellationException) {
                 throw t
@@ -519,9 +528,9 @@ class PatchManagerActivity : BaseActivity() {
         ))
 
         // Patch engine: hot-updatable dex + in-app editor.
-        container.addView(sectionHeader("Patch Engine"))
-        container.addView(textView(data.engineInfo, 14f, bottomPad = 4))
-        container.addView(CheckBox(this).apply {
+        addCollapsibleSection("engine", "Patch Engine", false) { body ->
+        body.addView(textView(data.engineInfo, 14f, bottomPad = 4))
+        body.addView(CheckBox(this).apply {
             text = "Auto-update engine (daily check)"
             isChecked = data.engineAutoUpdate
             setOnCheckedChangeListener { _, checked ->
@@ -530,7 +539,7 @@ class PatchManagerActivity : BaseActivity() {
                 )
             }
         })
-        container.addView(Button(this).apply {
+        body.addView(Button(this).apply {
             text = "Check for engine update"
             setOnClickListener {
                 isEnabled = false
@@ -549,7 +558,7 @@ class PatchManagerActivity : BaseActivity() {
                 }
             }
         })
-        container.addView(Button(this).apply {
+        body.addView(Button(this).apply {
             text = "Engine Editor (full engine control + patch files)"
             setOnClickListener {
                 EngineEditorActivity.start(
@@ -561,18 +570,24 @@ class PatchManagerActivity : BaseActivity() {
 
         // Universal Patch tool: built-in patches, one tap each,
         // plus universals the user defined in the engine script.
-        container.addView(sectionHeader("Universal Patches"))
+        }
+
+        addCollapsibleSection(
+            "universal",
+            "Universal Patches (${data.universalEnabled.size} on)",
+            false
+        ) { body ->
         for (definition in UniversalPatch.CATALOG) {
-            container.addView(
+            body.addView(
                 universalRow(definition, definition.id in data.universalEnabled)
             )
         }
         for (definition in data.customUniversals) {
-            container.addView(
+            body.addView(
                 universalRow(definition, definition.id in data.universalEnabled)
             )
         }
-        container.addView(textView(
+        body.addView(textView(
             "Add patch file accepts APK Editor .zip / patch.txt " +
                 "and Morphe .mpp / ReVanced .rvp bundles " +
                 "(declarative parts translated, compiled patches " +
@@ -581,8 +596,10 @@ class PatchManagerActivity : BaseActivity() {
             13f, bottomPad = 4
         ))
 
-        container.addView(sectionHeader("Patch Files"))
-        container.addView(Button(this).apply {
+        }
+
+        addCollapsibleSection("patch_files", "Patch Files", true) { body ->
+        body.addView(Button(this).apply {
             text = getString(R.string.patch_add)
             setOnClickListener {
                 importPatch.launch(arrayOf("application/zip", "text/plain", "*/*"))
@@ -591,8 +608,10 @@ class PatchManagerActivity : BaseActivity() {
 
         // Patch Bundle Registry: browse Morphe/ReVanced bundles
         // recorded as compatible with this app, download + import.
-        container.addView(sectionHeader("Discovery"))
-        container.addView(Button(this).apply {
+        }
+
+        addCollapsibleSection("discovery", "Discovery", false) { body ->
+        body.addView(Button(this).apply {
             text = "Discovery — browse bundles & apps"
             setOnClickListener {
                 DiscoveryActivity.start(
@@ -600,8 +619,13 @@ class PatchManagerActivity : BaseActivity() {
                 )
             }
         })
-        container.addView(sectionHeader("Patch Bundle Registry"))
-        container.addView(textView(
+        }
+
+        addCollapsibleSection(
+            "registry", "Patch Bundle Registry", false,
+            forceExpanded = registryBusy
+        ) { body ->
+        body.addView(textView(
             "Community Morphe / ReVanced bundles for $packageName " +
                 "from the Patch Bundle Registry " +
                 "(${PatchRegistry.REGISTRY_URL}). Bundles download " +
@@ -614,8 +638,8 @@ class PatchManagerActivity : BaseActivity() {
             setText(registryQuery)
             setSingleLine(true)
         }
-        container.addView(registrySearch)
-        container.addView(Button(this).apply {
+        body.addView(registrySearch)
+        body.addView(Button(this).apply {
             text = if (registryBusy) "Loading registry…" else
                 "Browse registry bundles for this app"
             isEnabled = !registryBusy
@@ -652,16 +676,16 @@ class PatchManagerActivity : BaseActivity() {
             }
         })
         if (registryStatus.isNotEmpty()) {
-            container.addView(textView(registryStatus, 13f, bottomPad = 4))
+            body.addView(textView(registryStatus, 13f, bottomPad = 4))
         }
         for (bundle in registryBundles) {
-            container.addView(textView(
+            body.addView(textView(
                 bundle.title(), 15f, topPad = 10, bold = true
             ))
-            container.addView(textView(
+            body.addView(textView(
                 bundle.subtitle(), 12f, bottomPad = 2, startPad = 8
             ))
-            container.addView(Button(this).apply {
+            body.addView(Button(this).apply {
                 text = "Download + import ${bundle.fileName()}"
                 isEnabled = !registryBusy
                 setOnClickListener {
@@ -714,14 +738,23 @@ class PatchManagerActivity : BaseActivity() {
             })
         }
 
-        if (data.patches.isEmpty()) {
-            container.addView(textView(
-                getString(R.string.patch_none), 14f, topPad = 16
-            ))
         }
-        for (loaded in data.patches) {
-            container.addView(patchRow(loaded))
+
+        addCollapsibleSection(
+            "installed",
+            "Installed Patches (${data.patches.size})",
+            data.patches.isNotEmpty()
+        ) { body ->
+            if (data.patches.isEmpty()) {
+                body.addView(textView(
+                    getString(R.string.patch_none), 14f, topPad = 16
+                ))
+            }
+            for (loaded in data.patches) {
+                body.addView(patchRow(loaded))
+            }
         }
+
 
         val universalOverlay = data.universalEnabled.any { id ->
             UniversalPatch.byId(id)?.hasOverlayNeeds() == true ||
@@ -730,6 +763,10 @@ class PatchManagerActivity : BaseActivity() {
                 }
         }
         if (data.patches.any { it.info.enabled } || universalOverlay) {
+          addCollapsibleSection(
+            "build_overlay", "Build Overlay", true,
+            forceExpanded = overlayBuilding
+          ) { body ->
             val status = textView(
                 if (overlayBuilding) {
                     "Building overlay in background… UI stays usable. " +
@@ -742,14 +779,14 @@ class PatchManagerActivity : BaseActivity() {
                 13f, bottomPad = 4
             )
             buildStatusView = status
-            container.addView(status)
+            body.addView(status)
             val percentView = textView(
                 if (overlayBuilding) "0% — Starting overlay build"
                 else "Overlay build progress",
                 14f, bottomPad = 2, bold = true
             )
             buildPercentView = percentView
-            container.addView(percentView)
+            body.addView(percentView)
             val bar = ProgressBar(
                 this, null,
                 android.R.attr.progressBarStyleHorizontal
@@ -762,13 +799,13 @@ class PatchManagerActivity : BaseActivity() {
                 ).apply { bottomMargin = dp(8) }
             }
             buildProgressBar = bar
-            container.addView(bar)
+            body.addView(bar)
             if (overlayBuilding ||
                 PatchEngineUpdater.engine(this).progress().state != "idle"
             ) {
                 updateBuildProgress()
             }
-            container.addView(Button(this).apply {
+            body.addView(Button(this).apply {
                 text = if (overlayBuilding) {
                     "Cancel overlay build"
                 } else {
@@ -857,8 +894,10 @@ class PatchManagerActivity : BaseActivity() {
             })
         }
 
-        container.addView(sectionHeader("Send logs"))
-        container.addView(textView(
+        }
+
+        addCollapsibleSection("send_logs", "Send logs", false) { body ->
+        body.addView(textView(
             "Collects apply/overlay/patch/crash logs + device, " +
                 "build and engine info into one zip (secrets " +
                 "redacted). Nothing is uploaded automatically — " +
@@ -866,29 +905,33 @@ class PatchManagerActivity : BaseActivity() {
                 "on WhatsApp so the failure can be seen and fixed.",
             13f, bottomPad = 6
         ))
-        container.addView(Button(this).apply {
+        body.addView(Button(this).apply {
             text = "📤 Send logs (share zip)"
             setOnClickListener { shareLogs() }
         })
-        container.addView(Button(this).apply {
+        body.addView(Button(this).apply {
             text = "Copy logs"
             setOnClickListener { copyLogs() }
         })
-        container.addView(Button(this).apply {
+        body.addView(Button(this).apply {
             text = "Export logs zip"
             setOnClickListener { exportLogsZip() }
         })
-        container.addView(Button(this).apply {
+        body.addView(Button(this).apply {
             text = "GitHub issue draft with logs"
             setOnClickListener { githubIssueDraft() }
         })
-        container.addView(Button(this).apply {
+        body.addView(Button(this).apply {
             text = "Upload logs to my endpoint…"
             setOnClickListener { uploadLogsDialog() }
         })
 
-        container.addView(sectionHeader(getString(R.string.patch_last_apply_log)))
-        container.addView(textView(
+        }
+
+        addCollapsibleSection(
+            "last_log", getString(R.string.patch_last_apply_log), false
+        ) { body ->
+        body.addView(textView(
             if (data.log.isEmpty()) {
                 getString(R.string.patch_no_log_yet)
             } else {
@@ -902,6 +945,7 @@ class PatchManagerActivity : BaseActivity() {
                 setPadding(pad, pad, pad, pad)
             }
         })
+        }
 
         LainUi.styleTree(this, container)
         // Toggling a patch rebuilds the screen; keep the reader where
@@ -1017,11 +1061,162 @@ class PatchManagerActivity : BaseActivity() {
             .show()
     }
 
-    private fun sectionHeader(title: String): LinearLayout {
-        val header = LainUi.card(this)
-        header.setPadding(dp(20), dp(14), dp(20), dp(14))
-        header.addView(textView(title, 18f, bold = true))
-        return header
+    private fun sectionPrefKey(key: String): String =
+        "patch_section_${userId}_${packageName}_$key"
+
+    private fun setSectionExpanded(key: String, expanded: Boolean) {
+        sectionExpanded[key] = expanded
+        try {
+            getSharedPreferences("lainpatch_ui", MODE_PRIVATE).edit()
+                .putBoolean(sectionPrefKey(key), expanded).apply()
+        } catch (ignored: Throwable) {
+        }
+    }
+
+    /**
+     * Collapsible section: tap the header card to slide the body
+     * open/closed (height + fade, arrow rotates). State is
+     * remembered per app in prefs and across refresh() rebuilds.
+     * [forceExpanded] wins over the remembered state (e.g. while
+     * an overlay build / registry load is running).
+     */
+    private fun addCollapsibleSection(
+        key: String,
+        title: String,
+        defaultExpanded: Boolean,
+        forceExpanded: Boolean = false,
+        build: (LinearLayout) -> Unit
+    ) {
+        var expanded = if (forceExpanded) {
+            true
+        } else {
+            sectionExpanded[key] ?: try {
+                getSharedPreferences("lainpatch_ui", MODE_PRIVATE)
+                    .getBoolean(sectionPrefKey(key), defaultExpanded)
+            } catch (ignored: Throwable) {
+                defaultExpanded
+            }
+        }
+        sectionExpanded[key] = expanded
+
+        val arrow = textView("▸", 20f, bold = true).apply {
+            setTextIsSelectable(false)
+            setTextColor(LainUi.MUTED)
+            gravity = Gravity.CENTER
+            rotation = if (expanded) 90f else 0f
+            layoutParams = LinearLayout.LayoutParams(
+                dp(36), ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+        val header = LainUi.card(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(20), dp(14), dp(12), dp(14))
+            isClickable = true
+            isFocusable = true
+            contentDescription =
+                "$title, tap to ${if (expanded) "hide" else "show"}"
+        }
+        header.addView(textView(title, 18f, bold = true).apply {
+            setTextIsSelectable(false)
+            layoutParams = LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+            )
+        })
+        header.addView(arrow)
+
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = if (expanded) View.VISIBLE else View.GONE
+        }
+        build(body)
+
+        header.setOnClickListener {
+            expanded = !expanded
+            setSectionExpanded(key, expanded)
+            header.contentDescription =
+                "$title, tap to ${if (expanded) "hide" else "show"}"
+            arrow.animate().rotation(if (expanded) 90f else 0f)
+                .setDuration(220).start()
+            animateSectionBody(body, expanded)
+        }
+        container.addView(header)
+        container.addView(body)
+    }
+
+    /** Smooth slide: animate body height (and fade) open/closed. */
+    private fun animateSectionBody(body: LinearLayout, expand: Boolean) {
+        body.animate().cancel()
+        if (expand) {
+            body.visibility = View.VISIBLE
+            val width = container.width -
+                container.paddingLeft - container.paddingRight
+            if (width <= 0) {
+                body.alpha = 1f
+                return
+            }
+            body.measure(
+                View.MeasureSpec.makeMeasureSpec(
+                    width, View.MeasureSpec.AT_MOST
+                ),
+                View.MeasureSpec.makeMeasureSpec(
+                    0, View.MeasureSpec.UNSPECIFIED
+                )
+            )
+            val target = body.measuredHeight
+            if (target <= 0) {
+                body.alpha = 1f
+                return
+            }
+            body.layoutParams.height = 0
+            body.alpha = 0f
+            body.requestLayout()
+            ValueAnimator.ofInt(0, target).apply {
+                duration = 260
+                interpolator = DecelerateInterpolator()
+                addUpdateListener { animator ->
+                    val value = animator.animatedValue as Int
+                    body.layoutParams.height = value
+                    body.alpha = value.toFloat() / target
+                    body.requestLayout()
+                }
+                addListener(object : AnimatorListenerAdapter() {
+                    override fun onAnimationEnd(animation: Animator) {
+                        body.layoutParams.height =
+                            ViewGroup.LayoutParams.WRAP_CONTENT
+                        body.alpha = 1f
+                        body.requestLayout()
+                    }
+                })
+                start()
+            }
+        } else {
+            val startHeight = body.height
+            if (startHeight <= 0) {
+                body.visibility = View.GONE
+                return
+            }
+            ValueAnimator.ofInt(startHeight, 0).apply {
+                duration = 220
+                interpolator = DecelerateInterpolator()
+                addUpdateListener { animator ->
+                    val value = animator.animatedValue as Int
+                    body.layoutParams.height = value
+                    body.alpha = value.toFloat() / startHeight
+                    body.requestLayout()
+                }
+                addListener(object : AnimatorListenerAdapter() {
+                    override fun onAnimationEnd(animation: Animator) {
+                        body.visibility = View.GONE
+                        body.layoutParams.height =
+                            ViewGroup.LayoutParams.WRAP_CONTENT
+                        body.alpha = 1f
+                        body.requestLayout()
+                    }
+                })
+                start()
+            }
+        }
     }
 
     private fun universalRow(
