@@ -72,7 +72,7 @@ class App : Application() {
 
             // Material You: use wallpaper-based dynamic color on Android 12+.
             try {
-                DynamicColors.applyToActivitiesIfAvailable(this)
+                // LainBox fixed dark palette; dynamic color would override it.
             } catch (e: Exception) {
                 Log.e("App", "Error applying dynamic colors: ${e.message}")
             }

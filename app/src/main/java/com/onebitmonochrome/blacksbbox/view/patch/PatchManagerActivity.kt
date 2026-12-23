@@ -260,12 +260,17 @@ class PatchManagerActivity : BaseActivity() {
         appName = intent.getStringExtra(EXTRA_APP_NAME) ?: packageName
         title = getString(R.string.patch_title, appName)
 
+        window.statusBarColor = LainUi.BG
+        window.navigationBarColor = LainUi.BG
         container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            val pad = dp(20)
-            setPadding(pad, pad, pad, pad)
+            setBackgroundColor(LainUi.BG)
+            setPadding(dp(16), dp(8), dp(16), dp(24))
         }
-        scrollView = ScrollView(this).apply { addView(container) }
+        scrollView = ScrollView(this).apply {
+            setBackgroundColor(LainUi.BG)
+            addView(container)
+        }
         setContentView(scrollView)
         // Daily background engine check (toggle in Engine section).
         try {
@@ -467,6 +472,8 @@ class PatchManagerActivity : BaseActivity() {
 
     private fun renderLoadError(t: Throwable) {
         container.removeAllViews()
+        container.addView(LainUi.topBar(this, "Patch", { finish() },
+            "↻" to { refresh() }))
         container.addView(textView(
             getString(R.string.patch_explanation), 14f, bottomPad = 12
         ))
@@ -484,10 +491,10 @@ class PatchManagerActivity : BaseActivity() {
     private fun render(data: RefreshData) {
         val scrollY = scrollView.scrollY
         container.removeAllViews()
-
-        container.addView(textView(
-            getString(R.string.patch_explanation), 14f, bottomPad = 8
-        ))
+        container.addView(LainUi.topBar(this, "Patch", { finish() },
+            "↻" to { refresh() }))
+        container.addView(LainUi.headerCard(this, "Patch — $appName",
+            getString(R.string.patch_explanation)))
 
         val enabledFiles = data.patches.count { it.info.enabled }
         container.addView(textView(
@@ -887,6 +894,7 @@ class PatchManagerActivity : BaseActivity() {
             }
         })
 
+        LainUi.styleTree(this, container)
         // Toggling a patch rebuilds the screen; keep the reader where
         // they were instead of jumping back to the top.
         if (scrollY > 0) {
@@ -1001,17 +1009,9 @@ class PatchManagerActivity : BaseActivity() {
     }
 
     private fun sectionHeader(title: String): LinearLayout {
-        val header = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(0, dp(20), 0, dp(6))
-        }
-        header.addView(textView(title, 18f, bottomPad = 4, bold = true))
-        header.addView(View(this).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(1)
-            )
-            setBackgroundColor(DIVIDER_COLOR)
-        })
+        val header = LainUi.card(this)
+        header.setPadding(dp(20), dp(14), dp(20), dp(14))
+        header.addView(textView(title, 18f, bold = true))
         return header
     }
 
@@ -1021,7 +1021,12 @@ class PatchManagerActivity : BaseActivity() {
     ): LinearLayout {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(0, dp(8), 0, dp(2))
+            background = LainUi.round(this@PatchManagerActivity, LainUi.CARD, 20)
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(10) }
         }
         row.addView(CheckBox(this).apply {
             text = definition.title
@@ -1084,7 +1089,8 @@ class PatchManagerActivity : BaseActivity() {
         val info = loaded.info
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(0, dp(14), 0, dp(6))
+            background = LainUi.round(this@PatchManagerActivity, LainUi.CARD, 20)
+            setPadding(dp(16), dp(14), dp(16), dp(14))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
@@ -1278,6 +1284,7 @@ class PatchManagerActivity : BaseActivity() {
         return TextView(this).apply {
             this.text = text
             textSize = size
+            setTextColor(if (bold || size >= 16f) LainUi.TEXT else LainUi.MUTED)
             if (bold) setTypeface(typeface, Typeface.BOLD)
             if (monospace) typeface = Typeface.MONOSPACE
             setPadding(dp(startPad), dp(topPad), 0, dp(bottomPad))
@@ -1314,8 +1321,8 @@ class PatchManagerActivity : BaseActivity() {
             HashMap<String, List<String>>()
 
         // Translucent neutrals that read on light and dark themes.
-        private const val DIVIDER_COLOR = 0x40808080
-        private const val LOG_BACKGROUND = 0x14000000
+        private const val DIVIDER_COLOR = 0xFF3A3F47.toInt()
+        private const val LOG_BACKGROUND = 0xFF15181E.toInt()
 
         fun start(context: Context, userId: Int, packageName: String, appName: String?) {
             context.startActivity(Intent(context, PatchManagerActivity::class.java).apply {

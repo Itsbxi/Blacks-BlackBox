@@ -175,22 +175,32 @@ class EngineEditorActivity : BaseActivity() {
         val appName = intent.getStringExtra(EXTRA_APP_NAME) ?: packageName
         title = "Engine Editor — $appName"
 
+        window.statusBarColor = LainUi.BG
+        window.navigationBarColor = LainUi.BG
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            val pad = dp(16)
-            setPadding(pad, pad, pad, pad)
+            setBackgroundColor(LainUi.BG)
+            setPadding(dp(16), dp(8), dp(16), dp(16))
         }
+        root.addView(LainUi.topBar(this, "Engine Editor", { finish() }))
+        root.addView(LainUi.headerCard(this, "Engine Editor",
+            "Edit engine script and patch.txt — Validate, then Save / Apply."))
 
         targetSpinner = Spinner(this)
         root.addView(targetSpinner)
 
         status = TextView(this).apply {
             textSize = 13f
+            setTextColor(LainUi.MUTED)
             setPadding(0, dp(8), 0, dp(8))
         }
         root.addView(status)
 
         editor = EditText(this).apply {
+            background = LainUi.round(this@EngineEditorActivity, LainUi.CARD, 16)
+            setTextColor(LainUi.TEXT)
+            setHintTextColor(LainUi.MUTED)
+            setPadding(dp(16), dp(16), dp(16), dp(16))
             typeface = Typeface.MONOSPACE
             textSize = 13f
             gravity = Gravity.TOP or Gravity.START
@@ -291,6 +301,9 @@ class EngineEditorActivity : BaseActivity() {
             }
         )
 
+        LainUi.styleTree(this, root)
+        // Editor keeps its card bg (styleTree outlines EditTexts).
+        editor.background = LainUi.round(this, LainUi.CARD, 16)
         setContentView(root)
         loadTargets()
     }
