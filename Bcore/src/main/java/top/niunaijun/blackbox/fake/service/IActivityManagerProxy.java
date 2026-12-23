@@ -453,6 +453,24 @@ public class IActivityManagerProxy extends ClassInvocationStub {
 
             
 
+            // Play Billing / GMS services must bind to the REAL host
+            // service, not the virtual vending/GMS clone (which cannot
+            // serve billing). Keep original calling package so Play
+            // sees the guest package name.
+            try {
+                String a = intent.getAction();
+                String tp = intent.getPackage() != null ? intent.getPackage()
+                        : intent.getComponent() != null ? intent.getComponent().getPackageName() : null;
+                boolean google = tp != null && (tp.equals("com.android.vending")
+                        || tp.startsWith("com.google.android.gms")
+                        || tp.startsWith("com.google.android.gsf"))
+                        || a != null && (a.startsWith("com.android.vending")
+                        || a.startsWith("com.google.android.gms"));
+                if (google && BlackBoxCore.get().isInstallGms(BActivityThread.getUserId())) {
+                    Slog.d(TAG, "BindService: host Google service " + a + " pkg=" + tp);
+                    return method.invoke(who, args);
+                }
+            } catch (Throwable ignored) {}
             int userId = intent.getIntExtra("_B_|_UserId", -1);
             userId = userId == -1 ? BActivityThread.getUserId() : userId;
             ResolveInfo resolveInfo = BlackBoxCore.getBPackageManager().resolveService(intent, 0, resolvedType, userId);
