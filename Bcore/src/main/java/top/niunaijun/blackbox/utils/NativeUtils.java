@@ -25,10 +25,23 @@ public class NativeUtils {
             nativeLibDir.mkdirs();
         }
         try (ZipFile zipfile = new ZipFile(apk.getAbsolutePath())) {
-            if (findAndCopyNativeLib(zipfile, Build.CPU_ABI, nativeLibDir)) {
+            // MT Manager (and similar tool apps) ship a universal APK
+            // with libs/tools for every ABI. Build.CPU_ABI is only the
+            // primary ABI and the old fallback was "armeabi" (not
+            // "armeabi-v7a"), so a guest whose libs live under another
+            // supported ABI extracted nothing and died on first
+            // System.loadLibrary. Try every supported ABI in order.
+            String[] abis = Build.SUPPORTED_ABIS;
+            if (abis != null) {
+                for (String abi : abis) {
+                    if (abi != null && findAndCopyNativeLib(zipfile, abi, nativeLibDir)) {
+                        return;
+                    }
+                }
+            }
+            if (findAndCopyNativeLib(zipfile, "armeabi-v7a", nativeLibDir)) {
                 return;
             }
-
             findAndCopyNativeLib(zipfile, "armeabi", nativeLibDir);
         } finally {
             Log.d(TAG, "Done! +" + (System.currentTimeMillis() - startTime) + "ms");
@@ -52,7 +65,12 @@ public class NativeUtils {
                 continue;
             }
             findLib = true;
-            if (!entryName.endsWith(".so") || !entryName.startsWith(libPrefix)) {
+            // Copy every file under lib/<abi>/, not only *.so: tool
+            // apps (MT Manager) also ship executable helpers there
+            // (busybox/zipalign-style binaries, sometimes without a
+            // lib prefix or .so suffix) and exec them from
+            // nativeLibraryDir. Skipping them breaks first launch.
+            if (entry.isDirectory() || !entryName.startsWith(libPrefix)) {
                 continue;
             }
 
@@ -72,11 +90,14 @@ public class NativeUtils {
             File libFile = new File(nativeLibDir, libName);
             if (libFile.exists() && libFile.length() == entry.getSize()) {
                 Log.d(TAG, libName + " skip copy");
+                libFile.setExecutable(true, false);
                 continue;
             }
             FileOutputStream fos = new FileOutputStream(libFile);
             Log.d(TAG, "copy so " + entry.getName() + " of " + cpuArch);
             copySo(buffer, zipfile.getInputStream(entry), fos);
+            libFile.setExecutable(true, false);
+            libFile.setReadable(true, false);
         }
 
         if (!findLib) {

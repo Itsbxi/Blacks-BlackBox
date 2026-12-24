@@ -1050,7 +1050,9 @@ public class IActivityManagerProxy extends ClassInvocationStub {
     private static boolean isStorageOrMediaPermission(String permission) {
         if (permission == null) return false;
         if (permission.equals(Manifest.permission.READ_EXTERNAL_STORAGE)
-                || permission.equals(Manifest.permission.WRITE_EXTERNAL_STORAGE)) {
+                || permission.equals(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                || permission.equals("android.permission.MANAGE_EXTERNAL_STORAGE")
+                || permission.equals("android.permission.QUERY_ALL_PACKAGES")) {
             return true;
         }
         if (permission.equals(Manifest.permission.READ_MEDIA_AUDIO)

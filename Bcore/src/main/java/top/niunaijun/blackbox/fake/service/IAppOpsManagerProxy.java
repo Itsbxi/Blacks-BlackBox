@@ -47,11 +47,34 @@ public class IAppOpsManagerProxy extends BinderInvocationStub {
         
         
         
-        if (methodName.startsWith("check") || 
-            methodName.startsWith("note") || 
+        if (methodName.startsWith("check") ||
+            methodName.startsWith("note") ||
             methodName.startsWith("start")) {
-            Slog.d(TAG, "AppOps invoke: Bypassing system for " + methodName + ", allowing operation");
-            return AppOpsManager.MODE_ALLOWED;
+            // FolderV crash: on Android 13+ noteOperation returns
+            // SyncNotedAppOp, not int. Returning MODE_ALLOWED (Integer)
+            // for every note* method died with
+            // "ClassCastException: Couldn't convert result of type
+            // java.lang.Integer to android.app.SyncNotedAppOp" from
+            // Environment.isExternalStorageLegacy() in onCreate.
+            // Delegate to the real service with host identity first;
+            // fall back to a return-type-correct allowed value.
+            Class<?> rt = method.getReturnType();
+            if (rt == int.class || rt == Integer.class
+                    || rt == boolean.class || rt == Boolean.class) {
+                return allowedDefault(method, args);
+            }
+            try {
+                MethodParameterUtils.replaceAllAppPkg(args);
+                MethodParameterUtils.replaceLastUid(args);
+                Object result = super.invoke(proxy, method, args);
+                if (result != null || method.getReturnType() == void.class) {
+                    return result;
+                }
+            } catch (Throwable t) {
+                Slog.w(TAG, "AppOps delegate failed for " + methodName
+                        + ", returning allowed default", t);
+            }
+            return allowedDefault(method, args);
         }
         
         
@@ -68,11 +91,10 @@ public class IAppOpsManagerProxy extends BinderInvocationStub {
         } catch (SecurityException e) {
             
             Slog.w(TAG, "AppOps invoke: SecurityException caught for " + methodName + ", allowing operation", e);
-            return AppOpsManager.MODE_ALLOWED;
+            return allowedDefault(method, args);
         } catch (Exception e) {
             Slog.e(TAG, "AppOps invoke: Error in method " + methodName, e);
-            
-            return AppOpsManager.MODE_ALLOWED;
+            return allowedDefault(method, args);
         }
     }
 
@@ -85,7 +107,7 @@ public class IAppOpsManagerProxy extends BinderInvocationStub {
     public static class NoteProxyOperation extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            return AppOpsManager.MODE_ALLOWED;
+            return allowedDefault(method, args);
         }
     }
 
@@ -126,7 +148,7 @@ public class IAppOpsManagerProxy extends BinderInvocationStub {
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             
             Slog.d(TAG, "AppOps NoteOperation: Bypassing system check, allowing operation");
-            return AppOpsManager.MODE_ALLOWED;
+            return allowedDefault(method, args);
         }
     }
 
@@ -212,6 +234,50 @@ public class IAppOpsManagerProxy extends BinderInvocationStub {
             }
             return method.invoke(who, args);
         }
+    }
+
+
+    /** Return-type-correct "allowed" value for AppOps methods. */
+    static Object allowedDefault(Method method, Object[] args) {
+        Class<?> rt = method != null ? method.getReturnType() : int.class;
+        if (rt == int.class || rt == Integer.class) {
+            return AppOpsManager.MODE_ALLOWED;
+        }
+        if (rt == boolean.class || rt == Boolean.class) {
+            return true;
+        }
+        if (rt == void.class || rt == Void.class) {
+            return null;
+        }
+        // SyncNotedAppOp (Android 13+ noteOperation/noteProxyOperation):
+        // construct reflectively; constructors vary by release
+        // (int op, String attributionTag) / (int, String, boolean...).
+        try {
+            int op = 0;
+            if (args != null) {
+                for (Object a : args) {
+                    if (a instanceof Integer) { op = (Integer) a; break; }
+                }
+            }
+            for (java.lang.reflect.Constructor<?> ctor : rt.getDeclaredConstructors()) {
+                Class<?>[] types = ctor.getParameterTypes();
+                Object[] params = new Object[types.length];
+                boolean ok = true;
+                for (int i = 0; i < types.length; i++) {
+                    if (types[i] == int.class || types[i] == Integer.class) params[i] = op;
+                    else if (types[i] == String.class) params[i] = null;
+                    else if (types[i] == boolean.class || types[i] == Boolean.class) params[i] = false;
+                    else if (types[i] == long.class || types[i] == Long.class) params[i] = 0L;
+                    else { ok = false; break; }
+                }
+                if (!ok) continue;
+                ctor.setAccessible(true);
+                return ctor.newInstance(params);
+            }
+        } catch (Throwable t) {
+            Slog.w(TAG, "allowedDefault construct " + rt + " failed", t);
+        }
+        return null;
     }
 
     private static boolean isMediaStorageOrAudioOp(String opPublicNameOrStr) {

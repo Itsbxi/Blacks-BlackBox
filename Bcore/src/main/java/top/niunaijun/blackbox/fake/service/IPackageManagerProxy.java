@@ -438,7 +438,11 @@ public class IPackageManagerProxy extends BinderInvocationStub {
                         if (perm != null && (perm.equals(android.Manifest.permission.RECORD_AUDIO)
                                 || perm.equals("android.permission.FOREGROUND_SERVICE_MICROPHONE")
                                 || perm.equals(android.Manifest.permission.MODIFY_AUDIO_SETTINGS)
-                                || perm.equals(android.Manifest.permission.CAPTURE_AUDIO_OUTPUT))) {
+                                || perm.equals(android.Manifest.permission.CAPTURE_AUDIO_OUTPUT)
+                                || perm.equals(android.Manifest.permission.READ_EXTERNAL_STORAGE)
+                                || perm.equals(android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                                || perm.equals("android.permission.MANAGE_EXTERNAL_STORAGE")
+                                || perm.equals("android.permission.QUERY_ALL_PACKAGES"))) {
                             packageInfo.requestedPermissionsFlags[i] |= PackageInfo.REQUESTED_PERMISSION_GRANTED;
                         }
                     }
@@ -1023,7 +1027,9 @@ public class IPackageManagerProxy extends BinderInvocationStub {
         if (permission == null) return false;
         
         if (permission.equals(android.Manifest.permission.READ_EXTERNAL_STORAGE)
-                || permission.equals(android.Manifest.permission.WRITE_EXTERNAL_STORAGE)) {
+                || permission.equals(android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                || permission.equals("android.permission.MANAGE_EXTERNAL_STORAGE")
+                || permission.equals("android.permission.QUERY_ALL_PACKAGES")) {
             return true;
         }
         

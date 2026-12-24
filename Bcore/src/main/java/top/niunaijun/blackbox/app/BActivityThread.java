@@ -485,6 +485,24 @@ public class BActivityThread extends IBActivityThread.Stub {
             Slog.w(TAG, "Disguised-dex injection failed for " + packageName, t);
         }
 
+        // MT Manager compat: its launcher activity's <clinit> calls a
+        // native method directly (UnsatisfiedLinkError: No
+        // implementation found for void l....(int) at
+        // AppComponentFactory.instantiateActivity), i.e. it expects
+        // its native library to already be loaded before the activity
+        // class initializes. Normally its Application/factory loads
+        // it, but in the virtual process that load either never runs
+        // or resolves against the wrong nativeLibraryDir, so MT died
+        // on every launch. Preload the guest's .so files into the
+        // guest classloader (extracting from base/splits first if the
+        // lib dir is empty) for known file-manager/tool guests.
+        try {
+            ClassLoader guestCl = BRLoadedApk.get(loadedApk).getClassLoader();
+            preloadToolGuestNativeLibs(guestCl, applicationInfo);
+        } catch (Throwable t) {
+            Slog.w(TAG, "Tool guest native preload failed for " + packageName, t);
+        }
+
         // LainPatch phase 2 (dex overlay): prepend patched-class dex
         // before makeApplication so no guest class loads unpatched.
         // No-op unless the app has enabled overlay patches + Virtual
@@ -730,6 +748,120 @@ public class BActivityThread extends IBActivityThread.Stub {
             return v == null ? "null" : v.toString();
         } catch (Throwable ignored) {
             return "n/a";
+        }
+    }
+
+    private static boolean isToolGuestPackage(String packageName) {
+        return "bin.mt.plus".equals(packageName)
+                || "bin.mt.plus.canary".equals(packageName)
+                || "ru.zdevs.zarchiver".equals(packageName)
+                || "com.folderv.file".equals(packageName);
+    }
+
+    private static void preloadToolGuestNativeLibs(ClassLoader guestCl,
+                                                   ApplicationInfo info) {
+        if (guestCl == null || info == null || !isToolGuestPackage(info.packageName)) {
+            return;
+        }
+        java.io.File libDir = info.nativeLibraryDir != null
+                ? new java.io.File(info.nativeLibraryDir) : null;
+        java.io.File[] libs = libDir != null ? libDir.listFiles() : null;
+        boolean hasSo = false;
+        if (libs != null) {
+            for (java.io.File f : libs) {
+                if (f.getName().endsWith(".so")) { hasSo = true; break; }
+            }
+        }
+        if (!hasSo) {
+            // Extract from base + splits into a writable guest lib dir.
+            try {
+                java.io.File dest = libDir;
+                if (dest == null || !dest.canWrite()) {
+                    dest = new java.io.File(
+                            BlackBoxCore.getContext().getCodeCacheDir(),
+                            "tool-guest-libs/" + info.packageName);
+                }
+                dest.mkdirs();
+                if (info.sourceDir != null) {
+                    top.niunaijun.blackbox.utils.NativeUtils.copyNativeLib(
+                            new java.io.File(info.sourceDir), dest);
+                }
+                if (info.splitSourceDirs != null) {
+                    for (String split : info.splitSourceDirs) {
+                        if (split != null) {
+                            top.niunaijun.blackbox.utils.NativeUtils.copyNativeLib(
+                                    new java.io.File(split), dest);
+                        }
+                    }
+                }
+                info.nativeLibraryDir = dest.getAbsolutePath();
+                libDir = dest;
+                libs = dest.listFiles();
+                Slog.d(TAG, "Tool guest " + info.packageName
+                        + " native libs extracted to " + dest
+                        + " count=" + (libs != null ? libs.length : 0));
+            } catch (Throwable t) {
+                Slog.w(TAG, "Tool guest native extract failed for "
+                        + info.packageName, t);
+            }
+        }
+        if (libs == null || libs.length == 0) {
+            Slog.w(TAG, "Tool guest " + info.packageName
+                    + " has no native libs in " + info.nativeLibraryDir);
+            return;
+        }
+        java.util.Arrays.sort(libs, (a, b) -> a.getName().compareTo(b.getName()));
+        // Load into the *guest* classloader so native methods on guest
+        // classes resolve. Runtime.loadLibrary0(ClassLoader, String)
+        // is hidden; fall back to load0 / System.load by path.
+        java.lang.reflect.Method loadLibrary0 = null;
+        java.lang.reflect.Method load0 = null;
+        try {
+            loadLibrary0 = Runtime.class.getDeclaredMethod(
+                    "loadLibrary0", ClassLoader.class, String.class);
+            loadLibrary0.setAccessible(true);
+        } catch (Throwable ignored) {
+        }
+        try {
+            load0 = Runtime.class.getDeclaredMethod(
+                    "load0", ClassLoader.class, String.class);
+            load0.setAccessible(true);
+        } catch (Throwable ignored) {
+        }
+        // A few passes so inter-library dependencies resolve in any order.
+        java.util.List<java.io.File> pending = new java.util.ArrayList<>();
+        for (java.io.File f : libs) {
+            if (f.isFile() && f.getName().endsWith(".so")) pending.add(f);
+        }
+        for (int pass = 0; pass < 3 && !pending.isEmpty(); pass++) {
+            java.util.Iterator<java.io.File> it = pending.iterator();
+            while (it.hasNext()) {
+                java.io.File lib = it.next();
+                String name = lib.getName();
+                String shortName = name.startsWith("lib") && name.endsWith(".so")
+                        ? name.substring(3, name.length() - 3) : null;
+                try {
+                    if (load0 != null) {
+                        load0.invoke(Runtime.getRuntime(), guestCl,
+                                lib.getAbsolutePath());
+                    } else if (loadLibrary0 != null && shortName != null) {
+                        loadLibrary0.invoke(Runtime.getRuntime(), guestCl, shortName);
+                    } else {
+                        System.load(lib.getAbsolutePath());
+                    }
+                    Slog.d(TAG, "Tool guest " + info.packageName
+                            + " preloaded native lib " + name);
+                    it.remove();
+                } catch (Throwable t) {
+                    Throwable cause = t instanceof java.lang.reflect.InvocationTargetException
+                            && ((java.lang.reflect.InvocationTargetException) t).getCause() != null
+                            ? ((java.lang.reflect.InvocationTargetException) t).getCause() : t;
+                    if (pass == 2) {
+                        Slog.w(TAG, "Tool guest " + info.packageName
+                                + " preload failed " + name + ": " + cause);
+                    }
+                }
+            }
         }
     }
 
