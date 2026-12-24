@@ -43,7 +43,10 @@ import top.niunaijun.blackbox.BlackBoxCore;
 public final class PatchStore {
     private static final String TAG = "LainPatch";
     private static final int MAX_PATCH_TEXT_BYTES = 1024 * 1024;
-    private static final long MAX_PACK_BYTES = 20L * 1024 * 1024;
+    // 64 MB: large multi-app Morphe bundles (600+ patches) exceed
+    // the old 20 MB cap; bundle import streams entries and does
+    // not extract them, so only the original file is kept.
+    private static final long MAX_PACK_BYTES = 64L * 1024 * 1024;
 
     public static final class PatchInfo {
         public String id = "";
@@ -159,6 +162,16 @@ public final class PatchStore {
                     decodeTextImport(bytes, "Imported file"), false,
                     Collections.<String>emptyList());
         }
+        // A Morphe/ReVanced bundle may hold tens of thousands of
+        // entries; never scan it as a plain patch pack.
+        if (RevancedBundle.isBundle(bytes, "")) {
+            RevancedBundle.Converted converted =
+                    RevancedBundle.convert(bytes, "bundle.mpp", "");
+            List<String> files =
+                    new ArrayList<>(converted.files.keySet());
+            Collections.sort(files);
+            return new EditorImport(converted.patchText, true, files);
+        }
         String patchText = null;
         int patchDepth = Integer.MAX_VALUE;
         List<String> packFiles = new ArrayList<>();
@@ -169,17 +182,28 @@ public final class PatchStore {
             ZipEntry entry;
             while ((entry = zip.getNextEntry()) != null) {
                 if (entry.isDirectory()) continue;
-                if (++count > 512) {
-                    throw new IOException("Patch pack has too many files");
+                if (++count > 8192) {
+                    throw new IOException("Patch pack has too many files ("
+                            + count + " entries, limit 8192)");
                 }
                 String name = entry.getName().replace('\\', '/');
+                String base = name.substring(name.lastIndexOf('/') + 1);
+                if (!base.equalsIgnoreCase("patch.txt")) {
+                    // Stream past pack files; only names are listed.
+                    total += discardEntry(zip);
+                    if (total > MAX_PACK_BYTES) {
+                        throw new IOException(
+                                "Patch pack is too large when unpacked");
+                    }
+                    if (packFiles.size() < 512) packFiles.add(name);
+                    continue;
+                }
                 byte[] entryBytes = readAll(zip, MAX_PACK_BYTES);
                 total += entryBytes.length;
                 if (total > MAX_PACK_BYTES) {
                     throw new IOException(
                             "Patch pack is too large when unpacked");
                 }
-                String base = name.substring(name.lastIndexOf('/') + 1);
                 int depth = name.length() - name.replace("/", "").length();
                 if (base.equalsIgnoreCase("patch.txt")
                         && depth < patchDepth) {
@@ -188,8 +212,6 @@ public final class PatchStore {
                     }
                     patchText = decodeTextImport(entryBytes, "patch.txt");
                     patchDepth = depth;
-                } else {
-                    packFiles.add(name);
                 }
             }
         }
@@ -347,8 +369,9 @@ public final class PatchStore {
                 int entryCount = 0;
                 while ((entry = zip.getNextEntry()) != null) {
                     if (entry.isDirectory()) continue;
-                    if (++entryCount > 512) {
-                        throw new IOException("Patch pack has too many files");
+                    if (++entryCount > 8192) {
+                        throw new IOException("Patch pack has too many files ("
+                                + entryCount + " entries, limit 8192)");
                     }
                     String entryName = entry.getName().replace('\\', '/');
                     byte[] bytes = readAll(zip, MAX_PACK_BYTES);
@@ -1107,6 +1130,16 @@ public final class PatchStore {
         String base = name.substring(name.lastIndexOf('/') + 1);
         int dot = base.lastIndexOf('.');
         return dot > 0 ? base.substring(0, dot) : base;
+    }
+
+    /** Stream past one zip entry, returning its byte count. */
+    private static long discardEntry(ZipInputStream zip)
+            throws IOException {
+        byte[] buffer = new byte[8192];
+        long total = 0;
+        int read;
+        while ((read = zip.read(buffer)) != -1) total += read;
+        return total;
     }
 
     private static byte[] readAll(InputStream input, long maxBytes)

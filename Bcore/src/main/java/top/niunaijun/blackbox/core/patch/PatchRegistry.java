@@ -49,7 +49,7 @@ public final class PatchRegistry {
             "https://patch-bundles.jmancentral.com";
     private static final String API_BASE =
             "https://patch-bundles.api.jmancentral.com";
-    private static final long MAX_BUNDLE_BYTES = 20L * 1024 * 1024;
+    private static final long MAX_BUNDLE_BYTES = 64L * 1024 * 1024;
     private static final int MAX_INDEX_BYTES = 8 * 1024 * 1024;
 
     /** One registry bundle release. */
@@ -246,7 +246,7 @@ public final class PatchRegistry {
 
     /**
      * Download the bundle from its publisher URL (https only,
-     * 20 MB cap, sha256 checked against the registry file_hash
+     * 64 MB cap, sha256 checked against the registry file_hash
      * when present) and import it for the guest through the
      * Morphe/ReVanced importer. Network call: off the main thread.
      */

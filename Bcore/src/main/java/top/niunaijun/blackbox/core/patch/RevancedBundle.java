@@ -43,6 +43,23 @@ import java.util.zip.ZipInputStream;
  */
 public final class RevancedBundle {
 
+    // Large multi-app bundles (e.g. 607 patches / 100+ apps) carry
+    // tens of thousands of .class/resource entries. Import streams
+    // the zip and keeps only metadata, an embedded patch.txt, and
+    // a bounded declarative fallback (extensions + res/assets);
+    // compiled classes and everything else are counted and
+    // discarded, never extracted. The original bundle file is
+    // stored as-is by PatchStore and is what the embedded Morphe
+    // Patcher actually runs, so nothing needed is lost by not
+    // unpacking it here. Zip-bomb guards stay: entry count and
+    // total uncompressed bytes scanned are both capped.
+    private static final int MAX_ENTRIES = 65536;
+    private static final long MAX_SCANNED_BYTES = 256L * 1024 * 1024;
+    private static final long MAX_METADATA_BYTES = 16L * 1024 * 1024;
+    private static final long MAX_ANALYSIS_DEX_BYTES = 12L * 1024 * 1024;
+    private static final int MAX_DECLARATIVE_FILES = 128;
+    private static final long MAX_DECLARATIVE_BYTES = 16L * 1024 * 1024;
+
     public static final class Converted {
         public String patchText = "";
         public String name = "";
@@ -53,6 +70,10 @@ public final class RevancedBundle {
         public final List<String> compatiblePackages = new ArrayList<>();
         public int translatedSteps;
         public int unsupportedPatches;
+        /** Entries streamed past, kept only in original bundle. */
+        public int skippedEntries;
+        /** Declarative fallback dropped (large multi-app bundle). */
+        public boolean declarativeSkipped;
         /** Per-patch unsupported explanation for the UI. */
         public String explanation = "";
         /** Fingerprint strings found in compiled patch dex. */
@@ -71,33 +92,21 @@ public final class RevancedBundle {
         if (lower.endsWith(".mpp") || lower.endsWith(".rvp")) {
             return true;
         }
-        try {
-            for (String entry : entryNames(bytes)) {
-                String base = base(entry).toLowerCase(Locale.ROOT);
-                if (isMetadataName(base)) {
+        try (ZipInputStream zip = new ZipInputStream(
+                new ByteArrayInputStream(bytes))) {
+            ZipEntry entry;
+            int count = 0;
+            while ((entry = zip.getNextEntry()) != null) {
+                if (++count > MAX_ENTRIES) break;
+                if (!entry.isDirectory() && isMetadataName(
+                        base(entry.getName().replace('\', '/'))
+                                .toLowerCase(Locale.ROOT))) {
                     return true;
                 }
             }
         } catch (IOException ignored) {
         }
         return false;
-    }
-
-    private static List<String> entryNames(byte[] bytes)
-            throws IOException {
-        List<String> names = new ArrayList<>();
-        try (ZipInputStream zip = new ZipInputStream(
-                new ByteArrayInputStream(bytes))) {
-            ZipEntry entry;
-            int count = 0;
-            while ((entry = zip.getNextEntry()) != null) {
-                if (++count > 2048) break;
-                if (!entry.isDirectory()) {
-                    names.add(entry.getName().replace('\\', '/'));
-                }
-            }
-        }
-        return names;
     }
 
     private static String base(String path) {
@@ -120,29 +129,35 @@ public final class RevancedBundle {
         List<String> resourceFiles = new ArrayList<>();
         boolean hasCompiledPatches = false;
         List<byte[]> compiledDexes = new ArrayList<>();
-        long total = 0;
+        long[] scanned = {0};
+        long analysisDexBytes = 0;
+        long declarativeBytes = 0;
+        int declarativeFiles = 0;
+        int skippedEntries = 0;
+        boolean declarativeOverflow = false;
         int count = 0;
         try (ZipInputStream zip = new ZipInputStream(
                 new ByteArrayInputStream(bytes))) {
             ZipEntry entry;
             while ((entry = zip.getNextEntry()) != null) {
                 if (entry.isDirectory()) continue;
-                if (++count > 2048) {
-                    throw new IOException("Bundle has too many files");
+                if (++count > MAX_ENTRIES) {
+                    throw new IOException("Bundle has too many files ("
+                            + count + " entries, limit " + MAX_ENTRIES
+                            + ")");
                 }
                 String name = entry.getName().replace('\\', '/');
-                byte[] data = readAll(zip);
-                total += data.length;
-                if (total > 64L * 1024 * 1024) {
-                    throw new IOException("Bundle too large unpacked");
-                }
                 String lower = name.toLowerCase(Locale.ROOT);
                 String base = base(lower);
                 if (isMetadataName(base)) {
+                    byte[] data = readCapped(zip, MAX_METADATA_BYTES,
+                            scanned);
+                    if (data == null) {
+                        skippedEntries++;
+                        continue;
+                    }
                     String json = new String(data,
                             StandardCharsets.UTF_8);
-                    // Prefer patches-list/patches.json over bundle
-                    // download metadata when both are present.
                     if (metadataJson == null
                             || base.contains("list")
                             || base.equals("patches.json")) {
@@ -151,44 +166,118 @@ public final class RevancedBundle {
                     metadataJsons.add(json);
                     out.files.put(name, data);
                 } else if (base.equals("patch.txt")) {
-                    embeddedPatchText = PatchStore.decodeTextImport(
-                            data, "patch.txt");
+                    byte[] data = readCapped(zip, 1024 * 1024, scanned);
+                    if (data != null) {
+                        embeddedPatchText =
+                                PatchStore.decodeTextImport(
+                                        data, "patch.txt");
+                    } else {
+                        skippedEntries++;
+                    }
+                } else if (base.endsWith(".class")) {
+                    // Compiled patch class: runs from the original
+                    // bundle via Morphe; never extracted.
+                    hasCompiledPatches = true;
+                    skippedEntries++;
+                    discard(zip, scanned);
+                } else if (base.matches("classes\\d*\\.dex")) {
+                    hasCompiledPatches = true;
+                    if (analysisDexBytes < MAX_ANALYSIS_DEX_BYTES) {
+                        byte[] data = readCapped(zip,
+                                MAX_ANALYSIS_DEX_BYTES
+                                        - analysisDexBytes, scanned);
+                        if (data != null) {
+                            compiledDexes.add(data);
+                            analysisDexBytes += data.length;
+                        } else {
+                            skippedEntries++;
+                        }
+                    } else {
+                        skippedEntries++;
+                        discard(zip, scanned);
+                    }
                 } else if (base.endsWith(".rve")
-                        || (lower.contains("extension")
-                                && base.endsWith(".dex"))) {
-                    // Extension dex: meant to be merged into the
-                    // guest. Keep under a stable pack name.
+                        || base.endsWith(".dex")) {
+                    // Extension dex (declarative fallback only).
+                    if (declarativeOverflow
+                            || declarativeFiles
+                                    >= MAX_DECLARATIVE_FILES) {
+                        declarativeOverflow = true;
+                        skippedEntries++;
+                        discard(zip, scanned);
+                        continue;
+                    }
+                    byte[] data = readCapped(zip,
+                            MAX_DECLARATIVE_BYTES - declarativeBytes,
+                            scanned);
+                    if (data == null) {
+                        declarativeOverflow = true;
+                        skippedEntries++;
+                        continue;
+                    }
                     String stored = "extensions/" + base(name);
                     if (!stored.endsWith(".dex")) stored += ".dex";
                     out.files.put(stored, data);
                     extensionDexes.add(stored);
+                    declarativeFiles++;
+                    declarativeBytes += data.length;
                 } else if (lower.startsWith("res/")
                         || lower.startsWith("assets/")
                         || lower.contains("/res/")
                         || lower.contains("/assets/")) {
+                    if (declarativeOverflow
+                            || declarativeFiles
+                                    >= MAX_DECLARATIVE_FILES) {
+                        declarativeOverflow = true;
+                        skippedEntries++;
+                        discard(zip, scanned);
+                        continue;
+                    }
+                    byte[] data = readCapped(zip,
+                            MAX_DECLARATIVE_BYTES - declarativeBytes,
+                            scanned);
+                    if (data == null) {
+                        declarativeOverflow = true;
+                        skippedEntries++;
+                        continue;
+                    }
                     String target = lower.contains("/res/")
                             ? name.substring(lower.indexOf("/res/") + 1)
                             : lower.contains("/assets/")
                                     ? name.substring(
-                                            lower.indexOf("/assets/") + 1)
+                                            lower.indexOf("/assets/")
+                                                    + 1)
                                     : name;
                     out.files.put(target, data);
                     resourceFiles.add(target);
-                } else if (base.matches("classes\\d*\\.dex")
-                        || base.endsWith(".class")) {
-                    hasCompiledPatches = true;
-                    if (base.endsWith(".dex")) compiledDexes.add(data);
-                    // Keep for inspection; never executed.
-                    out.files.put("bundle/" + name, data);
-                } else if (base.endsWith(".dex")) {
-                    String stored = "extensions/" + base(name);
-                    out.files.put(stored, data);
-                    extensionDexes.add(stored);
+                    declarativeFiles++;
+                    declarativeBytes += data.length;
                 } else {
-                    out.files.put(name, data);
+                    // Unknown entry: original bundle keeps it.
+                    skippedEntries++;
+                    discard(zip, scanned);
+                }
+                if (scanned[0] > MAX_SCANNED_BYTES) {
+                    throw new IOException("Bundle too large unpacked ("
+                            + (scanned[0] / (1024 * 1024))
+                            + " MB scanned, limit "
+                            + (MAX_SCANNED_BYTES / (1024 * 1024))
+                            + " MB)");
                 }
             }
         }
+        if (declarativeOverflow) {
+            // A partial declarative fallback from a huge multi-app
+            // bundle would inject other apps' extensions/resources
+            // into this guest if Morphe failed. Drop it whole; the
+            // compiled patches run from the original bundle.
+            for (String dex : extensionDexes) out.files.remove(dex);
+            for (String res : resourceFiles) out.files.remove(res);
+            extensionDexes.clear();
+            resourceFiles.clear();
+        }
+        out.skippedEntries = skippedEntries;
+        out.declarativeSkipped = declarativeOverflow;
 
         for (String json : metadataJsons) {
             parseMetadata(json, out);
@@ -218,6 +307,18 @@ public final class RevancedBundle {
         text.append("# Imported ").append(bundleKind)
                 .append(" bundle by LainPatch engine v")
                 .append(DexOverlayBuilder.ENGINE_VERSION).append('\n');
+        if (out.skippedEntries > 0) {
+            text.append("# ").append(out.skippedEntries)
+                    .append(" bundle entr(ies) not extracted; ")
+                    .append("compiled patches run from the stored ")
+                    .append("original bundle file.\n");
+        }
+        if (out.declarativeSkipped) {
+            text.append("# Declarative extension/resource fallback ")
+                    .append("skipped: large multi-app bundle, ")
+                    .append("injecting every app's files into this ")
+                    .append("guest would be wrong.\n");
+        }
         if (!out.compatiblePackages.isEmpty()) {
             text.append("# Compatible packages: ")
                     .append(String.join(", ", out.compatiblePackages))
@@ -455,17 +556,46 @@ public final class RevancedBundle {
         return dot > 0 ? base.substring(0, dot) : base;
     }
 
-    private static byte[] readAll(ZipInputStream zip) throws IOException {
+    /**
+     * Read one entry keeping at most {@code cap} bytes; returns
+     * null (entry fully discarded) when it is larger. Every byte
+     * read counts toward the scanned total for the zip-bomb cap.
+     */
+    private static byte[] readCapped(ZipInputStream zip, long cap,
+                                     long[] scanned)
+            throws IOException {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] buffer = new byte[8192];
+        boolean over = cap <= 0;
+        int read;
+        while ((read = zip.read(buffer)) != -1) {
+            scanned[0] += read;
+            if (scanned[0] > MAX_SCANNED_BYTES) {
+                throw new IOException("Bundle too large unpacked");
+            }
+            if (!over) {
+                if (out.size() + read > cap) {
+                    over = true;
+                    out = null;
+                } else {
+                    out.write(buffer, 0, read);
+                }
+            }
+        }
+        return over ? null : out.toByteArray();
+    }
+
+    /** Stream past one entry without keeping it. */
+    private static void discard(ZipInputStream zip, long[] scanned)
+            throws IOException {
         byte[] buffer = new byte[8192];
         int read;
         while ((read = zip.read(buffer)) != -1) {
-            out.write(buffer, 0, read);
-            if (out.size() > 64L * 1024 * 1024) {
-                throw new IOException("Bundle entry too large");
+            scanned[0] += read;
+            if (scanned[0] > MAX_SCANNED_BYTES) {
+                throw new IOException("Bundle too large unpacked");
             }
         }
-        return out.toByteArray();
     }
 
     // ---- Metadata (tolerant JSON extraction) --------------------
