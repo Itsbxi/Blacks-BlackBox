@@ -107,9 +107,111 @@ object MorphePatcherRunner : MorpheBridge.Runner {
                 name = patch.name ?: ""
                 description = patch.description ?: ""
                 defaultEnabled = patch.default
+                compatiblePackages.addAll(
+                    compatiblePackagesOf(patch)
+                )
             }
         }.filter { it.name.isNotEmpty() }
             .sortedBy { it.name.lowercase() }
+    }
+
+    /**
+     * Packages a patch declares compatibility with, read
+     * reflectively (API shape varies by Morphe version:
+     * getCompatibility() -> iterable of Compatibility
+     * (packageName, targets), or getCompatiblePackages() ->
+     * map/iterable). Empty = universal patch. Multi-app
+     * bundles (e.g. 77 patches for 25 apps) rely on this to
+     * show/select only the guest app's patches.
+     */
+    internal fun compatiblePackagesOf(patch: Patch): List<String> {
+        val out = LinkedHashSet<String>()
+        for (methodName in listOf(
+            "getCompatibility", "getCompatiblePackages"
+        )) {
+            try {
+                val method = patch.javaClass.methods.firstOrNull {
+                    it.name == methodName && it.parameterCount == 0
+                } ?: continue
+                collectPackageNames(method.invoke(patch), out, 0)
+                if (out.isNotEmpty()) break
+            } catch (t: Throwable) {
+                // Try the next shape; empty = universal.
+            }
+        }
+        return out.toList()
+    }
+
+    private val packageNamePattern = Regex(
+        "packageName=([A-Za-z][A-Za-z0-9_]*(?:\\.[A-Za-z0-9_]+)+)"
+    )
+
+    private fun collectPackageNames(
+        value: Any?, out: MutableSet<String>, depth: Int
+    ) {
+        if (value == null || depth > 4) return
+        when (value) {
+            is Map<*, *> -> {
+                for ((key, v) in value) {
+                    if (key is String && key.contains('.')) {
+                        out.add(key)
+                    }
+                    collectPackageNames(v, out, depth + 1)
+                }
+            }
+            is Iterable<*> -> value.forEach {
+                collectPackageNames(it, out, depth + 1)
+            }
+            is Array<*> -> value.forEach {
+                collectPackageNames(it, out, depth + 1)
+            }
+            is String -> if (value.contains('.')) out.add(value)
+            else -> {
+                // Compatibility object: getPackageName() / field,
+                // else its toString (packageName=..., targets=...).
+                var found = false
+                try {
+                    val getter = value.javaClass.methods
+                        .firstOrNull {
+                            it.name == "getPackageName" &&
+                                it.parameterCount == 0
+                        }
+                    val pkg = getter?.invoke(value) as? String
+                    if (!pkg.isNullOrEmpty()) {
+                        out.add(pkg); found = true
+                    }
+                } catch (t: Throwable) {
+                }
+                if (!found) {
+                    packageNamePattern.findAll(value.toString())
+                        .forEach { out.add(it.groupValues[1]) }
+                }
+            }
+        }
+    }
+
+    /** True when [patch] may run on [guestPackage]. */
+    internal fun isCompatible(
+        patch: Patch, guestPackage: String?
+    ): Boolean {
+        if (guestPackage.isNullOrEmpty()) return true
+        val compat = compatiblePackagesOf(patch)
+        return compat.isEmpty() || guestPackage in compat
+    }
+
+    /** Guest package from its APK manifest (base.apk in a dir). */
+    private fun guestPackageOf(guestApk: File): String? = try {
+        val apk = if (guestApk.isDirectory) {
+            File(guestApk, "base.apk")
+        } else {
+            guestApk
+        }
+        @Suppress("DEPRECATION")
+        App.getContext().packageManager
+            .getPackageArchiveInfo(apk.absolutePath, 0)
+            ?.packageName
+    } catch (t: Throwable) {
+        null
     }
 
     /**
@@ -461,15 +563,47 @@ object MorphePatcherRunner : MorpheBridge.Runner {
         val declaredCount = all.size
         fun norm(name: String?) = name.orEmpty().lowercase()
             .replace(Regex("[^a-z0-9]"), "")
+        // Multi-app bundle: only patches compatible with this
+        // guest (or universal) may be shown/selected/run.
+        // Duplicate names for different apps ("Remove ads" x4)
+        // resolve to this guest's copy only.
+        val guestPackage = guestPackageOf(guestApk)
+        val compatible = all.filter {
+            isCompatible(it, guestPackage)
+        }.toSet()
+        if (guestPackage != null &&
+            compatible.size < declaredCount
+        ) {
+            listener.log(
+                "Morphe: bundle has $declaredCount patch(es) " +
+                    "for multiple apps; showing/selecting only " +
+                    "${compatible.size} for $guestPackage " +
+                    "(${declaredCount - compatible.size} for " +
+                    "other apps hidden)"
+            )
+        }
+        val pool = compatible.ifEmpty { all }
         val picked = if (selectedPatches.isNullOrEmpty()) {
-            all.filter { it.default }.toSet()
-                .ifEmpty { all }
+            pool.filter { it.default }.toSet()
+                .ifEmpty { pool }
         } else {
             // Names may come from dex class-name derivation
             // ("Hide ads") vs the loader's real name ("Hide Ads"):
             // match normalized so selection still works.
             val wanted = selectedPatches.map { norm(it) }.toSet()
-            all.filter { norm(it.name) in wanted }.toSet()
+            val matched = pool.filter {
+                norm(it.name) in wanted
+            }.toSet()
+            val dropped = selectedPatches.filter { name ->
+                matched.none { norm(it.name) == norm(name) }
+            }
+            if (dropped.isNotEmpty()) {
+                listener.log(
+                    "Morphe: ignoring selected patch(es) not " +
+                        "for $guestPackage: $dropped"
+                )
+            }
+            matched
         }
         // Expand dependencies explicitly (extension, settings
         // defaults, ...): a manually picked patch whose dependency
@@ -481,7 +615,7 @@ object MorphePatcherRunner : MorpheBridge.Runner {
         // is default-on but NOT a dependency of the feature
         // patches: picking patches by hand without it silently
         // drops the settings page. Say so in the log.
-        val settingsPatch = all.firstOrNull {
+        val settingsPatch = pool.firstOrNull {
             norm(it.name) == "settings"
         }
         if (settingsPatch != null && settingsPatch !in selected) {
@@ -492,7 +626,7 @@ object MorphePatcherRunner : MorpheBridge.Runner {
                     "to use bundle defaults."
             )
         }
-        logCompatibleTargets(all, listener)
+        logCompatibleTargets(pool, listener)
         if (selected.isEmpty()) {
             throw IllegalStateException(
                 "No selected patches found in ${bundle.name} " +
@@ -716,8 +850,8 @@ object MorphePatcherRunner : MorpheBridge.Runner {
                     text != "[]"
                 ) {
                     targets.add(
-                        if (text.length > 200) {
-                            text.substring(0, 200) + "…"
+                        if (text.length > 160) {
+                            text.substring(0, 160) + "…"
                         } else {
                             text
                         }

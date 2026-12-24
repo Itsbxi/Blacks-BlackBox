@@ -39,6 +39,7 @@ import androidx.core.content.FileProvider
 import top.niunaijun.blackbox.BlackBoxCore
 import top.niunaijun.blackbox.core.patch.EngineScript
 import top.niunaijun.blackbox.core.patch.LogCollector
+import top.niunaijun.blackbox.core.patch.MorpheBridge
 import top.niunaijun.blackbox.core.patch.PatchEngineUpdater
 import top.niunaijun.blackbox.core.patch.PatchRegistry
 import top.niunaijun.blackbox.core.patch.PatchStore
@@ -163,7 +164,11 @@ class PatchManagerActivity : BaseActivity() {
     private class LoadedPatch(
         val info: PatchStore.PatchInfo,
         val previewLines: List<String>,
-        val addFileOptions: List<AddFileOption>
+        val addFileOptions: List<AddFileOption>,
+        /** Morphe patches for THIS guest only (multi-app bundles
+         *  hide other apps' patches); null = no bundle info. */
+        val visibleMorphePatches: List<String>? = null,
+        val hiddenMorpheCount: Int = 0
     )
 
     /**
@@ -416,31 +421,61 @@ class PatchManagerActivity : BaseActivity() {
             // re-read so the row shows the repaired state.
             var info = PatchStore.list(userId, packageName)
                 .firstOrNull { it.id == listed.id } ?: listed
-            // Real compiled-patch names from the Morphe loader
-            // (bundle metadata often has none inside the .mpp).
+            // Real compiled patches from the Morphe loader
+            // (bundle metadata often has none inside the .mpp),
+            // with per-patch compatible packages. Multi-app
+            // bundles: show/select only this guest's patches
+            // (plus universal ones); other apps' are hidden.
             val bundle = PatchStore.bundleFile(info)
+            var visibleMorphe: List<String>? = null
+            var hiddenMorphe = 0
             if (bundle != null) {
                 try {
                     // Heavy (dex classloading): cache per bundle
                     // file version, never reload on every refresh.
                     val cacheKey = bundle.absolutePath + ":" +
                         bundle.length() + ":" + bundle.lastModified()
-                    val realNames = synchronized(morpheNameCache) {
+                    val patchInfos = synchronized(morpheNameCache) {
                         morpheNameCache[cacheKey]
-                    } ?: MorphePatcherRunner.loadPatchNames(bundle)
-                        .also { names ->
+                    } ?: MorphePatcherRunner.listPatches(bundle)
+                        .also { infos ->
                             synchronized(morpheNameCache) {
                                 if (morpheNameCache.size > 16) {
                                     morpheNameCache.clear()
                                 }
-                                morpheNameCache[cacheKey] = names
+                                morpheNameCache[cacheKey] = infos
                             }
                         }
+                    val realNames = patchInfos.map { it.name }
                     if (realNames.isNotEmpty() &&
                         realNames != info.declaredPatches
                     ) {
                         PatchStore.setDeclaredPatches(
                             info.dir, realNames
+                        )
+                        info = PatchStore.list(userId, packageName)
+                            .firstOrNull { it.id == listed.id }
+                            ?: info
+                    }
+                    val forGuest = patchInfos.filter {
+                        it.compatiblePackages.isEmpty() ||
+                            packageName in it.compatiblePackages
+                    }
+                    // Duplicate names across apps collapse to
+                    // this guest's copy for display/selection.
+                    visibleMorphe = forGuest.map { it.name }
+                        .distinct()
+                    hiddenMorphe =
+                        patchInfos.size - forGuest.size
+                    // Prune stale selections for other apps so
+                    // they can never run on this guest.
+                    val visibleNames = visibleMorphe.orEmpty()
+                    val pruned = info.selectedPatches.filter {
+                        it in visibleNames
+                    }
+                    if (pruned.size != info.selectedPatches.size) {
+                        PatchStore.setSelectedPatches(
+                            info.dir, pruned
                         )
                         info = PatchStore.list(userId, packageName)
                             .firstOrNull { it.id == listed.id }
@@ -453,7 +488,9 @@ class PatchManagerActivity : BaseActivity() {
             LoadedPatch(
                 info,
                 lines.filter { !it.startsWith(ADD_FILE_PREFIX) },
-                lines.mapNotNull { parseAddFileOption(it) }
+                lines.mapNotNull { parseAddFileOption(it) },
+                visibleMorphe,
+                hiddenMorphe
             )
           } catch (t: Throwable) {
             // One broken/heavy patch must not crash the screen.
@@ -1470,14 +1507,32 @@ class PatchManagerActivity : BaseActivity() {
 
         // Morphe/ReVanced bundle: compiled-patch selection.
         // Empty selection = bundle defaults (runner decides).
+        // Multi-app bundles show only this guest's patches.
+        val morpheVisible = loaded.visibleMorphePatches
+            ?: info.declaredPatches
         if (info.bundleFile.isNotEmpty() &&
             info.declaredPatches.isNotEmpty()
         ) {
             row.addView(textView(
-                "Compiled patches (embedded Morphe Patcher; " +
-                    "none checked = bundle defaults):",
+                "Compiled patches for $appName " +
+                    "(${morpheVisible.size} of " +
+                    "${info.declaredPatches.size}" +
+                    (if (loaded.hiddenMorpheCount > 0) {
+                        "; ${loaded.hiddenMorpheCount} for " +
+                            "other apps hidden"
+                    } else {
+                        ""
+                    }) +
+                    "; none checked = bundle defaults):",
                 13f, bottomPad = 2, startPad = 8, bold = true
             ))
+            if (morpheVisible.isEmpty()) {
+                row.addView(textView(
+                    "No patches in this bundle are for " +
+                        "$packageName.",
+                    12f, bottomPad = 6, startPad = 8
+                ))
+            }
             row.addView(textView(
                 "For the in-app settings page (e.g. Metra " +
                     "settings inside TikTok), the bundle's " +
@@ -1489,7 +1544,7 @@ class PatchManagerActivity : BaseActivity() {
                 12f, bottomPad = 6, startPad = 8
             ))
             val selected = info.selectedPatches.toMutableSet()
-            for (patchName in info.declaredPatches) {
+            for (patchName in morpheVisible) {
                 row.addView(CheckBox(this).apply {
                     text = if (patchName.equals(
                             "Settings", ignoreCase = true
@@ -1648,9 +1703,9 @@ class PatchManagerActivity : BaseActivity() {
         /** Display cap for the apply/overlay log (tail kept). */
         private const val MAX_LOG_CHARS = 64 * 1024
 
-        /** Bundle path+size+mtime -> Morphe patch names. */
+        /** Bundle path+size+mtime -> Morphe patches+compat. */
         private val morpheNameCache =
-            HashMap<String, List<String>>()
+            HashMap<String, List<MorpheBridge.PatchInfo>>()
 
         // Translucent neutrals that read on light and dark themes.
         private const val DIVIDER_COLOR = 0xFF3A3F47.toInt()

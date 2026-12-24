@@ -592,6 +592,23 @@ public class BActivityThread extends IBActivityThread.Stub {
             // nothing (native <clinit> still missing, plain fallback).
             if (isToolGuestPackage(packageName)) {
                 try {
+                    // Native protect code reads identity from the
+                    // context / LoadedApk (package name, code path)
+                    // during JNI_OnLoad and refuses RegisterNatives
+                    // when it still sees the host. Present the
+                    // guest identity before factory + preload.
+                    try {
+                        BRContextImpl.get(packageContext)
+                                ._set_mBasePackageName(packageName);
+                    } catch (Throwable ignored) {
+                    }
+                    try {
+                        top.niunaijun.blackbox.utils.Reflector
+                                .with(loadedApk)
+                                .field("mPackageName")
+                                .set(packageName);
+                    } catch (Throwable ignored) {
+                    }
                     ClassLoader guestCl = BRLoadedApk.get(loadedApk).getClassLoader();
                     Object factory = null;
                     try {
@@ -931,8 +948,26 @@ public class BActivityThread extends IBActivityThread.Stub {
         }
         // A few passes so inter-library dependencies resolve in any order.
         java.util.List<java.io.File> pending = new java.util.ArrayList<>();
+        boolean isMt = info.packageName != null
+                && info.packageName.startsWith("bin.mt.plus");
         for (java.io.File f : libs) {
-            if (f.isFile() && f.getName().endsWith(".so")) pending.add(f);
+            if (!f.isFile() || !f.getName().endsWith(".so")) continue;
+            String n = f.getName().toLowerCase();
+            // MT: preload ONLY the registration libs
+            // (libmtprotect + libmt*). Its hook/lsplant/umeng/
+            // gif/term libs are loaded by MT itself after
+            // protect init in attachBaseContext; loading them
+            // first (build-115/116) hooks RegisterNatives and
+            // the Application <clinit> native stays missing.
+            if (isMt && !(n.contains("protect")
+                    || n.startsWith("libmt"))) {
+                Slog.d(TAG, "Tool guest " + info.packageName
+                        + " skipping preload (guest loads it) "
+                        + f.getName());
+                continue;
+            }
+            if (n.contains("lsplant")) continue;
+            pending.add(f);
         }
         for (int pass = 0; pass < 3 && !pending.isEmpty(); pass++) {
             java.util.Iterator<java.io.File> it = pending.iterator();

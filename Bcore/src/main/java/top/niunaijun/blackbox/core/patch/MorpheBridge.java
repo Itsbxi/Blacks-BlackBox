@@ -40,6 +40,15 @@ public final class MorpheBridge {
         public String name = "";
         public String description = "";
         public boolean defaultEnabled;
+        /**
+         * Packages this patch is compatible with. Empty =
+         * universal (applies to any guest). Multi-app bundles
+         * declare patches for many apps; the Patch screen and
+         * the runner show/select only patches whose list is
+         * empty or contains the guest being patched.
+         */
+        public final List<String> compatiblePackages =
+                new ArrayList<>();
     }
 
     /** Outputs of a patcher run, already written to disk. */
