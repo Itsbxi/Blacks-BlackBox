@@ -99,7 +99,7 @@ public final class RevancedBundle {
             while ((entry = zip.getNextEntry()) != null) {
                 if (++count > MAX_ENTRIES) break;
                 if (!entry.isDirectory() && isMetadataName(
-                        base(entry.getName().replace('\', '/'))
+                        base(entry.getName().replace('\\', '/'))
                                 .toLowerCase(Locale.ROOT))) {
                     return true;
                 }
