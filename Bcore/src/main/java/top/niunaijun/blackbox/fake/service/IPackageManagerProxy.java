@@ -1029,7 +1029,8 @@ public class IPackageManagerProxy extends BinderInvocationStub {
         if (permission.equals(android.Manifest.permission.READ_EXTERNAL_STORAGE)
                 || permission.equals(android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
                 || permission.equals("android.permission.MANAGE_EXTERNAL_STORAGE")
-                || permission.equals("android.permission.QUERY_ALL_PACKAGES")) {
+                || permission.equals("android.permission.QUERY_ALL_PACKAGES")
+                || permission.equals("android.permission.REQUEST_INSTALL_PACKAGES")) {
             return true;
         }
         

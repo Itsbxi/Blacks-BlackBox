@@ -30,6 +30,7 @@ import com.onebitmonochrome.blacksbbox.util.toast
 import com.onebitmonochrome.blacksbbox.view.apps.AppsFragment
 import com.onebitmonochrome.blacksbbox.view.base.LoadingActivity
 import com.onebitmonochrome.blacksbbox.view.fake.FakeManagerActivity
+import com.onebitmonochrome.blacksbbox.view.files.FileManagerActivity
 import com.onebitmonochrome.blacksbbox.view.gallery.BlackBoxGalleryActivity
 import com.onebitmonochrome.blacksbbox.view.list.ListActivity
 import com.onebitmonochrome.blacksbbox.view.spoof.DeviceSpoofingActivity
@@ -611,6 +612,7 @@ class MainActivity : LoadingActivity() {
                 R.id.blackbox_gallery -> {
                     BlackBoxGalleryActivity.start(this, currentUser)
                 }
+                R.id.file_manager -> { FileManagerActivity.start(this, currentUser) }
                 R.id.toki_features -> {
                     TokiActivity.start(this, currentUser)
                 }
