@@ -426,6 +426,22 @@ public class BActivityThread extends IBActivityThread.Stub {
 
         try {
             top.niunaijun.blackbox.utils.Reflector.with(loadedApk).field("mClassLoader").set(null);
+            // Factory may have been created during createPackageContext
+            // with the pre-swap classloader; its loadLibrary/RegisterNatives
+            // would then bind to that loader's copies of guest classes,
+            // while Application/activity load via the new guest loader
+            // (MT Manager native <clinit> missing despite preload).
+            // Force recreation from virtual ApplicationInfo + guest loader.
+            try {
+                top.niunaijun.blackbox.utils.Reflector.with(loadedApk)
+                        .field("mAppComponentFactory").set(null);
+            } catch (Throwable ignored) {
+            }
+            try {
+                top.niunaijun.blackbox.utils.Reflector.with(loadedApk)
+                        .field("mApplication").set(null);
+            } catch (Throwable ignored) {
+            }
         } catch (Throwable t) {
             Slog.w(TAG, "Failed to reset LoadedApk.mClassLoader: " + t.getMessage());
         }
@@ -483,24 +499,6 @@ public class BActivityThread extends IBActivityThread.Stub {
             injectDisguisedDexLibraries(guestCl, applicationInfo, packageContext);
         } catch (Throwable t) {
             Slog.w(TAG, "Disguised-dex injection failed for " + packageName, t);
-        }
-
-        // MT Manager compat: its launcher activity's <clinit> calls a
-        // native method directly (UnsatisfiedLinkError: No
-        // implementation found for void l....(int) at
-        // AppComponentFactory.instantiateActivity), i.e. it expects
-        // its native library to already be loaded before the activity
-        // class initializes. Normally its Application/factory loads
-        // it, but in the virtual process that load either never runs
-        // or resolves against the wrong nativeLibraryDir, so MT died
-        // on every launch. Preload the guest's .so files into the
-        // guest classloader (extracting from base/splits first if the
-        // lib dir is empty) for known file-manager/tool guests.
-        try {
-            ClassLoader guestCl = BRLoadedApk.get(loadedApk).getClassLoader();
-            preloadToolGuestNativeLibs(guestCl, applicationInfo);
-        } catch (Throwable t) {
-            Slog.w(TAG, "Tool guest native preload failed for " + packageName, t);
         }
 
         // LainPatch phase 2 (dex overlay): prepend patched-class dex
@@ -585,6 +583,43 @@ public class BActivityThread extends IBActivityThread.Stub {
         Application application;
         try {
             onBeforeCreateApplication(packageName, processName, packageContext);
+            // Tool guests (MT Manager): instantiate the guest
+            // AppComponentFactory with the guest classloader and preload
+            // native libs only now -- after boundApplication identity,
+            // VirtualRuntime and IOCore are set to the guest, so
+            // JNI_OnLoad/RegisterNatives sees guest package/process and
+            // binds to this loader's classes. Earlier preload registered
+            // nothing (native <clinit> still missing, plain fallback).
+            if (isToolGuestPackage(packageName)) {
+                try {
+                    ClassLoader guestCl = BRLoadedApk.get(loadedApk).getClassLoader();
+                    Object factory = null;
+                    try {
+                        java.lang.reflect.Method getAppFactory = loadedApk.getClass()
+                                .getDeclaredMethod("getAppFactory");
+                        getAppFactory.setAccessible(true);
+                        factory = getAppFactory.invoke(loadedApk);
+                    } catch (Throwable t) {
+                        Slog.w(TAG, "getAppFactory failed for " + packageName + ": " + t);
+                    }
+                    Slog.d(TAG, "Tool guest factory pkg=" + packageName
+                            + " factory=" + (factory != null ? factory.getClass().getName() : "null")
+                            + " factoryCl=" + (factory != null
+                                    ? System.identityHashCode(factory.getClass().getClassLoader()) : 0)
+                            + " guestCl=" + System.identityHashCode(guestCl)
+                            + " sameCl=" + (factory != null
+                                    && factory.getClass().getClassLoader() == guestCl));
+                    preloadToolGuestNativeLibs(guestCl, applicationInfo);
+                    ClassLoader clAfter = BRLoadedApk.get(loadedApk).getClassLoader();
+                    if (clAfter != guestCl) {
+                        Slog.w(TAG, "Guest classloader changed during preload for "
+                                + packageName + "; preloading into new loader");
+                        preloadToolGuestNativeLibs(clAfter, applicationInfo);
+                    }
+                } catch (Throwable t) {
+                    Slog.w(TAG, "Tool guest factory/preload failed for " + packageName, t);
+                }
+            }
             
             
             try {
@@ -636,6 +671,55 @@ public class BActivityThread extends IBActivityThread.Stub {
                             ? "  <-- MISMATCH (plain/fallback Application; "
                                     + "guest attachBaseContext dex loading "
                                     + "will not run)" : ""));
+            if (applicationInfo.className != null
+                    && !applicationInfo.className.equals(application.getClass().getName())
+                    && isToolGuestPackage(packageName)) {
+                // Plain fallback means guest attachBaseContext (dex/native
+                // init) never ran. Retry through the guest factory directly
+                // now that libs are preloaded into the guest loader.
+                try {
+                    ClassLoader guestCl = BRLoadedApk.get(loadedApk).getClassLoader();
+                    Object factory = null;
+                    try {
+                        java.lang.reflect.Method getAppFactory = loadedApk.getClass()
+                                .getDeclaredMethod("getAppFactory");
+                        getAppFactory.setAccessible(true);
+                        factory = getAppFactory.invoke(loadedApk);
+                    } catch (Throwable ignored) {
+                    }
+                    Application guestApp = null;
+                    if (factory instanceof android.app.AppComponentFactory) {
+                        guestApp = ((android.app.AppComponentFactory) factory)
+                                .instantiateApplication(guestCl, applicationInfo.className);
+                    }
+                    if (guestApp == null) {
+                        guestApp = (Application) Class.forName(
+                                applicationInfo.className, true, guestCl).newInstance();
+                    }
+                    if (guestApp != null
+                            && applicationInfo.className.equals(guestApp.getClass().getName())) {
+                        try {
+                            java.lang.reflect.Method attach = Application.class
+                                    .getDeclaredMethod("attach", Context.class);
+                            attach.setAccessible(true);
+                            attach.invoke(guestApp, packageContext);
+                        } catch (Throwable t) {
+                            Slog.w(TAG, "Guest Application attach: " + t);
+                        }
+                        try {
+                            top.niunaijun.blackbox.utils.Reflector.with(loadedApk)
+                                    .field("mApplication").set(guestApp);
+                        } catch (Throwable ignored) {
+                        }
+                        application = guestApp;
+                        Slog.d(TAG, "Tool guest Application recovered via factory for "
+                                + packageName);
+                    }
+                } catch (Throwable t) {
+                    Slog.w(TAG, "Tool guest Application factory retry failed for "
+                            + packageName, t);
+                }
+            }
             mInitialApplication = application;
             BRActivityThread.get(BlackBoxCore.mainThread())._set_mInitialApplication(mInitialApplication);
             ContextCompat.fix((Context) BRActivityThread.get(BlackBoxCore.mainThread()).getSystemContext());
@@ -758,6 +842,15 @@ public class BActivityThread extends IBActivityThread.Stub {
                 || "com.folderv.file".equals(packageName);
     }
 
+    private static int toolLibPriority(String name) {
+        if (name == null) return 50;
+        String n = name.toLowerCase();
+        if (n.contains("protect")) return 0;
+        if (n.startsWith("libmt")) return 1;
+        if (n.contains("hook") || n.contains("lsplant")) return 90;
+        return 50;
+    }
+
     private static void preloadToolGuestNativeLibs(ClassLoader guestCl,
                                                    ApplicationInfo info) {
         if (guestCl == null || info == null || !isToolGuestPackage(info.packageName)) {
@@ -810,7 +903,15 @@ public class BActivityThread extends IBActivityThread.Stub {
                     + " has no native libs in " + info.nativeLibraryDir);
             return;
         }
-        java.util.Arrays.sort(libs, (a, b) -> a.getName().compareTo(b.getName()));
+        // Registration libs first (MT protect/mt*), hook libs last:
+        // alphabetical loaded libhook/liblsplant before libmtprotect,
+        // so protect's RegisterNatives could be skipped/hooked.
+        java.util.Arrays.sort(libs, (a, b) -> {
+            int pa = toolLibPriority(a.getName());
+            int pb = toolLibPriority(b.getName());
+            return pa != pb ? Integer.compare(pa, pb)
+                    : a.getName().compareTo(b.getName());
+        });
         // Load into the *guest* classloader so native methods on guest
         // classes resolve. Runtime.loadLibrary0(ClassLoader, String)
         // is hidden; fall back to load0 / System.load by path.
