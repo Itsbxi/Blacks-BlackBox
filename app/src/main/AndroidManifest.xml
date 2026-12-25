@@ -82,6 +82,7 @@
         <activity android:name=".view.patch.PatchManagerActivity" />
         <activity android:name=".view.patch.EngineEditorActivity" />
         <activity android:name=".view.patch.DiscoveryActivity" />
+        <activity android:name=".view.patch.PatchesManagerActivity" android:exported="false" android:label="Patches Manager" />
         <!-- Dedicated process for Morphe overlay builds: fresh
              largeHeap, isolated from UI/guest heap, killed after
              each run so retained dex classes are freed. -->

@@ -20,6 +20,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Properties;
+import java.security.MessageDigest;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
@@ -72,6 +73,11 @@ public final class PatchStore {
         public String repairStatus = "";
         /** True when patch.txt was quarantined; user must re-import. */
         public boolean needsReimport;
+        /** Packages this patch/bundle applies to; empty = universal. */
+        public final List<String> compatiblePackages = new ArrayList<>();
+        /** Central library id this per-app copy came from, or "". */
+        public String libraryId = "";
+        public long sizeBytes;
     }
 
 
@@ -301,6 +307,17 @@ public final class PatchStore {
         info.errorCount = parseInt(props.getProperty("errorCount"), 0);
         info.importedAt = parseLong(props.getProperty("importedAt"), 0L);
         info.bundleFile = props.getProperty("bundleFile", "");
+        info.libraryId = props.getProperty("libraryId", "");
+        for (String pkg : props.getProperty("compatiblePackages", "")
+                .split("\n")) {
+            if (!pkg.trim().isEmpty()) info.compatiblePackages.add(pkg.trim());
+        }
+        if (info.compatiblePackages.isEmpty()
+                && !info.targetPackage.isEmpty()
+                && !"*".equals(info.targetPackage)) {
+            info.compatiblePackages.add(info.targetPackage);
+        }
+        info.sizeBytes = dirSize(patchDir);
         info.repairStatus = props.getProperty("repairStatus", "");
         info.needsReimport = Boolean.parseBoolean(
                 props.getProperty("needsReimport", "false"));
@@ -413,7 +430,8 @@ public final class PatchStore {
                     + "(binary content)");
         }
         LainPatch parsed = LainPatch.parse(patchText);
-        if (!parsed.targetsPackage(packageName)) {
+        if (packageName != null && !packageName.isEmpty()
+                && !parsed.targetsPackage(packageName)) {
             throw new IOException("Patch targets " + parsed.targetPackage
                     + ", not " + packageName);
         }
@@ -455,6 +473,11 @@ public final class PatchStore {
         props.setProperty("description", parsed.description);
         props.setProperty("version", parsed.version);
         props.setProperty("targetPackage", parsed.targetPackage);
+        props.setProperty("compatiblePackages",
+                parsed.targetPackage == null
+                        || parsed.targetPackage.isEmpty()
+                        || "*".equals(parsed.targetPackage)
+                        ? "" : parsed.targetPackage);
         props.setProperty("sourceName", sourceName == null ? "" : sourceName);
         props.setProperty("enabled", "true");
         props.setProperty("ruleCount", String.valueOf(parsed.rules.size()));
@@ -477,6 +500,8 @@ public final class PatchStore {
         for (PatchNeeds.Need need : needs) {
             Log.i(TAG, "  " + need.line());
         }
+        PatchInfo imported = readInfo(dir);
+        syncToLibrary(imported, packageName);
         return readInfo(dir);
     }
 
@@ -536,6 +561,8 @@ public final class PatchStore {
         props.setProperty("targetPackage",
                 converted.compatiblePackages.contains(packageName)
                         ? packageName : "");
+        props.setProperty("compatiblePackages",
+                String.join("\n", converted.compatiblePackages));
         props.setProperty("sourceName",
                 sourceName == null ? "" : sourceName);
         props.setProperty("enabled", "true");
@@ -558,6 +585,8 @@ public final class PatchStore {
                 + converted.patches + ", "
                 + converted.translatedSteps + " translated step(s), "
                 + converted.unsupportedPatches + " unsupported");
+        PatchInfo imported = readInfo(dir);
+        syncToLibrary(imported, packageName);
         return readInfo(dir);
     }
 
@@ -773,6 +802,17 @@ public final class PatchStore {
         }
         if (info.bundleFile == null || info.bundleFile.isEmpty()) {
             info.bundleFile = props.getProperty("bundleFile", "");
+        info.libraryId = props.getProperty("libraryId", "");
+        for (String pkg : props.getProperty("compatiblePackages", "")
+                .split("\n")) {
+            if (!pkg.trim().isEmpty()) info.compatiblePackages.add(pkg.trim());
+        }
+        if (info.compatiblePackages.isEmpty()
+                && !info.targetPackage.isEmpty()
+                && !"*".equals(info.targetPackage)) {
+            info.compatiblePackages.add(info.targetPackage);
+        }
+        info.sizeBytes = dirSize(patchDir);
         }
         if (info.declaredPatches.isEmpty()) {
             for (String name : props.getProperty(
@@ -1162,6 +1202,367 @@ public final class PatchStore {
     private static void writeBytes(File file, byte[] bytes) throws IOException {
         try (FileOutputStream out = new FileOutputStream(file)) {
             out.write(bytes);
+        }
+    }
+
+
+    // ---- Central Patches Manager library ----
+    // lainpatch/library/<libraryId>/ same layout as per-app patch.
+    // Every import/download is copied here; per-app copies link
+    // back via meta libraryId, so one download serves every app.
+
+    public static File libraryDir() {
+        return new File(new File(BlackBoxCore.getContext().getFilesDir(),
+                "lainpatch"), "library");
+    }
+
+    private static long dirSize(File dir) {
+        long total = 0;
+        File[] children = dir == null ? null : dir.listFiles();
+        if (children == null) return 0;
+        for (File child : children) {
+            total += child.isDirectory() ? dirSize(child) : child.length();
+        }
+        return total;
+    }
+
+    private static String contentKey(PatchInfo info) {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            File patch = new File(info.dir, "patch.txt");
+            if (patch.isFile()) {
+                try (InputStream in = new FileInputStream(patch)) {
+                    byte[] buf = new byte[8192]; int read;
+                    while ((read = in.read(buf)) != -1) digest.update(buf, 0, read);
+                }
+            }
+            File bundle = bundleFile(info);
+            if (bundle != null) {
+                digest.update((bundle.length() + ":" + info.name)
+                        .getBytes(StandardCharsets.UTF_8));
+                try (InputStream in = new FileInputStream(bundle)) {
+                    byte[] buf = new byte[8192]; int read;
+                    while ((read = in.read(buf)) != -1) digest.update(buf, 0, read);
+                }
+            }
+            StringBuilder hex = new StringBuilder();
+            for (byte b : digest.digest()) hex.append(String.format("%02x", b));
+            return hex.substring(0, 24);
+        } catch (Throwable t) {
+            return sanitize(info.name).toLowerCase(Locale.ROOT);
+        }
+    }
+
+    private static void copyDir(File from, File to) throws IOException {
+        if (!to.mkdirs() && !to.isDirectory()) {
+            throw new IOException("Cannot create " + to);
+        }
+        File[] children = from.listFiles();
+        if (children == null) return;
+        for (File child : children) {
+            // Per-app runtime state never travels with the patch.
+            String name = child.getName();
+            if (name.equals("apply.log") || name.equals("overlay.log")
+                    || name.equals("universal.properties")
+                    || name.equals(ManifestPatch.FILE_NAME)
+                    || name.startsWith("patch.txt.corrupt-")) continue;
+            File out = new File(to, name);
+            if (child.isDirectory()) {
+                copyDir(child, out);
+            } else {
+                try (InputStream in = new FileInputStream(child);
+                     FileOutputStream os = new FileOutputStream(out)) {
+                    byte[] buf = new byte[8192]; int read;
+                    while ((read = in.read(buf)) != -1) os.write(buf, 0, read);
+                }
+                out.setLastModified(child.lastModified());
+            }
+        }
+    }
+
+    /** Copy an imported per-app patch into the central library. */
+    public static synchronized PatchInfo syncToLibrary(PatchInfo info,
+                                                       String guestPackage) {
+        try {
+            if (info == null || info.dir == null) return null;
+            // Recover compatible packages from generated bundle text
+            // for patches imported before the meta field existed.
+            if (info.compatiblePackages.isEmpty()) {
+                File patch = new File(info.dir, "patch.txt");
+                if (patch.isFile() && patch.length() < MAX_PATCH_TEXT_BYTES) {
+                    String text = new String(readAll(
+                            new FileInputStream(patch), MAX_PATCH_TEXT_BYTES),
+                            StandardCharsets.UTF_8);
+                    for (String line : text.split("\n")) {
+                        if (line.startsWith("# Compatible packages: ")) {
+                            for (String pkg : line.substring(23).split(",")) {
+                                if (!pkg.trim().isEmpty()) {
+                                    info.compatiblePackages.add(pkg.trim());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            String key = contentKey(info);
+            String libraryId = sanitize(info.name).toLowerCase(Locale.ROOT)
+                    + "-" + key.substring(0, Math.min(12, key.length()));
+            File dest = new File(libraryDir(), libraryId);
+            // Same name, newer content = update: replace library copy
+            // and refresh every per-app copy linked to the old one.
+            String replacedId = "";
+            for (PatchInfo existing : listLibraryRaw()) {
+                if (existing.name.equals(info.name)
+                        && !existing.id.equals(libraryId)) {
+                    replacedId = existing.id;
+                    deleteRecursively(existing.dir);
+                }
+            }
+            if (!dest.isDirectory()) {
+                File tmp = new File(libraryDir(), libraryId + ".tmp");
+                deleteRecursively(tmp);
+                copyDir(info.dir, tmp);
+                Properties props = loadMeta(tmp);
+                props.setProperty("libraryId", libraryId);
+                props.setProperty("contentKey", key);
+                props.setProperty("compatiblePackages",
+                        String.join("\n", info.compatiblePackages));
+                props.setProperty("enabled", "true");
+                storeMeta(tmp, props);
+                if (!tmp.renameTo(dest)) {
+                    copyDir(tmp, dest);
+                    deleteRecursively(tmp);
+                }
+            }
+            // Link the per-app copy to the library entry.
+            Properties props = loadMeta(info.dir);
+            props.setProperty("libraryId", libraryId);
+            props.setProperty("compatiblePackages",
+                    String.join("\n", info.compatiblePackages));
+            storeMeta(info.dir, props);
+            info.libraryId = libraryId;
+            if (!replacedId.isEmpty()) refreshLinkedCopies(replacedId, libraryId);
+            Log.i(TAG, "Library: '" + info.name + "' stored as " + libraryId
+                    + " compatible=" + info.compatiblePackages);
+            return readInfo(dest);
+        } catch (Throwable t) {
+            Log.w(TAG, "Library sync failed for " + info.name, t);
+            return null;
+        }
+    }
+
+    private static List<PatchInfo> listLibraryRaw() {
+        List<PatchInfo> result = new ArrayList<>();
+        File[] children = libraryDir().listFiles();
+        if (children == null) return result;
+        for (File child : children) {
+            if (!child.isDirectory() || child.getName().endsWith(".tmp")) continue;
+            PatchInfo info = readInfo(child);
+            if (info != null) result.add(info);
+        }
+        Collections.sort(result, (a, b) -> Long.compare(b.importedAt, a.importedAt));
+        return result;
+    }
+
+    /** Library entries, migrating existing per-app patches first. */
+    public static synchronized List<PatchInfo> listLibrary() {
+        migrateExistingToLibrary();
+        return listLibraryRaw();
+    }
+
+    /** One-time (idempotent) migration of per-app patches. */
+    public static synchronized int migrateExistingToLibrary() {
+        int migrated = 0;
+        try {
+            File root = new File(BlackBoxCore.getContext().getFilesDir(),
+                    "lainpatch");
+            File[] users = root.listFiles();
+            if (users == null) return 0;
+            for (File user : users) {
+                if (!user.isDirectory() || user.getName().equals("library")) continue;
+                File[] apps = user.listFiles();
+                if (apps == null) continue;
+                for (File app : apps) {
+                    if (!app.isDirectory()) continue;
+                    File[] patches = app.listFiles();
+                    if (patches == null) continue;
+                    for (File patchDir : patches) {
+                        if (!patchDir.isDirectory()) continue;
+                        PatchInfo info = readInfo(patchDir);
+                        if (info == null) continue;
+                        boolean known = false;
+                        for (PatchInfo lib : listLibraryRaw()) {
+                            if (lib.id.equals(info.libraryId)) { known = true; break; }
+                        }
+                        if (!known && syncToLibrary(info, app.getName()) != null) {
+                            migrated++;
+                        }
+                    }
+                }
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "Library migration failed", t);
+        }
+        return migrated;
+    }
+
+    public static boolean libraryAppliesTo(PatchInfo info, String packageName) {
+        return info.compatiblePackages.isEmpty()
+                || info.compatiblePackages.contains(packageName);
+    }
+
+    /** Import straight into the library (Patches Manager). */
+    public static synchronized PatchInfo importToLibrary(
+            InputStream input, String sourceName) throws IOException {
+        PatchInfo staged = importPatch(input, sourceName, -1, "");
+        PatchInfo lib = null;
+        for (PatchInfo candidate : listLibraryRaw()) {
+            if (candidate.id.equals(staged.libraryId)) lib = candidate;
+        }
+        deleteRecursively(staged.dir);
+        if (lib == null) throw new IOException("Library import failed");
+        return lib;
+    }
+
+    /** Library patches available for one app (app-specific + universal). */
+    public static List<PatchInfo> libraryForApp(String packageName) {
+        List<PatchInfo> result = new ArrayList<>();
+        for (PatchInfo info : listLibrary()) {
+            if (libraryAppliesTo(info, packageName)) result.add(info);
+        }
+        return result;
+    }
+
+    /** Add a library patch to one app without redownloading. */
+    public static synchronized PatchInfo addLibraryToApp(
+            String libraryId, int userId, String packageName) throws IOException {
+        PatchInfo lib = null;
+        for (PatchInfo candidate : listLibrary()) {
+            if (candidate.id.equals(libraryId)) { lib = candidate; break; }
+        }
+        if (lib == null) throw new IOException("Patch not in library");
+        if (!libraryAppliesTo(lib, packageName)) {
+            throw new IOException("'" + lib.name + "' is not for " + packageName);
+        }
+        for (PatchInfo existing : list(userId, packageName)) {
+            if (libraryId.equals(existing.libraryId)
+                    || existing.name.equals(lib.name)) {
+                return existing;
+            }
+        }
+        String id = sanitize(lib.name).toLowerCase(Locale.ROOT)
+                + "-" + Long.toString(System.currentTimeMillis(), 36);
+        File dest = new File(appDir(userId, packageName), id);
+        copyDir(lib.dir, dest);
+        Properties props = loadMeta(dest);
+        props.setProperty("libraryId", libraryId);
+        props.setProperty("enabled", "true");
+        props.setProperty("importedAt", String.valueOf(System.currentTimeMillis()));
+        storeMeta(dest, props);
+        new File(appDir(userId, packageName), ManifestPatch.FILE_NAME).delete();
+        return readInfo(dest);
+    }
+
+    /** Remove a patch from one app only; library copy stays. */
+    public static boolean removeFromApp(int userId, String packageName,
+                                        String patchId) {
+        return delete(userId, packageName, patchId);
+    }
+
+    /** Delete from library and every app it was added to. */
+    public static synchronized boolean deleteLibrary(String libraryId) {
+        boolean removed = false;
+        for (PatchInfo lib : listLibraryRaw()) {
+            if (lib.id.equals(libraryId)) removed = deleteRecursively(lib.dir);
+        }
+        File root = new File(BlackBoxCore.getContext().getFilesDir(), "lainpatch");
+        File[] users = root.listFiles();
+        if (users != null) {
+            for (File user : users) {
+                if (!user.isDirectory() || user.getName().equals("library")) continue;
+                int userId;
+                try { userId = Integer.parseInt(user.getName()); }
+                catch (NumberFormatException e) { continue; }
+                File[] apps = user.listFiles();
+                if (apps == null) continue;
+                for (File app : apps) {
+                    if (!app.isDirectory()) continue;
+                    for (PatchInfo info : list(userId, app.getName())) {
+                        if (libraryId.equals(info.libraryId)) {
+                            delete(userId, app.getName(), info.id);
+                        }
+                    }
+                }
+            }
+        }
+        return removed;
+    }
+
+    /** Apps (user:package) a library patch is currently added to. */
+    public static List<String> libraryUsage(String libraryId) {
+        List<String> usage = new ArrayList<>();
+        File root = new File(BlackBoxCore.getContext().getFilesDir(), "lainpatch");
+        File[] users = root.listFiles();
+        if (users == null) return usage;
+        for (File user : users) {
+            if (!user.isDirectory() || user.getName().equals("library")) continue;
+            int userId;
+            try { userId = Integer.parseInt(user.getName()); }
+            catch (NumberFormatException e) { continue; }
+            File[] apps = user.listFiles();
+            if (apps == null) continue;
+            for (File app : apps) {
+                if (!app.isDirectory()) continue;
+                for (PatchInfo info : list(userId, app.getName())) {
+                    if (libraryId.equals(info.libraryId)) {
+                        usage.add("User " + userId + " · " + app.getName());
+                    }
+                }
+            }
+        }
+        return usage;
+    }
+
+    private static void refreshLinkedCopies(String oldId, String newId) {
+        // Update flow: re-add refreshed library copy wherever the
+        // old version was used, preserving enabled + selection.
+        List<String[]> targets = new ArrayList<>();
+        File root = new File(BlackBoxCore.getContext().getFilesDir(), "lainpatch");
+        File[] users = root.listFiles();
+        if (users == null) return;
+        for (File user : users) {
+            if (!user.isDirectory() || user.getName().equals("library")) continue;
+            int userId;
+            try { userId = Integer.parseInt(user.getName()); }
+            catch (NumberFormatException e) { continue; }
+            File[] apps = user.listFiles();
+            if (apps == null) continue;
+            for (File app : apps) {
+                if (!app.isDirectory()) continue;
+                for (PatchInfo info : list(userId, app.getName())) {
+                    if (oldId.equals(info.libraryId)) {
+                        targets.add(new String[]{String.valueOf(userId),
+                                app.getName(), info.id,
+                                String.valueOf(info.enabled),
+                                String.join("\n", info.selectedPatches)});
+                    }
+                }
+            }
+        }
+        for (String[] target : targets) {
+            try {
+                int userId = Integer.parseInt(target[0]);
+                delete(userId, target[1], target[2]);
+                PatchInfo added = addLibraryToApp(newId, userId, target[1]);
+                setEnabled(userId, target[1], added.id,
+                        Boolean.parseBoolean(target[3]));
+                if (!target[4].isEmpty()) {
+                    setSelectedPatches(added.dir,
+                            Arrays.asList(target[4].split("\n")));
+                }
+            } catch (Throwable t) {
+                Log.w(TAG, "Library update refresh failed", t);
+            }
         }
     }
 

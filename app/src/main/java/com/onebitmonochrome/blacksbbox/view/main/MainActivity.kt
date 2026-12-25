@@ -613,6 +613,7 @@ class MainActivity : LoadingActivity() {
                     BlackBoxGalleryActivity.start(this, currentUser)
                 }
                 R.id.file_manager -> { FileManagerActivity.start(this, currentUser) }
+                R.id.patches_manager -> { com.onebitmonochrome.blacksbbox.view.patch.PatchesManagerActivity.start(this) }
                 R.id.toki_features -> {
                     TokiActivity.start(this, currentUser)
                 }

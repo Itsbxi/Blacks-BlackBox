@@ -193,7 +193,8 @@ class PatchManagerActivity : BaseActivity() {
         val log: String,
         val engineInfo: String,
         val engineAutoUpdate: Boolean,
-        val customUniversals: List<UniversalPatch.Definition>
+        val customUniversals: List<UniversalPatch.Definition>,
+        val library: List<PatchStore.PatchInfo> = emptyList()
     )
 
     private val importPatch = registerForActivityResult(
@@ -531,11 +532,16 @@ class PatchManagerActivity : BaseActivity() {
         } catch (t: Throwable) {
             emptyList()
         }
+        val library = try {
+            PatchStore.libraryForApp(packageName)
+        } catch (t: Throwable) {
+            logUiFailure("library", t); emptyList()
+        }
         return RefreshData(
             rootEnabled, universalEnabled, patches, log,
             PatchEngineUpdater.describe(this),
             PatchEngineUpdater.autoUpdateEnabled(this),
-            customUniversals
+            customUniversals, library
         )
     }
 
@@ -687,6 +693,18 @@ class PatchManagerActivity : BaseActivity() {
         }
 
         addCollapsibleSection("patch_files", "Patch Files", true) { body ->
+        body.addView(textView(
+            "Downloads and imports are saved in the central " +
+                "Patches Manager library and reused for other apps " +
+                "without downloading again.",
+            13f, bottomPad = 4
+        ))
+        body.addView(Button(this).apply {
+            text = "◎ Open Patches Manager"
+            setOnClickListener {
+                PatchesManagerActivity.start(this@PatchManagerActivity)
+            }
+        })
         body.addView(Button(this).apply {
             text = getString(R.string.patch_add)
             setOnClickListener {
@@ -826,6 +844,92 @@ class PatchManagerActivity : BaseActivity() {
             })
         }
 
+        }
+
+
+        addCollapsibleSection(
+            "library",
+            "Available in Library (${data.library.size})",
+            data.library.isNotEmpty()
+        ) { body ->
+            body.addView(textView(
+                "Already downloaded patches for this app " +
+                    "(+ universal). Add without redownloading.",
+                13f, bottomPad = 4
+            ))
+            if (data.library.isEmpty()) {
+                body.addView(textView(
+                    "Nothing in the library for this app yet. " +
+                        "Download from Discovery or import a patch — " +
+                        "it will appear here for reuse.",
+                    14f, topPad = 8
+                ))
+            }
+            val installedLibraryIds = data.patches
+                .map { it.info.libraryId }.toSet()
+            val installedNames = data.patches
+                .map { it.info.name }.toSet()
+            for (lib in data.library) {
+                val added = lib.id in installedLibraryIds ||
+                    lib.name in installedNames
+                body.addView(textView(
+                    lib.name, 15f, topPad = 10, bold = true
+                ))
+                body.addView(textView(
+                    (if (lib.bundleFile.isNotEmpty()) "Morphe bundle"
+                    else if (lib.compatiblePackages.isEmpty()) "Universal"
+                    else "Patch file") +
+                        " · ${lib.declaredPatches.size} compiled patch(es)" +
+                        if (lib.compatiblePackages.isEmpty())
+                            " · for every app"
+                        else " · for ${lib.compatiblePackages.size} app(s)",
+                    12f, bottomPad = 2, startPad = 8
+                ))
+                body.addView(Button(this).apply {
+                    text = if (added) "✓ Added to this app"
+                        else "➕ Add to this app (no download)"
+                    isEnabled = !added
+                    setOnClickListener {
+                        isEnabled = false
+                        text = "Adding…"
+                        lifecycleScope.launch {
+                            try {
+                                val info = withContext(Dispatchers.IO) {
+                                    val addedInfo = PatchStore
+                                        .addLibraryToApp(
+                                            lib.id, userId, packageName
+                                        )
+                                    if (!VirtualRootManager
+                                            .isEnabledSafe(
+                                                userId, packageName
+                                            )
+                                    ) {
+                                        VirtualRootManager.setEnabled(
+                                            userId, packageName, true
+                                        )
+                                    }
+                                    addedInfo
+                                }
+                                Toast.makeText(
+                                    this@PatchManagerActivity,
+                                    "✓ Added ${info.name} from library",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                                setSectionExpanded("installed", true)
+                            } catch (t: CancellationException) {
+                                throw t
+                            } catch (t: Throwable) {
+                                Toast.makeText(
+                                    this@PatchManagerActivity,
+                                    "Add failed: ${t.message ?: ""}",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }
+                            if (!isFinishing && !isDestroyed) refresh()
+                        }
+                    }
+                })
+            }
         }
 
         addCollapsibleSection(

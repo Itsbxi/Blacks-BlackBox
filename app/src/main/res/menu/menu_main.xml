@@ -23,6 +23,7 @@
         android:title="@string/blackbox_gallery_menu"
         app:showAsAction="never" />
     <item android:id="@+id/file_manager" android:title="File Manager" app:showAsAction="never" />
+    <item android:id="@+id/patches_manager" android:title="Patches Manager" app:showAsAction="never" />
     <item
         android:id="@+id/toki_features"
         android:title="@string/toki_title"

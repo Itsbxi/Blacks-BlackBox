@@ -296,6 +296,15 @@ public final class PatchRegistry {
             try (FileOutputStream out = new FileOutputStream(note)) {
                 out.write(text.getBytes(StandardCharsets.UTF_8));
             }
+            // Provenance travels with the central library copy too.
+            if (info.libraryId != null && !info.libraryId.isEmpty()) {
+                File libNote = new File(new File(
+                        PatchStore.libraryDir(), info.libraryId),
+                        "registry-source.txt");
+                try (FileOutputStream out = new FileOutputStream(libNote)) {
+                    out.write(text.getBytes(StandardCharsets.UTF_8));
+                }
+            }
         } catch (IOException ignored) {
             // Provenance note is best-effort; import already done.
         }
