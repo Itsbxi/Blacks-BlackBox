@@ -3,7 +3,8 @@
 ## Morphe Patcher
 
 LainBox Virtual embeds Morphe Patcher
-(`io.github.morpheapp:morphe-patcher`, https://github.com/MorpheApp/morphe-patcher),
+(`io.github.morpheapp:morphe-patcher:2.9.1`, Maven Central,
+https://github.com/MorpheApp/morphe-patcher),
 based on ReVanced Patcher (https://github.com/ReVanced/revanced-patcher).
 
 Morphe Patcher is licensed under the GNU General Public License

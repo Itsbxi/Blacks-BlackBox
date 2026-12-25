@@ -36,7 +36,7 @@ import java.util.zip.ZipOutputStream
 
 /**
  * Runs the embedded Morphe Patcher engine
- * (io.github.morpheapp:morphe-patcher:2.9.0, GPL-3.0 — see
+ * (io.github.morpheapp:morphe-patcher:2.9.1, GPL-3.0 — see
  * THIRD_PARTY_NOTICES.md) on-device under ART, the same fallback
  * mode Morphe Manager uses, instead of a reimplementation.
  *
@@ -534,7 +534,7 @@ object MorphePatcherRunner : MorpheBridge.Runner {
         val freeHeapMb = (runtime.maxMemory() - runtime.totalMemory()
             + runtime.freeMemory()) / (1024 * 1024)
         listener.log(
-            "Morphe Patcher 2.9.0 (ART): guest=${guestApk.name} " +
+            "Morphe Patcher 2.9.1 (ART): guest=${guestApk.name} " +
                 "(${guestApk.length() / (1024 * 1024)}MB), " +
                 "bundle=${bundle.name}, heap max=${maxHeapMb}MB " +
                 "free~=${freeHeapMb}MB"

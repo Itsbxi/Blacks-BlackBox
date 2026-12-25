@@ -170,7 +170,7 @@ tasks.named("preBuild").configure {
 // Single smali/jcommander stack for LainPatch + Morphe Patcher:
 // never let a transitive dep pull a second copy of these classes.
 // The stack is Morphe's smali fork (a68ae1212f, the exact version
-// morphe-patcher 2.9.0 depends on): Morphe Patcher calls fork-only
+// morphe-patcher 2.9.1 depends on): Morphe Patcher calls fork-only
 // dexlib2 APIs (DexBackedDexFile(Opcodes, ByteBuffer)) that
 // upstream smali 3.0.9 does not have, so forcing upstream made
 // every compiled Morphe bundle fail with NoSuchMethodError
@@ -247,7 +247,7 @@ dependencies {
     // Morphe Manager's fallback does) instead of being rebuilt
     // from scratch. Maven Central + JitPack (smali) already in
     // settings.gradle repositories.
-    implementation('io.github.morpheapp:morphe-patcher:2.9.0') {
+    implementation('io.github.morpheapp:morphe-patcher:2.9.1') {
         // Its smali fork + jcommander are NOT excluded anymore:
         // LainPatch now uses that exact fork stack (via :Bcore and
         // the resolutionStrategy above), so Gradle dedupes to one

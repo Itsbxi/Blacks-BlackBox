@@ -265,7 +265,7 @@ file (and Engine Editor Import): metadata (`patches.json` /
 `patches-list.json`) is read, declared patches and compatible
 packages are listed, and the original bundle is kept in the patch
 pack. At overlay-build time the embedded Morphe Patcher engine
-(`io.github.morpheapp:morphe-patcher:2.9.0`, Maven Central,
+(`io.github.morpheapp:morphe-patcher:2.9.1`, Maven Central,
 GPL-3.0 + Section 7 branding conditions, see
 `THIRD_PARTY_NOTICES.md`) runs the selected compiled patches
 (Patch screen checkboxes; none checked = bundle defaults) against
@@ -342,7 +342,7 @@ Patch screen, and other patches/universals still apply.
 
 LainPatch and the embedded Morphe Patcher share **Morphe's smali
 fork** (`com.github.MorpheApp.smali:*:a68ae1212f`, the version
-morphe-patcher 2.9.0 depends on), not upstream smali 3.0.9.
+morphe-patcher 2.9.1 depends on), not upstream smali 3.0.9.
 Morphe Patcher calls fork-only dexlib2 APIs
 (`DexBackedDexFile(Opcodes, ByteBuffer)`); forcing upstream made
 every compiled bundle fail with `NoSuchMethodError`. Keep the fork
@@ -387,3 +387,18 @@ cached by module fingerprint so retries skip the merge.
 ## Gallery + cloned VPN (build after 105)
 - Gallery (ideas from Fossify/Aves): search, Photos/Videos/Favorites filter, albums by bucket, sort, favorites, long-press multi-select with share/export-to-phone/delete, import picker, async cached thumbnails with EXIF rotation, viewer prev/next + swipe, pinch/double-tap zoom, details, export, share inside/outside, delete confirm + advance.
 - Cloned VPN: guest VPN app establishes a real TUN via host UID identity (VpnCommonProxy sanitizes allowed/disallowed packages: clones map to host, non-real packages dropped). No allowed-apps = whole phone routed through clone; per-app mode = only LainBox UID. Host stub never establishes (no blackhole). One VPN at a time; consent names LainBox Virtual; always-on restart of the stub is not supported (connect inside clone). Settings toggle pre-grants consent, works on Android 14+.
+
+## Morphe Patcher 2.9.1 (engine v37)
+- Embedded Morphe Patcher updated 2.9.0 -> 2.9.1 (latest stable
+  upstream, 2026-12-20), so bundles built against patcher 2.9.1
+  load: e.g. HushFeed v0.90.0 for TikTok 48.3.3
+  (com.zhiliaoapp.musically), which needs Manager 2.12.0 /
+  patcher 2.9.1. Log line now reads `Morphe Patcher 2.9.1 (ART)`.
+- Transitives checked against upstream v2.9.1: smali fork stays
+  `a68ae1212f` (unchanged), Kotlin stays 2.4.21 and
+  kotlinx-coroutines 1.10.2 (unchanged), so the forced single
+  smali/jcommander/Gson stack and the Kotlin plugin need no bump.
+  ARSCLib and other patcher transitives update via the POM.
+- Needs the new APK once (embedded engine is APK-side; the v37
+  engine dex alone cannot update it). Engine bump invalidates
+  cached overlays, so the next launch/Build overlay rebuilds.
