@@ -802,17 +802,26 @@ public final class PatchStore {
         }
         if (info.bundleFile == null || info.bundleFile.isEmpty()) {
             info.bundleFile = props.getProperty("bundleFile", "");
-        info.libraryId = props.getProperty("libraryId", "");
-        for (String pkg : props.getProperty("compatiblePackages", "")
-                .split("\n")) {
-            if (!pkg.trim().isEmpty()) info.compatiblePackages.add(pkg.trim());
+        }
+        if (info.libraryId == null || info.libraryId.isEmpty()) {
+            info.libraryId = props.getProperty("libraryId", "");
+        }
+        if (info.compatiblePackages.isEmpty()) {
+            for (String pkg : props.getProperty("compatiblePackages", "")
+                    .split("\n")) {
+                if (!pkg.trim().isEmpty()) {
+                    info.compatiblePackages.add(pkg.trim());
+                }
+            }
         }
         if (info.compatiblePackages.isEmpty()
+                && info.targetPackage != null
                 && !info.targetPackage.isEmpty()
                 && !"*".equals(info.targetPackage)) {
             info.compatiblePackages.add(info.targetPackage);
         }
-        info.sizeBytes = dirSize(patchDir);
+        if (info.sizeBytes == 0) {
+            info.sizeBytes = dirSize(info.dir);
         }
         if (info.declaredPatches.isEmpty()) {
             for (String name : props.getProperty(
