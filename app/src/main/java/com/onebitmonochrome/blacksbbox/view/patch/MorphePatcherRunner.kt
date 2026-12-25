@@ -29,6 +29,7 @@ import top.niunaijun.blackbox.BlackBoxCore
 import top.niunaijun.blackbox.core.patch.MorpheBridge
 import java.io.File
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
@@ -500,10 +501,19 @@ object MorphePatcherRunner : MorpheBridge.Runner {
                 // even though the :patch process started.
                 // Deliver it on the reply thread instead.
                 if (Build.VERSION.SDK_INT >= 26) {
+                    // API 26+ overload is
+                    // bindService(intent, flags, executor, connection)
+                    // -- there is no public Handler overload. The
+                    // executor posts the callback onto the reply
+                    // thread's looper, off the guest main thread.
+                    val replyHandler = Handler(replyThread.looper)
                     context.bindService(
-                        intent, connection,
+                        intent,
                         Context.BIND_AUTO_CREATE,
-                        Handler(replyThread.looper)
+                        Executor { command ->
+                            replyHandler.post(command)
+                        },
+                        connection
                     )
                 } else {
                     context.bindService(
