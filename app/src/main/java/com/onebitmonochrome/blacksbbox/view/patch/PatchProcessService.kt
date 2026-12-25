@@ -1,6 +1,10 @@
 package com.onebitmonochrome.blacksbbox.view.patch
 
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.app.Service
+import android.os.Build
 import android.content.Intent
 import android.os.Bundle
 import android.os.Handler
@@ -39,6 +43,41 @@ class PatchProcessService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        // Foreground: a bound-only background process is an
+        // LMK target during a multi-minute Morphe run on a
+        // 462MB guest while the guest app is foreground; being
+        // killed mid-run left building.marker behind and every
+        // later launch skipped the overlay (HushFeed v39).
+        try {
+            if (Build.VERSION.SDK_INT >= 26) {
+                val nm = getSystemService(
+                    NotificationManager::class.java)
+                nm?.createNotificationChannel(
+                    NotificationChannel(
+                        "lainpatch-patch", "LainPatch builds",
+                        NotificationManager.IMPORTANCE_LOW))
+                startForeground(41, Notification.Builder(
+                    this, "lainpatch-patch")
+                    .setContentTitle("LainPatch")
+                    .setContentText(
+                        "Building Morphe overlay...")
+                    .setSmallIcon(
+                        android.R.drawable.stat_sys_download)
+                    .build())
+            } else {
+                @Suppress("DEPRECATION")
+                startForeground(41, Notification.Builder(this)
+                    .setContentTitle("LainPatch")
+                    .setContentText(
+                        "Building Morphe overlay...")
+                    .setSmallIcon(
+                        android.R.drawable.stat_sys_download)
+                    .build())
+            }
+        } catch (t: Throwable) {
+            // FGS start refused (background restrictions):
+            // run bound-only as before rather than not at all.
+        }
         thread.start()
         messenger = Messenger(Handler(thread.looper) { msg ->
             when (msg.what) {

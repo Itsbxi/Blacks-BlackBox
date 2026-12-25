@@ -420,3 +420,32 @@ cached by module fingerprint so retries skip the merge.
   gets the one automatic retry and Build overlay now (host)
   rebuilds immediately. Declarative fallback still applies for
   that launch. Engine v39 invalidates the v38 cached failure.
+
+## Deferred Morphe build + foreground patch process (engine v40)
+- HushFeed v0.90.0 (6 selected patches) on TikTok 48.3.3 still
+  died mid-build on v39: building.marker at 12:17:09, retry
+  marker 35s later, then SKIPPED after the one retry; exported
+  logcat/overlay.log held only the skip (the crashed build log
+  was overwritten), heap free 4MB in the running guest.
+- Root cause: a Morphe cache-miss build ran synchronously on the
+  guest main thread during bindApplication (90s apply budget);
+  Android ANR-kills the guest process long before that, leaving
+  building.marker, and the retry dies identically. Fix: guest
+  launch with a Morphe bundle and no ready cache launches
+  unpatched once and builds in a background thread (heavy work
+  in :patch, 15-minute build budget, log flushed to overlay.log);
+  relaunch applies the completed cache. Build overlay now (host)
+  unchanged.
+- PatchProcessService is now a foreground service (notification
+  "Building Morphe overlay...") so LMK does not kill the bound
+  background :patch process mid-run; FGS refusal falls back to
+  bound-only. Runner adds binder linkToDeath and a 5-minute
+  log/progress heartbeat so a dead/wedged patch process fails
+  cleanly instead of hanging behind building.marker.
+- Merged base+splits APK cache moved from per-selection outputDir
+  to appDir/morphe-merged (module fingerprint still guards guest
+  changes): changing patch selection no longer re-merges 462MB.
+- A SKIPPED launch no longer erases the crashed build's log: it
+  is preserved as overlay-crashed.log and included in Send logs.
+- Engine v40 invalidates the v39 crash/skip state. Needs new APK
+  once (foreground service + runner are APK-side).

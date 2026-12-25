@@ -1127,7 +1127,21 @@ public final class PatchStore {
         try {
             File dir = appDir(userId, packageName);
             dir.mkdirs();
-            writeBytes(new File(dir, "overlay.log"),
+            // Preserve the crashed build's log: a SKIPPED launch
+            // overwriting overlay.log erased the only evidence of
+            // where the Morphe build died (HushFeed v39 log had
+            // only the skip line, no build lines at all).
+            File overlayLog = new File(dir, "overlay.log");
+            if (log.contains("SKIPPED overlay")
+                    && overlayLog.isFile()) {
+                String previous = readLogTail(overlayLog);
+                if (previous.contains("Building overlay")
+                        || previous.contains("Morphe")) {
+                    writeBytes(new File(dir, "overlay-crashed.log"),
+                            previous.getBytes(StandardCharsets.UTF_8));
+                }
+            }
+            writeBytes(overlayLog,
                     log.getBytes(StandardCharsets.UTF_8));
         } catch (Throwable t) {
             Log.w(TAG, "Cannot write overlay log", t);

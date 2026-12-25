@@ -32,6 +32,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
@@ -392,6 +393,7 @@ object MorphePatcherRunner : MorpheBridge.Runner {
         selectedPatches: Set<String>?,
         listener: MorpheBridge.Listener
     ): MorpheBridge.Result {
+        val lastMessageMs = AtomicLong(System.currentTimeMillis())
         val replyThread = HandlerThread("lainpatch-patch-reply")
         replyThread.start()
         val done = CountDownLatch(1)
@@ -400,6 +402,7 @@ object MorphePatcherRunner : MorpheBridge.Runner {
         val started = AtomicBoolean(false)
         val replyMessenger = Messenger(
             Handler(replyThread.looper) { msg ->
+                lastMessageMs.set(System.currentTimeMillis())
                 when (msg.what) {
                     MSG_LOG -> listener.log(
                         msg.data.getString("line") ?: ""
@@ -461,6 +464,25 @@ object MorphePatcherRunner : MorpheBridge.Runner {
                 name: ComponentName?, service: IBinder?
             ) {
                 serviceRef.set(Messenger(service))
+                // Binder death fires even when
+                // onServiceDisconnected does not (virtual bind
+                // proxy): a :patch process OOM/LMK-killed
+                // mid-run must fail the build cleanly instead
+                // of the caller waiting forever behind a
+                // building.marker that reads as "crashed".
+                try {
+                    service?.linkToDeath({
+                        if (started.get() && done.count > 0) {
+                            errorRef.compareAndSet(null,
+                                OutOfMemoryError(
+                                    "patch process died during " +
+                                        "Morphe run (binder death, " +
+                                        "likely OOM/LMK kill)"))
+                            done.countDown()
+                        }
+                    }, 0)
+                } catch (ignored: Throwable) {
+                }
                 connected.countDown()
             }
 
@@ -562,6 +584,21 @@ object MorphePatcherRunner : MorpheBridge.Runner {
             )
             var cancelSent = false
             while (!done.await(500, TimeUnit.MILLISECONDS)) {
+                // Heartbeat: log/progress lines reset this.
+                // 5 silent minutes = wedged/dead patch process;
+                // fail cleanly (guest launches unpatched, next
+                // launch retries) instead of hanging to the
+                // overlay deadline and dying with the guest.
+                if (System.currentTimeMillis() - lastMessageMs.get()
+                    > 5 * 60 * 1000L
+                ) {
+                    errorRef.compareAndSet(null,
+                        IllegalStateException(
+                            "patch process silent for 5 minutes " +
+                                "(wedged or killed); aborting " +
+                                "Morphe run"))
+                    break
+                }
                 if (!cancelSent && listener.cancelled()) {
                     cancelSent = true
                     try {
@@ -735,7 +772,17 @@ object MorphePatcherRunner : MorpheBridge.Runner {
         // merge failure fall back to base.apk alone (logged).
         var effectiveGuest = guestApk
         if (guestApk.isDirectory) {
-            val merged = File(outputDir, "guest-merged.apk")
+            // Shared across overlay cache keys: outputDir is
+            // per-selection, so changing the patch selection
+            // used to re-merge 462MB of splits (memory spike +
+            // minutes) every time. appDir is outputDir's
+            // grandparent; the module fingerprint below still
+            // guards guest version changes.
+            val mergedDir = File(
+                outputDir.parentFile?.parentFile ?: outputDir,
+                "morphe-merged"
+            ).apply { mkdirs() }
+            val merged = File(mergedDir, "guest-merged.apk")
             // Partial cache: merging 22 splits writes a 462MB
             // APK and spikes memory; reuse it while the staged
             // modules (name+size+mtime) are unchanged, so a
@@ -746,7 +793,7 @@ object MorphePatcherRunner : MorpheBridge.Runner {
             val fingerprint = modules.joinToString("|") {
                 "${it.name}:${it.length()}:${it.lastModified()}"
             }
-            val fingerprintFile = File(outputDir,
+            val fingerprintFile = File(mergedDir,
                 "guest-merged.fingerprint")
             if (merged.isFile && merged.length() > 0
                 && fingerprintFile.isFile

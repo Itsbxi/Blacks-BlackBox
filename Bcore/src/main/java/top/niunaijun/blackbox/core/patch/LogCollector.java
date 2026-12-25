@@ -105,6 +105,8 @@ public final class LogCollector {
                 new File(appDir, "apply.log"));
         addFile(sb, entries, "overlay.log",
                 new File(appDir, "overlay.log"));
+        addFile(sb, entries, "overlay-crashed.log",
+                new File(appDir, "overlay-crashed.log"));
         addFile(sb, entries, "universal.properties",
                 new File(appDir, "universal.properties"));
         addFile(sb, entries, "manifest-patch.properties",

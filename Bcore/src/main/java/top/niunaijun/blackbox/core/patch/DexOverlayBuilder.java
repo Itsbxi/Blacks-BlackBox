@@ -115,7 +115,7 @@ public final class DexOverlayBuilder {
      * before manifest meta-data/removal support) are rebuilt instead
      * of silently reused.
      */
-    static final int ENGINE_VERSION = 39;
+    static final int ENGINE_VERSION = 40;
 
     /** Serialises overlay work within this process; the file lock
      *  below serialises it across guest/UI processes. */
@@ -156,6 +156,10 @@ public final class DexOverlayBuilder {
     }
 
     private static final AtomicBoolean BUILDING = new AtomicBoolean(false);
+    /** Guest launches that deferred a Morphe build to background. */
+    private static final java.util.Set<String> DEFERRED_BUILDS =
+            java.util.Collections.synchronizedSet(
+                    new java.util.HashSet<String>());
     private static final AtomicBoolean CANCEL_REQUESTED =
             new AtomicBoolean(false);
 
@@ -497,6 +501,62 @@ public final class DexOverlayBuilder {
             File appDir = PatchStore.appDir(userId, packageName);
             String cacheKey = cacheKey(info, patches);
             File cacheDir = new File(appDir, "overlay-" + cacheKey);
+            // Morphe builds must NEVER run synchronously on the
+            // guest main thread: bindApplication blocks there for
+            // the whole run (90s apply budget), Android ANR-kills
+            // the guest process mid-build (~35s in the HushFeed
+            // v39 log), building.marker survives, the one retry
+            // dies the same way, and every later launch SKIPs.
+            // On a cache miss, launch unpatched this once and
+            // build in a background thread (heavy work still in
+            // the dedicated :patch process, long build budget);
+            // the next launch hits the completed cache. Host
+            // "Build overlay now" (apply=false) is unaffected.
+            boolean hasBundle = false;
+            for (PatchSteps patch : patches) {
+                if (patch.universal == null
+                        && MorpheOverlay.isBundle(patch.info)) {
+                    hasBundle = true;
+                    break;
+                }
+            }
+            if (apply && hasBundle
+                    && !cacheReady(appDir, cacheDir, patches)) {
+                String key = userId + ":" + packageName;
+                boolean spawned = DEFERRED_BUILDS.add(key);
+                if (spawned) {
+                    final ApplicationInfo bgInfo = info;
+                    final Context bgContext = context;
+                    Thread bg = new Thread(() -> {
+                        try {
+                            // Let this launch finish writing its
+                            // log before the build overwrites it.
+                            Thread.sleep(750L);
+                            buildOnly(bgInfo, packageName, userId,
+                                    bgContext);
+                        } catch (Throwable t) {
+                            Log.e(TAG, "Deferred overlay build "
+                                    + "failed for " + packageName, t);
+                        } finally {
+                            DEFERRED_BUILDS.remove(key);
+                        }
+                    }, "lainpatch-deferred-build");
+                    bg.setDaemon(true);
+                    bg.start();
+                }
+                progressFinish("Building overlay in background; "
+                        + "relaunch when done", "skipped");
+                report.add("Overlay build DEFERRED to background: "
+                        + "Morphe bundle cache miss on guest launch; "
+                        + "launching unpatched this once instead of "
+                        + "blocking the guest main thread (ANR kill "
+                        + "mid-build). Background build "
+                        + (spawned ? "started" : "already running")
+                        + "; watch Patch Files log/progress, then "
+                        + "relaunch the app to apply it.");
+                finish(userId, packageName, report);
+                return;
+            }
             // Several guest processes (main, :push, ...) plus the UI
             // "Build overlay now" can reach here at once and would
             // otherwise build/evict the same cache concurrently.
