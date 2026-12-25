@@ -24,6 +24,7 @@ import android.os.Message
 import android.os.Messenger
 import android.os.Process
 import com.onebitmonochrome.blacksbbox.app.App
+import top.niunaijun.blackbox.BlackBoxCore
 import top.niunaijun.blackbox.core.patch.MorpheBridge
 import java.io.File
 import java.util.concurrent.CountDownLatch
@@ -347,6 +348,27 @@ object MorphePatcherRunner : MorpheBridge.Runner {
                     selectedPatches, listener
                 )
             } catch (t: PatchProcessUnavailable) {
+                // Never fall back in-process inside a guest
+                // process: overlay auto-retry runs there, the
+                // guest heap is already committed, and Morphe
+                // decoding a 462MB TikTok OOM-crashes the guest
+                // (HushFeed v0.90.0, engine v37). Fail the overlay
+                // cleanly so the guest launches unpatched and
+                // Build overlay now (host process) can retry.
+                val inGuest = try {
+                    BlackBoxCore.get().isBlackProcess()
+                } catch (ignored: Throwable) {
+                    false
+                }
+                if (inGuest) {
+                    throw IllegalStateException(
+                        "Morphe patch process unavailable in guest " +
+                            "process (${t.message}); not running " +
+                            "in-process (would OOM the guest). " +
+                            "Use Build overlay now from the Patch " +
+                            "screen."
+                    )
+                }
                 listener.log(
                     "Morphe: patch process unavailable " +
                         "(${t.message}); running in-process"
@@ -568,7 +590,7 @@ object MorphePatcherRunner : MorpheBridge.Runner {
         // Duplicate names for different apps ("Remove ads" x4)
         // resolve to this guest's copy only.
         val guestPackage = guestPackageOf(guestApk)
-        val compatible = all.filter {
+        var compatible = all.filter {
             isCompatible(it, guestPackage)
         }.toSet()
         if (guestPackage != null &&
@@ -582,8 +604,8 @@ object MorphePatcherRunner : MorpheBridge.Runner {
                     "other apps hidden)"
             )
         }
-        val pool = compatible.ifEmpty { all }
-        val picked = if (selectedPatches.isNullOrEmpty()) {
+        var pool = compatible.ifEmpty { all }
+        var picked = if (selectedPatches.isNullOrEmpty()) {
             pool.filter { it.default }.toSet()
                 .ifEmpty { pool }
         } else {
@@ -637,11 +659,26 @@ object MorphePatcherRunner : MorpheBridge.Runner {
         // only the picked set + dependencies stay reachable).
         @Suppress("UNCHECKED_CAST")
         (all as? MutableSet<Patch>)?.retainAll(selected)
+        // Drop every other reference to unselected patches so
+        // their class graphs can be collected before Morphe
+        // decodes the guest (168-patch HushFeed bundle).
+        compatible = emptySet()
+        pool = emptySet()
+        picked = emptySet()
+        System.gc()
         gcPoint(listener, "bundle load")
+        val namedSelected = selected.mapNotNull { it.name }
+            .filter { it.isNotEmpty() }.sorted()
+        val internalDeps = selected.size - namedSelected.size
         listener.log(
-            "Morphe patches selected (${selected.size}/${declaredCount}): " +
-                selected.mapNotNull { it.name }.sorted()
-                    .joinToString(", ")
+            "Morphe patches selected (${namedSelected.size} named" +
+                (if (internalDeps > 0) {
+                    " + $internalDeps internal dependencies"
+                } else {
+                    ""
+                }) +
+                " = ${selected.size}/$declaredCount): " +
+                namedSelected.joinToString(", ")
         )
 
         outputDir.mkdirs()
@@ -717,13 +754,16 @@ object MorphePatcherRunner : MorpheBridge.Runner {
                     if (listener.cancelled()) {
                         throw IllegalStateException("cancelled by user")
                     }
-                    listener.log("Morphe executing: ${patch.name}")
+                    listener.log("Morphe executing: " +
+                        (patch.name ?: "(internal dependency)"))
                 }.collect { patchResult ->
                     val exception = patchResult.exception
                     if (exception == null) {
                         result.patchesSucceeded++
                         listener.log(
-                            "Morphe patch OK: ${patchResult.patch.name}"
+                            "Morphe patch OK: " +
+                                (patchResult.patch.name
+                                    ?: "(internal dependency)")
                         )
                     } else {
                         result.patchesFailed++

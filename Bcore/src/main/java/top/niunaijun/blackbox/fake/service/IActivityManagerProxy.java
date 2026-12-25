@@ -466,6 +466,28 @@ public class IActivityManagerProxy extends ClassInvocationStub {
             // AppMeasurementService with a gms.* action) is a LOCAL
             // service and must go through the virtual path, not host.
             try {
+                // LainBox's own Morphe patch-process service must bind
+                // to the REAL host :patch process. Overlay auto-retry
+                // runs inside the guest (:p0) process, where the
+                // virtual bind path below never connects to a host
+                // service: bind timed out, Morphe fell back in-process
+                // in the guest heap and OOM-crashed TikTok (HushFeed
+                // v0.90.0 log, engine v37).
+                if (intent.getComponent() != null
+                        && BlackBoxCore.getHostPkg().equals(
+                                intent.getComponent().getPackageName())
+                        && intent.getComponent().getClassName()
+                                .endsWith(".PatchProcessService")) {
+                    if (callingPackageIndex >= 0
+                            && callingPackageIndex < args.length
+                            && args[callingPackageIndex] instanceof String) {
+                        args[callingPackageIndex] =
+                                BlackBoxCore.getHostPkg();
+                    }
+                    Slog.d(TAG, "BindService: host patch process "
+                            + intent.getComponent());
+                    return method.invoke(who, args);
+                }
                 String a = intent.getAction();
                 String compPkg = intent.getComponent() != null
                         ? intent.getComponent().getPackageName() : null;
