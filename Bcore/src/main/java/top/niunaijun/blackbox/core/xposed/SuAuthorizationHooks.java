@@ -88,7 +88,11 @@ public final class SuAuthorizationHooks {
         }
     }
 
-    private static final class Dispatcher {
+    // Public: LSPlant's generated LSPHooker_ (different runtime
+    // package) invokes dispatch() directly; a private class gave
+    // IllegalAccessError crashing guests that exec (Dec 24 logs).
+    @Keep
+    public static final class Dispatcher {
         @Keep
         public Object dispatch(Object[] args) throws Throwable {
             return SuAuthorizationHooks.dispatch(args);
