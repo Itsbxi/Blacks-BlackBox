@@ -16,6 +16,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
@@ -477,20 +478,57 @@ object MorphePatcherRunner : MorpheBridge.Runner {
             }
         }
         try {
-            val intent = Intent(context, PatchProcessService::class.java)
-            val bound = try {
-                context.bindService(
-                    intent, connection, Context.BIND_AUTO_CREATE
+            // Explicit HOST component: in a guest process the
+            // context package is the guest's, so
+            // Intent(context, PatchProcessService::class.java)
+            // would name <guest>/...PatchProcessService, which
+            // the host-bind bypass in IActivityManagerProxy
+            // (host package match) never recognised.
+            val intent = Intent().setComponent(
+                ComponentName(
+                    BlackBoxCore.getHostPkg(),
+                    PatchProcessService::class.java.name
                 )
+            )
+            val bound = try {
+                // Callback MUST NOT go to the main looper:
+                // guest overlay builds run on the guest main
+                // thread (bindApplication), so a main-looper
+                // onServiceConnected can never run while this
+                // thread awaits the latch -- bind "timed out"
+                // every time in-guest (engine v38 HushFeed log),
+                // even though the :patch process started.
+                // Deliver it on the reply thread instead.
+                if (Build.VERSION.SDK_INT >= 26) {
+                    context.bindService(
+                        intent, connection,
+                        Context.BIND_AUTO_CREATE,
+                        Handler(replyThread.looper)
+                    )
+                } else {
+                    context.bindService(
+                        intent, connection,
+                        Context.BIND_AUTO_CREATE
+                    )
+                }
             } catch (t: Throwable) {
                 throw PatchProcessUnavailable(
                     "${t.javaClass.simpleName}: ${t.message}"
                 )
             }
-            if (!bound || !connected.await(15, TimeUnit.SECONDS)
+            if (!bound) {
+                throw PatchProcessUnavailable(
+                    "bindService returned false for " +
+                        intent.component
+                )
+            }
+            if (!connected.await(15, TimeUnit.SECONDS)
                 || serviceRef.get() == null
             ) {
-                throw PatchProcessUnavailable("bind timed out")
+                throw PatchProcessUnavailable(
+                    "bind timed out for " + intent.component +
+                        " (context pkg=" + context.packageName + ")"
+                )
             }
             listener.log(
                 "Morphe: running in dedicated :patch process " +

@@ -473,11 +473,16 @@ public class IActivityManagerProxy extends ClassInvocationStub {
                 // service: bind timed out, Morphe fell back in-process
                 // in the guest heap and OOM-crashed TikTok (HushFeed
                 // v0.90.0 log, engine v37).
+                // Match by class name alone and rewrite the
+                // component to the host: a guest-context intent
+                // names <guest>/...PatchProcessService, which the
+                // old host-package match missed entirely.
                 if (intent.getComponent() != null
-                        && BlackBoxCore.getHostPkg().equals(
-                                intent.getComponent().getPackageName())
                         && intent.getComponent().getClassName()
                                 .endsWith(".PatchProcessService")) {
+                    intent.setComponent(new ComponentName(
+                            BlackBoxCore.getHostPkg(),
+                            intent.getComponent().getClassName()));
                     if (callingPackageIndex >= 0
                             && callingPackageIndex < args.length
                             && args[callingPackageIndex] instanceof String) {

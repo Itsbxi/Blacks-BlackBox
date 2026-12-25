@@ -115,7 +115,7 @@ public final class DexOverlayBuilder {
      * before manifest meta-data/removal support) are rebuilt instead
      * of silently reused.
      */
-    static final int ENGINE_VERSION = 38;
+    static final int ENGINE_VERSION = 39;
 
     /** Serialises overlay work within this process; the file lock
      *  below serialises it across guest/UI processes. */
@@ -800,12 +800,50 @@ public final class DexOverlayBuilder {
             try {
                 build(info, appDir, cacheDir, patches, report,
                         packageName, userId, deadlineMs);
-                writeText(marker, markerText("ok"));
-                // Successful build (incl. Morphe): clear every
-                // crash/timeout/retry guard so nothing stale can
-                // skip the overlay on a later launch.
-                new File(cacheDir, "build-failed.marker").delete();
-                new File(cacheDir, "auto-retry.marker").delete();
+                // Transient Morphe failure (patch process bind
+                // timed out/unavailable) must NOT be cached as a
+                // completed overlay: v38 cached it as done, so
+                // every later launch replayed "[cached] Morphe
+                // FAILED" and Settings never applied. Leave no
+                // done.marker, record build-failed instead: the
+                // next launch gets the one automatic retry
+                // (claimAutoRetry), and Build overlay now from
+                // the host Patch screen always rebuilds. This
+                // launch still applies the declarative fallback.
+                boolean transientMorpheFailure = false;
+                for (String line : report) {
+                    if (line.contains("patch process unavailable")
+                            || line.contains("bind timed out")
+                            || line.contains(
+                                    "bindService returned false")) {
+                        transientMorpheFailure = true;
+                        break;
+                    }
+                }
+                if (transientMorpheFailure) {
+                    marker.delete();
+                    try {
+                        writeText(new File(cacheDir,
+                                "build-failed.marker"),
+                                markerText("morphe patch process "
+                                        + "unavailable (transient); "
+                                        + "not cached"));
+                    } catch (Throwable ignored) {
+                    }
+                    report.add("Overlay NOT cached: Morphe patch "
+                            + "process was unavailable (transient); "
+                            + "next launch auto-retries once, or "
+                            + "tap Build overlay now in Patch Files "
+                            + "(host process) to retry now.");
+                } else {
+                    writeText(marker, markerText("ok"));
+                    // Successful build (incl. Morphe): clear every
+                    // crash/timeout/retry guard so nothing stale
+                    // can skip the overlay on a later launch.
+                    new File(cacheDir, "build-failed.marker")
+                            .delete();
+                    new File(cacheDir, "auto-retry.marker").delete();
+                }
             } catch (BuildAborted aborted) {
                 try {
                     writeText(new File(cacheDir, "build-failed.marker"),

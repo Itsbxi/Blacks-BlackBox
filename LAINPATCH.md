@@ -402,3 +402,21 @@ cached by module fingerprint so retries skip the merge.
 - Needs the new APK once (embedded engine is APK-side; the v37
   engine dex alone cannot update it). Engine bump invalidates
   cached overlays, so the next launch/Build overlay rebuilds.
+
+## Patch-process bind deadlock (engine v39)
+- Root cause of v38 in-guest "bind timed out": guest overlay builds
+  run on the guest main thread (bindApplication), but
+  Context.bindService delivered onServiceConnected on the main
+  looper, which could never run while the build awaited the
+  connect latch. The :patch process started; the callback starved.
+  Fix: bind with the API 26+ Handler overload delivering the
+  callback on the reply thread, explicit host component (guest
+  context package is the guest's), and the IActivityManagerProxy
+  host bypass matches PatchProcessService by class name and
+  rewrites the component to the host package.
+- Transient Morphe failures (patch process unavailable / bind
+  timed out) are no longer cached as a completed overlay: no
+  done.marker, build-failed.marker instead, so the next launch
+  gets the one automatic retry and Build overlay now (host)
+  rebuilds immediately. Declarative fallback still applies for
+  that launch. Engine v39 invalidates the v38 cached failure.
