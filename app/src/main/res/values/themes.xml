@@ -45,6 +45,7 @@
         <item name="toolbarStyle">@style/Widget.BlackBox.Toolbar</item>
         <item name="bottomNavigationStyle">@style/Widget.BlackBox.BottomNavigation</item>
         <item name="switchStyle">@style/Widget.BlackBox.Switch</item>
+        <item name="materialSwitchStyle">@style/Widget.BlackBox.MaterialSwitch</item>
         <item name="checkboxStyle">@style/Widget.BlackBox.CheckBox</item>
         <item name="radioButtonStyle">@style/Widget.BlackBox.Radio</item>
         <item name="sliderStyle">@style/Widget.BlackBox.Slider</item>
@@ -150,17 +151,25 @@
     <style name="Widget.BlackBox.NavIndicator" parent="Widget.Material3.BottomNavigationView.ActiveIndicator">
         <item name="android:color">@color/secondary_container</item>
     </style>
+    <!-- Enabled options are clearly blue/white; disabled options stay muted. -->
     <style name="Widget.BlackBox.Switch" parent="Widget.Material3.CompoundButton.Switch">
-        <item name="thumbTint">@color/primary_text</item>
-        <item name="trackTint">@color/secondary_container</item>
+        <item name="thumbTint">@color/switch_thumb</item>
+        <item name="trackTint">@color/switch_track</item>
+        <item name="android:textColor">@color/option_text</item>
+    </style>
+    <style name="Widget.BlackBox.MaterialSwitch" parent="Widget.Material3.CompoundButton.MaterialSwitch">
+        <item name="thumbTint">@color/switch_thumb</item>
+        <item name="trackTint">@color/switch_track</item>
+        <item name="thumbIconTint">@color/checkbox_button</item>
+        <item name="android:textColor">@color/option_text</item>
     </style>
     <style name="Widget.BlackBox.CheckBox" parent="Widget.Material3.CompoundButton.CheckBox">
-        <item name="buttonTint">@color/accent</item>
-        <item name="android:textColor">@color/primary_text</item>
+        <item name="buttonTint">@color/checkbox_button</item>
+        <item name="android:textColor">@color/option_text</item>
     </style>
     <style name="Widget.BlackBox.Radio" parent="Widget.Material3.CompoundButton.RadioButton">
-        <item name="buttonTint">@color/accent</item>
-        <item name="android:textColor">@color/primary_text</item>
+        <item name="buttonTint">@color/checkbox_button</item>
+        <item name="android:textColor">@color/option_text</item>
     </style>
     <style name="Widget.BlackBox.Slider" parent="Widget.Material3.Slider">
         <item name="thumbColor">@color/accent</item>

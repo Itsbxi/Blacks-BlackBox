@@ -9,12 +9,15 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
-import android.widget.CheckBox
+import android.widget.CompoundButton
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.Spinner
+import android.widget.Switch
 import android.widget.TextView
+import androidx.appcompat.widget.SwitchCompat
+import com.google.android.material.switchmaterial.SwitchMaterial
 
 /** Shared Discovery-photo style: dark bg, rounded cards, pills, blue accent. */
 object LainUi {
@@ -27,6 +30,39 @@ object LainUi {
     val TEXT: Int = Color.rgb(232, 235, 240)
     val MUTED: Int = Color.rgb(154, 160, 170)
     val BLUE: Int = Color.rgb(10, 77, 140)
+    val ACCENT: Int = Color.rgb(77, 157, 224)    // #4D9DE0, enabled options
+    val SWITCH_ON: Int = Color.rgb(27, 111, 184) // #1B6FB8, enabled track
+
+    private fun stateList(checked: Int, unchecked: Int): ColorStateList =
+        ColorStateList(
+            arrayOf(
+                intArrayOf(-android.R.attr.state_enabled),
+                intArrayOf(android.R.attr.state_checked),
+                intArrayOf()
+            ),
+            intArrayOf(STROKE, checked, unchecked)
+        )
+
+    /** Enabled = blue/white, disabled = muted, for any option control. */
+    fun styleOption(view: CompoundButton) {
+        view.setTextColor(stateList(TEXT, MUTED))
+        when (view) {
+            is SwitchMaterial -> {
+                view.thumbTintList = stateList(Color.WHITE, MUTED)
+                view.trackTintList = stateList(SWITCH_ON, CARD_INNER)
+                view.thumbIconTintList = stateList(ACCENT, MUTED)
+            }
+            is SwitchCompat -> {
+                view.thumbTintList = stateList(Color.WHITE, MUTED)
+                view.trackTintList = stateList(SWITCH_ON, CARD_INNER)
+            }
+            is Switch -> {
+                view.thumbTintList = stateList(Color.WHITE, MUTED)
+                view.trackTintList = stateList(SWITCH_ON, CARD_INNER)
+            }
+            else -> view.buttonTintList = stateList(ACCENT, MUTED)
+        }
+    }
 
     fun dp(context: Context, value: Int): Int =
         (value * context.resources.displayMetrics.density).toInt()
@@ -133,10 +169,7 @@ object LainUi {
                     if (it.topMargin == 0) it.topMargin = dp(context, 8)
                 }
             }
-            is CheckBox -> {
-                view.setTextColor(TEXT)
-                view.buttonTintList = ColorStateList.valueOf(BLUE)
-            }
+            is CompoundButton -> styleOption(view)
             is EditText -> {
                 view.background = outline(context, 12)
                 view.setTextColor(TEXT)
