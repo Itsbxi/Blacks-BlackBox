@@ -167,9 +167,9 @@ public final class TokiSettings {
                     1, false),
 
             new Feature("discovery_scan", SECTION_MANAGEMENT, "Method discovery scan",
-                    "Extra diagnostics. Host symbols and model classes resolve " +
-                            "automatically per TikTok build (strict + relaxed " +
-                            "fingerprints, cached); this logs candidates too.",
+                    "Scans TikTok's dex for candidate classes/methods and logs " +
+                            "them. Phase-2 host symbols resolve automatically; " +
+                            "this is extra diagnostics.",
                     1, false)
     ));
 

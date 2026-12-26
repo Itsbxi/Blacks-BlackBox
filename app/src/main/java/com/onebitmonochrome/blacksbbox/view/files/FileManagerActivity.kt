@@ -19,6 +19,7 @@ import android.widget.*
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.FileProvider
 import com.onebitmonochrome.blacksbbox.view.base.LoadingActivity
+import com.onebitmonochrome.blacksbbox.view.patch.LainUi
 import top.niunaijun.blackbox.BlackBoxCore
 import top.niunaijun.blackbox.core.env.BEnvironment
 import java.io.*
@@ -62,8 +63,8 @@ class FileManagerActivity : LoadingActivity() {
         super.onCreate(savedInstanceState)
         userId = intent.getIntExtra("userID", 0)
         root = virtualRoot(); current = root
-        val bg = Color.parseColor("#0B0D10"); val card = Color.parseColor("#15181E")
-        val text = Color.WHITE; val muted = Color.parseColor("#9AA4B2"); val accent = Color.parseColor("#2E7CD6")
+        LainUi.apply(this); val bg = LainUi.BG; val card = LainUi.CARD
+        val text = LainUi.TEXT; val muted = LainUi.MUTED; val accent = LainUi.ACCENT
         fun tv(s: String, size: Float = 15f, bold: Boolean = false) = TextView(this).apply {
             this.text = s; textSize = size; setTextColor(text); if (bold) typeface = Typeface.DEFAULT_BOLD
         }
@@ -126,15 +127,15 @@ class FileManagerActivity : LoadingActivity() {
             override fun getView(p: Int, v: View?, parent: ViewGroup): View {
                 val f = items[p]
                 val row = LinearLayout(this@FileManagerActivity).apply {
-                    orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.parseColor("#15181E"))
+                    orientation = LinearLayout.VERTICAL; setBackgroundColor(LainUi.CARD)
                     setPadding(24, 18, 24, 18); layoutParams = AbsListView.LayoutParams(-1, -2)
                 }
                 row.addView(TextView(this@FileManagerActivity).apply {
-                    text = "${icon(f)}  ${f.name}"; textSize = 16f; setTextColor(Color.WHITE)
+                    text = "${icon(f)}  ${f.name}"; textSize = 16f; setTextColor(LainUi.TEXT)
                 })
                 row.addView(TextView(this@FileManagerActivity).apply {
                     text = if (f.isDirectory) "Folder · ${date(f.lastModified())}" else "${size(f.length())} · ${date(f.lastModified())}"
-                    textSize = 12f; setTextColor(Color.parseColor("#9AA4B2"))
+                    textSize = 12f; setTextColor(LainUi.MUTED)
                 })
                 val wrap = LinearLayout(this@FileManagerActivity).apply { setPadding(0, 6, 0, 6); addView(row, LinearLayout.LayoutParams(-1, -2)) }
                 return wrap

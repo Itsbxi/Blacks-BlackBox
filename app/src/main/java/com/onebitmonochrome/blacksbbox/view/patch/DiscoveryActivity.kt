@@ -71,6 +71,7 @@ class DiscoveryActivity : BaseActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        LainUi.apply(this)
         userId = intent.getIntExtra(EXTRA_USER_ID, 0)
         packageName = intent.getStringExtra(EXTRA_PACKAGE) ?: ""
         window.statusBarColor = BG
@@ -759,7 +760,7 @@ class DiscoveryActivity : BaseActivity() {
     /** Globe glyph drawn, not emoji: circle + meridians. */
     private class GlobeView(context: Context) : View(context) {
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.rgb(190, 196, 205)
+            color = LainUi.MUTED
             style = Paint.Style.STROKE
             strokeWidth = 3f
         }
@@ -781,15 +782,15 @@ class DiscoveryActivity : BaseActivity() {
     companion object {
         private const val EXTRA_USER_ID = "userID"
         private const val EXTRA_PACKAGE = "packageName"
-        private val BG = Color.rgb(11, 13, 16)
-        private val CARD = Color.rgb(21, 24, 30)
-        private val CARD_INNER = Color.rgb(38, 42, 50)
-        private val PILL_BG = Color.rgb(28, 32, 39)
-        private val PILL_SEL = Color.rgb(47, 54, 70)
-        private val STROKE = Color.rgb(58, 63, 71)
-        private val TEXT = Color.rgb(232, 235, 240)
-        private val MUTED = Color.rgb(154, 160, 170)
-        private val BLUE = Color.rgb(10, 77, 140)
+        private val BG: Int get() = LainUi.BG
+        private val CARD: Int get() = LainUi.CARD
+        private val CARD_INNER: Int get() = LainUi.CARD_INNER
+        private val PILL_BG: Int get() = LainUi.PILL_BG
+        private val PILL_SEL: Int get() = LainUi.PILL_SEL
+        private val STROKE: Int get() = LainUi.STROKE
+        private val TEXT: Int get() = LainUi.TEXT
+        private val MUTED: Int get() = LainUi.MUTED
+        private val BLUE: Int get() = LainUi.BLUE
 
         fun start(context: Context, userId: Int, packageName: String) {
             context.startActivity(

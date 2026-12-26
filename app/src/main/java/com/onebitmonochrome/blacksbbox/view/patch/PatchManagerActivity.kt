@@ -350,6 +350,7 @@ class PatchManagerActivity : BaseActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        LainUi.apply(this)
         userId = intent.getIntExtra(EXTRA_USER_ID, 0)
         packageName = intent.getStringExtra(EXTRA_PACKAGE) ?: ""
         appName = intent.getStringExtra(EXTRA_APP_NAME) ?: packageName

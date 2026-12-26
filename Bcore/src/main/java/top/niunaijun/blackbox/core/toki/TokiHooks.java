@@ -107,15 +107,6 @@ public final class TokiHooks {
                     resolved = TokiDexScan.loadCache(userId, identity);
                     if (resolved != null) {
                         log("Toki scan: cache hit " + resolved.describe());
-                        if (!resolved.errors.isEmpty()) {
-                            // Partial result (some symbols unresolved on
-                            // this TikTok build): rescan in background
-                            // with relaxed discovery instead of replaying
-                            // the same failure every launch.
-                            log("Toki scan: cached result partial, rescanning "
-                                    + "in background for unresolved symbols");
-                            startBackgroundScan(application, packageName, userId, xposed);
-                        }
                     } else {
                         log("Toki scan: no cache for this TikTok build, "
                                 + "scanning in background");
@@ -208,8 +199,6 @@ public final class TokiHooks {
     }
 
     private static volatile TokiFeedFilter activeFeedFilter;
-    private static final Set<String> SYMBOL_FEATURES_INSTALLED =
-            Collections.synchronizedSet(new LinkedHashSet<>());
 
     private static boolean featureEnabled(int userId, String featureId) {
         for (TokiSettings.Feature feature : TokiSettings.FEATURES) {
@@ -225,10 +214,7 @@ public final class TokiHooks {
                 "feed_hide_ads", "feed_hide_live", "feed_hide_photo", "feed_hide_ai",
                 "feed_hide_cards", "feed_hide_offline", "feed_filter_ranges",
                 "feed_filter_keywords", "playback_background", "playback_auto_scroll",
-                "author_region", "comment_translate", "playback_speed",
-                "media_download_no_watermark", "media_save_any",
-                "playback_music_unlock", "layout_hide_top_tabs",
-                "layout_hide_bottom_nav", "layout_clean_mode", "discovery_scan"
+                "author_region", "comment_translate"
         };
         for (String id : ids) if (featureEnabled(userId, id)) return true;
         return false;
@@ -249,28 +235,6 @@ public final class TokiHooks {
                 if (filter != null) {
                     List<String> points = filter.hookResolvedSymbols(resolved);
                     log("Toki feed_filter: symbol admission points added " + points);
-                } else if (featureEnabled(userId, "feed_hide_ads")
-                        || featureEnabled(userId, "feed_hide_live")
-                        || featureEnabled(userId, "feed_hide_photo")
-                        || featureEnabled(userId, "feed_hide_ai")
-                        || featureEnabled(userId, "feed_hide_cards")
-                        || featureEnabled(userId, "feed_hide_offline")
-                        || featureEnabled(userId, "feed_filter_ranges")
-                        || featureEnabled(userId, "feed_filter_keywords")) {
-                    // Feed filter could not install before the scan
-                    // (e.g. Aweme renamed): install now with discovered
-                    // classes instead of waiting for next launch.
-                    try {
-                        TokiFeedFilter late = TokiFeedFilter.install(
-                                application, userId, xposed,
-                                TokiHooks::logAndSave, resolved);
-                        activeFeedFilter = late;
-                        log("Toki feature feed_filter: installed after scan");
-                    } catch (Throwable failure) {
-                        log("Toki feature feed_filter: post-scan install failed "
-                                + failure.getClass().getSimpleName() + ": "
-                                + failure.getMessage());
-                    }
                 }
                 installSymbolFeatures(application, userId, xposed, resolved);
                 saveReport();
@@ -289,50 +253,42 @@ public final class TokiHooks {
     private static void installSymbolFeatures(Application application, int userId,
                                               ModuleXposedInterface xposed,
                                               TokiDexScan.Resolved resolved) {
-        if (featureEnabled(userId, "playback_auto_scroll")
-                && SYMBOL_FEATURES_INSTALLED.add("playback_auto_scroll")) {
+        if (featureEnabled(userId, "playback_auto_scroll")) {
             try {
                 String result = TokiPhase2.installAutoScroll(
                         application, xposed, resolved, TokiHooks::logAndSave);
                 log("Toki feature playback_auto_scroll: installed (" + result + ")");
             } catch (Throwable failure) {
-                SYMBOL_FEATURES_INSTALLED.remove("playback_auto_scroll");
                 log("Toki feature playback_auto_scroll: failed "
                         + failure.getClass().getSimpleName() + ": " + failure.getMessage());
             }
         }
-        if (featureEnabled(userId, "playback_background")
-                && SYMBOL_FEATURES_INSTALLED.add("playback_background")) {
+        if (featureEnabled(userId, "playback_background")) {
             try {
                 String result = TokiPhase2.installBackgroundAudio(
                         application, xposed, resolved, TokiHooks::logAndSave);
                 log("Toki feature playback_background: installed (" + result + ")");
             } catch (Throwable failure) {
-                SYMBOL_FEATURES_INSTALLED.remove("playback_background");
                 log("Toki feature playback_background: failed "
                         + failure.getClass().getSimpleName() + ": " + failure.getMessage());
             }
         }
-        if (featureEnabled(userId, "author_region")
-                && SYMBOL_FEATURES_INSTALLED.add("author_region")) {
+        if (featureEnabled(userId, "author_region")) {
             try {
                 String result = TokiPhase2.installAuthorRegion(
                         application, xposed, resolved, TokiHooks::logAndSave);
                 log("Toki feature author_region: installed (" + result + ")");
             } catch (Throwable failure) {
-                SYMBOL_FEATURES_INSTALLED.remove("author_region");
                 log("Toki feature author_region: failed "
                         + failure.getClass().getSimpleName() + ": " + failure.getMessage());
             }
         }
-        if (featureEnabled(userId, "comment_translate")
-                && SYMBOL_FEATURES_INSTALLED.add("comment_translate")) {
+        if (featureEnabled(userId, "comment_translate")) {
             try {
                 String result = TokiPhase2.installCommentTranslate(
                         application, xposed, resolved, TokiHooks::logAndSave);
                 log("Toki feature comment_translate: installed (" + result + ")");
             } catch (Throwable failure) {
-                SYMBOL_FEATURES_INSTALLED.remove("comment_translate");
                 log("Toki feature comment_translate: failed "
                         + failure.getClass().getSimpleName() + ": " + failure.getMessage());
             }
@@ -346,26 +302,18 @@ public final class TokiHooks {
                                          ModuleXposedInterface xposed,
                                          boolean lsPlantOk,
                                          TokiDexScan.Resolved resolved) throws Exception {
-        boolean symbolFeature = feature.id.equals("playback_auto_scroll")
-                || feature.id.equals("playback_background")
-                || feature.id.equals("author_region")
-                || feature.id.equals("comment_translate");
-        if (symbolFeature && !SYMBOL_FEATURES_INSTALLED.add(feature.id)) {
-            return "already installed";
-        }
-        try {
         switch (feature.id) {
             case "playback_speed":
                 if (!lsPlantOk) throw new IllegalStateException("LSPlant unavailable");
-                return installPlaybackSpeed(application, userId, xposed, resolved);
+                return installPlaybackSpeed(application, userId, xposed);
             case "layout_clean":
                 return installLayoutClean(application);
             case "media_download_no_watermark":
                 if (!lsPlantOk) throw new IllegalStateException("LSPlant unavailable");
-                return installDownloadNoWatermark(application, xposed, resolved);
+                return installDownloadNoWatermark(application, xposed);
             case "playback_music_unlock":
                 if (!lsPlantOk) throw new IllegalStateException("LSPlant unavailable");
-                return installMusicUnlock(application, xposed, resolved);
+                return installMusicUnlock(application, xposed);
             case "region_sim":
                 if (!lsPlantOk) throw new IllegalStateException("LSPlant unavailable");
                 return TokiRegion.installSim(xposed, TokiRegion.resolve(userId),
@@ -414,10 +362,6 @@ public final class TokiHooks {
             default:
                 throw new IllegalStateException("No installer for " + feature.id);
         }
-        } catch (Exception failure) {
-            if (symbolFeature) SYMBOL_FEATURES_INSTALLED.remove(feature.id);
-            throw failure;
-        }
     }
 
     // ---- Playback speed -------------------------------------------------
@@ -427,8 +371,7 @@ public final class TokiHooks {
     // main feed player on this TikTok version.
 
     private static String installPlaybackSpeed(Application application, int userId,
-                                               ModuleXposedInterface xposed,
-                                               TokiDexScan.Resolved resolved) throws Exception {
+                                               ModuleXposedInterface xposed) throws Exception {
         final float speed = TokiSettings.getPlaybackSpeed(userId);
         // TikTok's own player: PlayerController keeps a stable class
         // name; its speed setter name is obfuscated, so discover
@@ -437,9 +380,7 @@ public final class TokiHooks {
         int controllerHooks = 0;
         try {
             Class<?> controller = Class.forName(
-                    resolved != null ? resolved.symbolOr("MODEL_PLAYER",
-                            "com.ss.android.ugc.aweme.feed.controller.PlayerController")
-                            : "com.ss.android.ugc.aweme.feed.controller.PlayerController",
+                    "com.ss.android.ugc.aweme.feed.controller.PlayerController",
                     false, application.getClassLoader());
             for (Method method : controller.getDeclaredMethods()) {
                 if (method.getParameterCount() == 1
@@ -461,32 +402,6 @@ public final class TokiHooks {
             log("Toki playback_speed: PlayerController unavailable ("
                     + failure.getClass().getSimpleName() + ")");
         }
-        // ExoPlayer (media3 / exoplayer2) speed setters, if present.
-        int exoHooks = 0;
-        for (String exoName : new String[]{
-                "androidx.media3.exoplayer.ExoPlayerImpl",
-                "com.google.android.exoplayer2.ExoPlayerImpl",
-                "androidx.media3.common.Player",
-                "com.google.android.exoplayer2.Player"}) {
-            try {
-                Class<?> exo = Class.forName(exoName, false,
-                        application.getClassLoader());
-                for (Method method : exo.getDeclaredMethods()) {
-                    if (method.getParameterCount() == 1
-                            && method.getParameterTypes()[0] == float.class
-                            && method.getName().toLowerCase(Locale.ROOT)
-                                    .contains("speed")) {
-                        method.setAccessible(true);
-                        xposed.hook(method).setId("toki_speed_exo_" + method.getName())
-                                .intercept(chain -> chain.proceed(new Object[]{speed}));
-                        exoHooks++;
-                        log("Toki playback_speed: hooked " + exoName + "."
-                                + method.getName() + "(float)");
-                    }
-                }
-            } catch (Throwable ignored) {
-            }
-        }
         Method target = MediaPlayer.class.getMethod(
                 "setPlaybackParams", PlaybackParams.class);
         final AtomicBoolean logged = new AtomicBoolean(false);
@@ -501,7 +416,6 @@ public final class TokiHooks {
             return chain.proceed(new Object[]{params});
         });
         return "PlayerController speed hooks=" + controllerHooks
-                + ", ExoPlayer hooks=" + exoHooks
                 + ", MediaPlayer.setPlaybackParams -> " + speed + "x";
     }
 
@@ -512,78 +426,38 @@ public final class TokiHooks {
     // Video no-watermark address falls back to the play address.
 
     private static String installDownloadNoWatermark(
-            Application application, ModuleXposedInterface xposed,
-            TokiDexScan.Resolved resolved) throws Exception {
+            Application application, ModuleXposedInterface xposed) throws Exception {
         ClassLoader loader = application.getClassLoader();
         int hooks = 0;
-        // Each hook isolated: one renamed getter/class in a TikTok
-        // update must not kill the rest. Classes come from structural
-        // discovery when the scan found them, stable names otherwise.
-        Class<?> acl = load(loader, resolved != null
-                ? resolved.symbolOr("MODEL_ACL",
-                        "com.ss.android.ugc.aweme.feed.model.ACLCommonShare")
-                : "com.ss.android.ugc.aweme.feed.model.ACLCommonShare");
+        Class<?> acl = Class.forName(
+                "com.ss.android.ugc.aweme.feed.model.ACLCommonShare", false, loader);
         hooks += hookConstant(xposed, acl, "getTranscode", 1);
         hooks += hookConstant(xposed, acl, "getMute", false);
         hooks += hookConstant(xposed, acl, "getCode", 0);
         hooks += hookConstant(xposed, acl, "getShowType", 2);
         hooks += hookConstant(xposed, acl, "getPopupMsg", "");
 
-        Class<?> video = load(loader, resolved != null
-                ? resolved.symbolOr("MODEL_VIDEO",
-                        "com.ss.android.ugc.aweme.feed.model.Video")
-                : "com.ss.android.ugc.aweme.feed.model.Video");
-        Method noWatermark = findGetter(video, "getDownloadNoWatermarkAddr",
-                "watermark", "addr");
-        final Method playAddr = findGetter(video, "getPlayAddr", "play", "addr");
-        if (noWatermark != null && playAddr != null) {
-            final AtomicBoolean logged = new AtomicBoolean(false);
-            xposed.hook(noWatermark).setId("toki_download_addr").intercept(chain -> {
-                Object original = chain.proceed();
-                if (hasUrls(original)) return original;
-                Object fallback = playAddr.invoke(chain.getThisObject());
-                if (hasUrls(fallback)) {
-                    if (logged.compareAndSet(false, true)) {
-                        log("Toki media_download_no_watermark: using play address fallback");
-                        saveReport();
-                    }
-                    return fallback;
+        Class<?> video = Class.forName(
+                "com.ss.android.ugc.aweme.feed.model.Video", false, loader);
+        Method noWatermark = video.getMethod("getDownloadNoWatermarkAddr");
+        final Method playAddr = video.getMethod("getPlayAddr");
+        final AtomicBoolean logged = new AtomicBoolean(false);
+        xposed.hook(noWatermark).setId("toki_download_addr").intercept(chain -> {
+            Object original = chain.proceed();
+            if (hasUrls(original)) return original;
+            Object fallback = playAddr.invoke(chain.getThisObject());
+            if (hasUrls(fallback)) {
+                if (logged.compareAndSet(false, true)) {
+                    log("Toki media_download_no_watermark: using play address fallback");
+                    saveReport();
                 }
-                return original;
-            });
-            hooks++;
-        } else {
-            log("Toki media_download_no_watermark: Video addr getters not found "
-                    + "(noWatermark=" + (noWatermark != null)
-                    + " play=" + (playAddr != null) + "); ACL hooks still apply");
-        }
+                return fallback;
+            }
+            return original;
+        });
+        hooks++;
         if (hooks == 0) throw new IllegalStateException("No download hooks installed");
         return hooks + " ACL/Video hooks";
-    }
-
-    /** No-arg getter by exact name, else unique name containing both
-     *  keywords (renamed getter in a TikTok update). */
-    private static Method findGetter(Class<?> clazz, String exact,
-                                     String keyword1, String keyword2) {
-        if (clazz == null) return null;
-        try {
-            return clazz.getMethod(exact);
-        } catch (Throwable ignored) {
-        }
-        Method found = null;
-        for (Method method : clazz.getMethods()) {
-            String lower = method.getName().toLowerCase(Locale.ROOT);
-            if (method.getParameterCount() == 0
-                    && lower.contains(keyword1) && lower.contains(keyword2)) {
-                if (found != null) return null; // ambiguous, do not guess
-                found = method;
-            }
-        }
-        if (found != null) {
-            log("Toki discovery: " + clazz.getSimpleName() + "." + exact
-                    + " renamed -> " + found.getName());
-        }
-        return found;
     }
 
     private static boolean hasUrls(Object urlModel) {
@@ -601,27 +475,27 @@ public final class TokiHooks {
     // getters on the stable-named Music/MusicModel/mute models.
 
     private static String installMusicUnlock(
-            Application application, ModuleXposedInterface xposed,
-            TokiDexScan.Resolved resolved) throws Exception {
+            Application application, ModuleXposedInterface xposed) throws Exception {
         ClassLoader loader = application.getClassLoader();
         int hooks = 0;
-        Class<?> music = load(loader, resolved != null
-                ? resolved.symbolOr("MODEL_MUSIC",
-                        "com.ss.android.ugc.aweme.music.model.Music")
-                : "com.ss.android.ugc.aweme.music.model.Music");
-        Class<?> musicModel = load(loader, resolved != null
-                ? resolved.symbolOr("MODEL_MUSIC_MODEL",
-                        "com.ss.android.ugc.aweme.shortvideo.model.MusicModel")
-                : "com.ss.android.ugc.aweme.shortvideo.model.MusicModel");
-        Class<?> mute = load(loader,
-                "com.ss.android.ugc.aweme.feed.model.AwemeStatus$VideoMuteInfo");
-        hooks += hookConstant(xposed, music, "getMusicStatus", 1);
-        hooks += hookConstant(xposed, music, "getOfflineDesc", "");
-        hooks += hookConstant(xposed, music, "isPreventDownload", false);
-        hooks += hookConstant(xposed, musicModel, "getMusicStatus", 1);
-        hooks += hookConstant(xposed, musicModel, "isOffline", false);
-        hooks += hookConstant(xposed, mute, "isMute", false);
-        hooks += hookConstant(xposed, mute, "getMuteDesc", "");
+        hooks += hookConstant(xposed, load(loader,
+                "com.ss.android.ugc.aweme.music.model.Music"), "getMusicStatus", 1);
+        hooks += hookConstant(xposed, load(loader,
+                "com.ss.android.ugc.aweme.music.model.Music"), "getOfflineDesc", "");
+        hooks += hookConstant(xposed, load(loader,
+                "com.ss.android.ugc.aweme.music.model.Music"), "isPreventDownload", false);
+        hooks += hookConstant(xposed, load(loader,
+                "com.ss.android.ugc.aweme.shortvideo.model.MusicModel"),
+                "getMusicStatus", 1);
+        hooks += hookConstant(xposed, load(loader,
+                "com.ss.android.ugc.aweme.shortvideo.model.MusicModel"),
+                "isOffline", false);
+        hooks += hookConstant(xposed, load(loader,
+                "com.ss.android.ugc.aweme.feed.model.AwemeStatus$VideoMuteInfo"),
+                "isMute", false);
+        hooks += hookConstant(xposed, load(loader,
+                "com.ss.android.ugc.aweme.feed.model.AwemeStatus$VideoMuteInfo"),
+                "getMuteDesc", "");
         if (hooks == 0) throw new IllegalStateException("No music model hooks installed");
         return hooks + " music/mute getter hooks";
     }
@@ -630,7 +504,6 @@ public final class TokiHooks {
         try {
             return Class.forName(name, false, loader);
         } catch (Throwable failure) {
-            log("Toki discovery: class not found " + name);
             return null;
         }
     }

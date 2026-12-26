@@ -70,6 +70,7 @@ class PatchesManagerActivity : BaseActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        LainUi.apply(this)
         window.statusBarColor = LainUi.BG
         window.navigationBarColor = LainUi.BG
         container = LinearLayout(this).apply {

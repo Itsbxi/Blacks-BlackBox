@@ -1,6 +1,7 @@
 package com.onebitmonochrome.blacksbbox.view.patch
 
 import android.content.Context
+import android.content.res.Configuration
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
@@ -19,19 +20,47 @@ import android.widget.TextView
 import androidx.appcompat.widget.SwitchCompat
 import com.google.android.material.switchmaterial.SwitchMaterial
 
-/** Shared Discovery-photo style: dark bg, rounded cards, pills, blue accent. */
+/**
+ * Shared Discovery style, adapted to the phone theme: dark cards
+ * (#0B0D10 / #15181E) in dark mode, light Google-style cards in light
+ * mode. Call [apply] with the activity context before reading colors;
+ * every builder below calls it too.
+ */
 object LainUi {
-    val BG: Int = Color.rgb(11, 13, 16)          // #0B0D10
-    val CARD: Int = Color.rgb(21, 24, 30)        // #15181E
-    val CARD_INNER: Int = Color.rgb(38, 42, 50)
-    val PILL_BG: Int = Color.rgb(28, 32, 39)
-    val PILL_SEL: Int = Color.rgb(47, 54, 70)
-    val STROKE: Int = Color.rgb(58, 63, 71)
-    val TEXT: Int = Color.rgb(232, 235, 240)
-    val MUTED: Int = Color.rgb(154, 160, 170)
-    val BLUE: Int = Color.rgb(10, 77, 140)
-    val ACCENT: Int = Color.rgb(77, 157, 224)    // #4D9DE0, enabled options
-    val SWITCH_ON: Int = Color.rgb(27, 111, 184) // #1B6FB8, enabled track
+    private var dark: Boolean = true
+
+    fun apply(context: Context) {
+        dark = (context.resources.configuration.uiMode and
+            Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+    }
+
+    val BG: Int get() = if (dark) Color.rgb(11, 13, 16) else Color.rgb(248, 250, 253)
+    val CARD: Int get() = if (dark) Color.rgb(21, 24, 30) else Color.rgb(255, 255, 255)
+    val CARD_INNER: Int get() = if (dark) Color.rgb(38, 42, 50) else Color.rgb(240, 244, 249)
+    val PILL_BG: Int get() = if (dark) Color.rgb(28, 32, 39) else Color.rgb(233, 238, 246)
+    val PILL_SEL: Int get() = if (dark) Color.rgb(47, 54, 70) else Color.rgb(211, 227, 253)
+    val STROKE: Int get() = if (dark) Color.rgb(58, 63, 71) else Color.rgb(196, 199, 197)
+    val TEXT: Int get() = if (dark) Color.rgb(232, 235, 240) else Color.rgb(31, 31, 31)
+    val MUTED: Int get() = if (dark) Color.rgb(154, 160, 170) else Color.rgb(68, 71, 70)
+    val BLUE: Int get() = if (dark) Color.rgb(10, 77, 140) else Color.rgb(11, 87, 208)
+    val ACCENT: Int get() = if (dark) Color.rgb(77, 157, 224) else Color.rgb(11, 87, 208)
+    val SWITCH_ON: Int get() = if (dark) Color.rgb(27, 111, 184) else Color.rgb(11, 87, 208)
+
+    /** Smooth entrance: fade + slight rise, respecting animator scale. */
+    fun enter(view: View, delayMs: Long = 0L) {
+        val scale = try {
+            android.provider.Settings.Global.getFloat(
+                view.context.contentResolver,
+                android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f)
+        } catch (_: Exception) { 1f }
+        if (scale <= 0f) return
+        view.alpha = 0f
+        view.translationY = dp(view.context, 14).toFloat()
+        view.animate().alpha(1f).translationY(0f)
+            .setStartDelay(delayMs).setDuration(320L)
+            .setInterpolator(android.view.animation.PathInterpolator(0.05f, 0.7f, 0.1f, 1f))
+            .start()
+    }
 
     private fun stateList(checked: Int, unchecked: Int): ColorStateList =
         ColorStateList(
@@ -82,7 +111,7 @@ object LainUi {
             setStroke(dp(context, 1), STROKE)
         }
 
-    fun card(context: Context): LinearLayout = LinearLayout(context).apply {
+    fun card(context: Context): LinearLayout { apply(context); return LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
         background = round(context, CARD, 24)
         setPadding(dp(context, 20), dp(context, 20), dp(context, 20), dp(context, 20))
@@ -90,12 +119,18 @@ object LainUi {
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT
         ).apply { topMargin = dp(context, 16) }
-    }
+        layoutTransition = android.animation.LayoutTransition().apply {
+            enableTransitionType(android.animation.LayoutTransition.CHANGING)
+            setDuration(220L)
+        }
+        enter(this)
+    } }
 
     fun topBar(
         context: Context, title: String, onBack: () -> Unit,
         vararg actions: Pair<String, () -> Unit>
     ): LinearLayout {
+        apply(context)
         val bar = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -157,12 +192,23 @@ object LainUi {
 
     /** Recursively restyle an existing programmatic view tree in place. */
     fun styleTree(context: Context, view: View) {
+        apply(context)
         when (view) {
             is Button -> {
                 view.background = round(context, BLUE, 12)
                 view.setTextColor(Color.WHITE)
                 view.isAllCaps = false
                 view.stateListAnimator = null
+                view.setOnTouchListener { v, e ->
+                    when (e.actionMasked) {
+                        android.view.MotionEvent.ACTION_DOWN ->
+                            v.animate().scaleX(0.97f).scaleY(0.97f).setDuration(110L).start()
+                        android.view.MotionEvent.ACTION_UP,
+                        android.view.MotionEvent.ACTION_CANCEL ->
+                            v.animate().scaleX(1f).scaleY(1f).setDuration(200L).start()
+                    }
+                    false
+                }
                 view.setPadding(dp(context, 16), dp(context, 10),
                     dp(context, 16), dp(context, 10))
                 (view.layoutParams as? ViewGroup.MarginLayoutParams)?.let {

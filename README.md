@@ -38,7 +38,7 @@ I made this fork to make the apps I actually care about usable in a virtualized 
 
 - TikTok cloned from installed apps no longer gets stuck loading; LSPosed/virtual-root hooks are gated to opted-in apps to avoid TikTok regressions
 
-- Built-in Toki features for TikTok (no separate module to clone/import/scope): feed filters, auto-scroll, background audio, clean layout, author region, comment translation, and region hiding with SIM/language/timezone/GPS presets. Enable them in Toki settings, then restart TikTok inside LainBox Virtual. Toki discovers its patch points in the installed TikTok build itself (strict + relaxed signature/string/call fingerprints and structural model profiles, cached per TikTok build), so TikTok updates rescan automatically; a feature that cannot be identified safely stays off and logs why instead of guessing.
+- Built-in Toki features for TikTok (no separate module to clone/import/scope): feed filters, auto-scroll, background audio, clean layout, author region, comment translation, and region hiding with SIM/language/timezone/GPS presets. Enable them in Toki settings, then restart TikTok inside LainBox Virtual.
 
 - Legacy Xposed module support alongside modern LSPosed modules, with auto-registration of cloned/imported modules (default disabled) and per-app module loading fixes
 
