@@ -449,3 +449,32 @@ cached by module fingerprint so retries skip the merge.
   is preserved as overlay-crashed.log and included in Send logs.
 - Engine v40 invalidates the v39 crash/skip state. Needs new APK
   once (foreground service + runner are APK-side).
+
+## Foreground notification fix + death reason (engine v41)
+- 2026-12-26 TikTok/HushFeed log (build-129, engine v40):
+  :patch died <1s after bind, heap ~504MB free, logcat
+  RemoteServiceException CannotPostForegroundServiceNotificationException
+  "Bad notification for startForeground"; overlay.log misreported
+  "Morphe FAILED: OutOfMemoryError: patch process died (likely OOM)".
+- Root cause: BlackBox hooks the notification manager in every
+  BAppClient process, and :patch is classified BAppClient. The
+  virtual BNotificationManagerService drops createNotificationChannel
+  for a pid with no guest ProcessRecord, so channel "lainpatch-patch"
+  never existed in the real system; startForeground's notification
+  was therefore bad and Android killed the process asynchronously
+  (not catchable at the call site).
+- Fix: INotificationManagerProxy delegates host-own processes
+  (main, :patch) to the real notification manager for channel
+  create/get/delete, groups, enqueue and cancel. PatchProcessService
+  preflights channel existence + own small icon
+  (ic_lainpatch_notification, NotificationCompat, ongoing, category
+  service) and runs bound-only if preflight fails; manifest declares
+  foregroundServiceType=specialUse + FOREGROUND_SERVICE_SPECIAL_USE.
+- Death reason: service acks MSG_STARTED before running; binder
+  death before ack / <10s is reported as startup death (not OOM,
+  likely FGS/notification or early crash), death well into a run as
+  cause-unknown possible OOM/LMK with elapsed + last log line.
+  OutOfMemoryError is now only a real OOM reported by the service.
+  "patch process died" joins the transient-failure list (not cached).
+- Engine v41 invalidates the v40 declarative-fallback cache.
+  Needs new APK once (service/proxy/runner are APK-side).

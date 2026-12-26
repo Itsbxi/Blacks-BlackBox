@@ -12,6 +12,7 @@
         tools:ignore="QueryAllPackagesPermission" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
 
     
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
@@ -90,7 +91,12 @@
         <service
             android:name=".view.patch.PatchProcessService"
             android:exported="false"
-            android:process=":patch" />
+            android:foregroundServiceType="specialUse"
+            android:process=":patch">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Building a Morphe patch overlay for a cloned app" />
+        </service>
         <activity
             android:name=".view.superuser.SuRequestActivity"
             android:excludeFromRecents="true"

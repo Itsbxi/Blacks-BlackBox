@@ -13,6 +13,7 @@ import java.util.List;
 
 import black.android.app.BRNotificationManager;
 import black.android.content.pm.BRParceledListSlice;
+import top.niunaijun.blackbox.BlackBoxCore;
 import top.niunaijun.blackbox.app.BActivityThread;
 import top.niunaijun.blackbox.fake.frameworks.BNotificationManager;
 import top.niunaijun.blackbox.fake.hook.BinderInvocationStub;
@@ -53,11 +54,47 @@ public class INotificationManagerProxy extends BinderInvocationStub {
         return false;
     }
 
+    /**
+     * Host-own processes (main, :patch) are not guests: their
+     * notification calls must reach the real system. The virtual
+     * service drops channel creation for a pid with no guest
+     * ProcessRecord, so PatchProcessService's foreground
+     * notification referenced a channel the system never saw and
+     * Android killed :patch asynchronously with
+     * CannotPostForegroundServiceNotificationException
+     * ("Bad notification for startForeground", 2026-12-26 log).
+     */
+    static boolean isHostOwnProcess() {
+        try {
+            String host = BlackBoxCore.getHostPkg();
+            String process = BlackBoxCore.getAppProcessName();
+            if (process == null
+                    && android.os.Build.VERSION.SDK_INT >= 28) {
+                process = android.app.Application.getProcessName();
+            }
+            return host != null && process != null
+                    && (process.equals(host)
+                        || process.equals(host + ":patch"));
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    static Object callReal(Object who, Method method, Object[] args)
+            throws Throwable {
+        try {
+            return method.invoke(who, args);
+        } catch (java.lang.reflect.InvocationTargetException e) {
+            throw e.getCause() != null ? e.getCause() : e;
+        }
+    }
+
     @ProxyMethod("getNotificationChannel")
     public static class GetNotificationChannel extends MethodHook {
 
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            if (isHostOwnProcess()) return callReal(who, method, args);
             NotificationChannel notificationChannel = BNotificationManager.get().getNotificationChannel((String) args[args.length - 1]);
             return notificationChannel;
         }
@@ -68,6 +105,7 @@ public class INotificationManagerProxy extends BinderInvocationStub {
 
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            if (isHostOwnProcess()) return callReal(who, method, args);
             List<NotificationChannel> notificationChannels = BNotificationManager.get().getNotificationChannels(BActivityThread.getAppPackageName());
             return ParceledListSliceCompat.create(notificationChannels);
         }
@@ -78,6 +116,7 @@ public class INotificationManagerProxy extends BinderInvocationStub {
 
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            if (isHostOwnProcess()) return callReal(who, method, args);
             String tag = (String) args[getTagIndex()];
             int id = (int) args[getIdIndex()];
             BNotificationManager.get().cancelNotificationWithTag(id, tag);
@@ -102,6 +141,7 @@ public class INotificationManagerProxy extends BinderInvocationStub {
 
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            if (isHostOwnProcess()) return callReal(who, method, args);
             String tag = (String) args[getTagIndex()];
             int id = (int) args[getIdIndex()];
             Notification notification = MethodParameterUtils.getFirstParam(args, Notification.class);
@@ -124,6 +164,7 @@ public class INotificationManagerProxy extends BinderInvocationStub {
 
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            if (isHostOwnProcess()) return callReal(who, method, args);
             List<?> list = BRParceledListSlice.get(args[1]).getList();
             if (list == null)
                 return 0;
@@ -139,6 +180,7 @@ public class INotificationManagerProxy extends BinderInvocationStub {
 
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            if (isHostOwnProcess()) return callReal(who, method, args);
             BNotificationManager.get().deleteNotificationChannel((String) args[1]);
             return 0;
         }
@@ -150,6 +192,7 @@ public class INotificationManagerProxy extends BinderInvocationStub {
 
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            if (isHostOwnProcess()) return callReal(who, method, args);
             List<?> list = BRParceledListSlice.get(args[1]).getList();
             for (Object o : list) {
                 BNotificationManager.get().createNotificationChannelGroup((NotificationChannelGroup) o);
@@ -163,6 +206,7 @@ public class INotificationManagerProxy extends BinderInvocationStub {
 
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            if (isHostOwnProcess()) return callReal(who, method, args);
             BNotificationManager.get().deleteNotificationChannelGroup((String) args[1]);
             return 0;
         }
@@ -173,6 +217,7 @@ public class INotificationManagerProxy extends BinderInvocationStub {
 
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            if (isHostOwnProcess()) return callReal(who, method, args);
             List<NotificationChannelGroup> notificationChannelGroups = BNotificationManager.get().getNotificationChannelGroups(BActivityThread.getAppPackageName());
             return ParceledListSliceCompat.create(notificationChannelGroups);
         }

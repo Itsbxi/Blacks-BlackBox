@@ -13,6 +13,10 @@ import android.os.IBinder
 import android.os.Message
 import android.os.Messenger
 import android.os.Process
+import android.content.pm.ServiceInfo
+import android.util.Log
+import androidx.core.app.NotificationCompat
+import com.onebitmonochrome.blacksbbox.R
 import top.niunaijun.blackbox.core.patch.MorpheBridge
 import java.io.File
 
@@ -48,35 +52,69 @@ class PatchProcessService : Service() {
         // 462MB guest while the guest app is foreground; being
         // killed mid-run left building.marker behind and every
         // later launch skipped the overlay (HushFeed v39).
+        //
+        // Preflight is load-bearing: startForeground with a
+        // notification whose channel the real system does not
+        // know does NOT throw here -- Android kills the process
+        // asynchronously with RemoteServiceException
+        // CannotPostForegroundServiceNotificationException
+        // ("Bad notification for startForeground"), which the
+        // caller then misreported as OOM (2026-12-26 log: heap
+        // ~504MB free, died <1s after bind). That happened
+        // because BlackBox's virtual notification proxy dropped
+        // createNotificationChannel for this host-own :patch
+        // process (no guest ProcessRecord); the proxy now
+        // delegates host-own calls to the real system, and here
+        // we additionally verify the channel + small icon
+        // actually exist before going foreground. If anything
+        // is missing, run bound-only instead of dying.
         try {
+            val channelId = "lainpatch-patch"
+            val nm = getSystemService(
+                NotificationManager::class.java)
             if (Build.VERSION.SDK_INT >= 26) {
-                val nm = getSystemService(
-                    NotificationManager::class.java)
                 nm?.createNotificationChannel(
                     NotificationChannel(
-                        "lainpatch-patch", "LainPatch builds",
-                        NotificationManager.IMPORTANCE_LOW))
-                startForeground(41, Notification.Builder(
-                    this, "lainpatch-patch")
-                    .setContentTitle("LainPatch")
-                    .setContentText(
-                        "Building Morphe overlay...")
-                    .setSmallIcon(
-                        android.R.drawable.stat_sys_download)
-                    .build())
+                        channelId, "LainPatch builds",
+                        NotificationManager.IMPORTANCE_LOW).apply {
+                        description =
+                            "Morphe overlay builds for cloned apps"
+                        setShowBadge(false)
+                    })
+            }
+            val channelOk = Build.VERSION.SDK_INT < 26 ||
+                nm?.getNotificationChannel(channelId) != null
+            val icon = R.drawable.ic_lainpatch_notification
+            if (!channelOk || icon == 0) {
+                Log.w("PatchProcessService",
+                    "foreground notification preflight failed " +
+                        "(channelOk=" + channelOk + ", icon=" +
+                        icon + "); running bound-only")
             } else {
-                @Suppress("DEPRECATION")
-                startForeground(41, Notification.Builder(this)
-                    .setContentTitle("LainPatch")
-                    .setContentText(
-                        "Building Morphe overlay...")
-                    .setSmallIcon(
-                        android.R.drawable.stat_sys_download)
-                    .build())
+                val notification =
+                    NotificationCompat.Builder(this, channelId)
+                        .setContentTitle("LainPatch")
+                        .setContentText(
+                            "Building Morphe overlay...")
+                        .setSmallIcon(icon)
+                        .setOngoing(true)
+                        .setCategory(
+                            NotificationCompat.CATEGORY_SERVICE)
+                        .setPriority(
+                            NotificationCompat.PRIORITY_LOW)
+                        .build()
+                if (Build.VERSION.SDK_INT >= 29) {
+                    startForeground(41, notification,
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+                } else {
+                    startForeground(41, notification)
+                }
             }
         } catch (t: Throwable) {
             // FGS start refused (background restrictions):
             // run bound-only as before rather than not at all.
+            Log.w("PatchProcessService",
+                "startForeground refused; bound-only", t)
         }
         thread.start()
         messenger = Messenger(Handler(thread.looper) { msg ->
@@ -117,6 +155,15 @@ class PatchProcessService : Service() {
                 // Caller gone; the run's outputs stay on disk.
             }
         }
+        // Ack first: the caller distinguishes "died during
+        // startup" (notification/crash, heap untouched) from
+        // "died mid-run" (possible OOM/LMK) by whether this
+        // arrived, instead of labelling every binder death OOM.
+        send(MorphePatcherRunner.MSG_STARTED, Bundle().apply {
+            putInt("pid", Process.myPid())
+            putLong("heapMaxMb",
+                Runtime.getRuntime().maxMemory() / (1024 * 1024))
+        })
         try {
             val bundle = File(data.getString("bundle") ?: "")
             val guest = File(data.getString("guest") ?: "")

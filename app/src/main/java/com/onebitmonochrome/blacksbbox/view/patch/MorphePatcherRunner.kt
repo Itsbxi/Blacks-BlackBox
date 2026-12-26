@@ -63,6 +63,7 @@ object MorphePatcherRunner : MorpheBridge.Runner {
     internal const val MSG_PROGRESS = 11
     internal const val MSG_DONE = 12
     internal const val MSG_ERROR = 13
+    internal const val MSG_STARTED = 14
 
     private fun inPatchProcess(context: Context): Boolean = try {
         val am = context.getSystemService(Context.ACTIVITY_SERVICE)
@@ -400,13 +401,19 @@ object MorphePatcherRunner : MorpheBridge.Runner {
         val resultRef = AtomicReference<MorpheBridge.Result?>()
         val errorRef = AtomicReference<Throwable?>()
         val started = AtomicBoolean(false)
+        val runAcked = AtomicBoolean(false)
+        val runSentMs = AtomicLong(0)
+        val lastLogLine = AtomicReference("")
         val replyMessenger = Messenger(
             Handler(replyThread.looper) { msg ->
                 lastMessageMs.set(System.currentTimeMillis())
                 when (msg.what) {
-                    MSG_LOG -> listener.log(
-                        msg.data.getString("line") ?: ""
-                    )
+                    MSG_STARTED -> runAcked.set(true)
+                    MSG_LOG -> {
+                        val line = msg.data.getString("line") ?: ""
+                        if (line.isNotEmpty()) lastLogLine.set(line)
+                        listener.log(line)
+                    }
                     MSG_PROGRESS -> listener.progress(
                         msg.data.getString("task") ?: "",
                         msg.data.getLong("done"),
@@ -457,6 +464,41 @@ object MorphePatcherRunner : MorpheBridge.Runner {
                 true
             }
         )
+        // Binder death is NOT proof of OOM: on 2026-12-26 the
+        // :patch process died <1s after bind with ~504MB heap
+        // free because Android rejected its foreground
+        // notification (channel dropped by the virtual
+        // notification proxy), and the old code reported
+        // "OutOfMemoryError (likely OOM)" + fewer-patches advice
+        // for a startup crash. Only a death after the run ack,
+        // well into the run, is even consistent with OOM/LMK --
+        // and still not proven, so it is IllegalState, not OOM.
+        // A real OOM is reported by the service itself via
+        // MSG_ERROR oom=true and stays OutOfMemoryError.
+        fun processDied(where: String): IllegalStateException {
+            val elapsedMs = if (runSentMs.get() > 0) {
+                System.currentTimeMillis() - runSentMs.get()
+            } else {
+                0
+            }
+            return if (!runAcked.get() || elapsedMs < 10_000) {
+                IllegalStateException(
+                    "patch process died during startup (" + where +
+                        ", " + elapsedMs + "ms after run sent, " +
+                        "ack=" + runAcked.get() + "; not OOM -- " +
+                        "likely foreground-service/notification " +
+                        "or early crash, see logcat " +
+                        "CannotPostForegroundService" +
+                        "NotificationException)")
+            } else {
+                IllegalStateException(
+                    "patch process died during Morphe run (" +
+                        where + ", after " + elapsedMs / 1000 +
+                        "s, last log: " + lastLogLine.get() +
+                        "; cause unknown, possible OOM/LMK kill); " +
+                        "UI/guest survived")
+            }
+        }
         val connected = CountDownLatch(1)
         val serviceRef = AtomicReference<Messenger?>()
         val connection = object : ServiceConnection {
@@ -474,10 +516,7 @@ object MorphePatcherRunner : MorpheBridge.Runner {
                     service?.linkToDeath({
                         if (started.get() && done.count > 0) {
                             errorRef.compareAndSet(null,
-                                OutOfMemoryError(
-                                    "patch process died during " +
-                                        "Morphe run (binder death, " +
-                                        "likely OOM/LMK kill)"))
+                                processDied("binder death"))
                             done.countDown()
                         }
                     }, 0)
@@ -488,13 +527,11 @@ object MorphePatcherRunner : MorpheBridge.Runner {
 
             override fun onServiceDisconnected(name: ComponentName?) {
                 if (started.get() && done.count > 0) {
-                    // Process died mid-run (OOM kill): report it,
-                    // never retry in this process's heap.
+                    // Process died: report it with the startup
+                    // vs mid-run distinction, never retry in
+                    // this process's heap.
                     errorRef.compareAndSet(null,
-                        OutOfMemoryError(
-                            "patch process died during Morphe run " +
-                                "(likely OOM); UI/guest survived"
-                        ))
+                        processDied("service disconnected"))
                     done.countDown()
                 }
                 connected.countDown()
@@ -567,6 +604,7 @@ object MorphePatcherRunner : MorpheBridge.Runner {
                     "(fresh largeHeap, freed after run)"
             )
             started.set(true)
+            runSentMs.set(System.currentTimeMillis())
             serviceRef.get()?.send(
                 Message.obtain(null, MSG_RUN).apply {
                     replyTo = replyMessenger

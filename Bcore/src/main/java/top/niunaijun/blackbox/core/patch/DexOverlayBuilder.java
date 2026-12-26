@@ -115,7 +115,7 @@ public final class DexOverlayBuilder {
      * before manifest meta-data/removal support) are rebuilt instead
      * of silently reused.
      */
-    static final int ENGINE_VERSION = 40;
+    static final int ENGINE_VERSION = 41;
 
     /** Serialises overlay work within this process; the file lock
      *  below serialises it across guest/UI processes. */
@@ -873,6 +873,7 @@ public final class DexOverlayBuilder {
                 boolean transientMorpheFailure = false;
                 for (String line : report) {
                     if (line.contains("patch process unavailable")
+                            || line.contains("patch process died")
                             || line.contains("bind timed out")
                             || line.contains(
                                     "bindService returned false")) {
