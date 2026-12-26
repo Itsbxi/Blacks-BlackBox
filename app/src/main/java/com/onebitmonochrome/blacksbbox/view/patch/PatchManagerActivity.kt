@@ -36,6 +36,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import androidx.core.content.FileProvider
+import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 import top.niunaijun.blackbox.BlackBoxCore
 import top.niunaijun.blackbox.core.patch.EngineScript
 import top.niunaijun.blackbox.core.patch.LogCollector
@@ -241,6 +243,41 @@ class PatchManagerActivity : BaseActivity() {
     private var registryStatus: String = ""
     private var registryQuery: String = ""
     private var registryBusy: Boolean = false
+    private var registryDownloadKey: String = ""
+    private var registryDownloadDone: Long = 0
+    private var registryDownloadTotal: Long = -1
+    private var registryProgressBar: ProgressBar? = null
+    private var registryProgressText: TextView? = null
+    private var registryLastProgressUi: Long = 0
+    private val registryCancelDownload = AtomicBoolean(false)
+
+    private fun onRegistryProgress(done: Long, total: Long) {
+        registryDownloadDone = done
+        registryDownloadTotal = total
+        val now = System.currentTimeMillis()
+        if (now - registryLastProgressUi < 120 && done < total) return
+        registryLastProgressUi = now
+        runOnUiThread {
+            val bar = registryProgressBar ?: return@runOnUiThread
+            val label = registryProgressText ?: return@runOnUiThread
+            if (total > 0) {
+                bar.isIndeterminate = false
+                bar.max = 100
+                val pct = (done * 100 / total).toInt().coerceIn(0, 100)
+                bar.progress = pct
+                label.text = "$pct% · " +
+                    String.format(Locale.US, "%.1f", done / 1048576.0) +
+                    " / " +
+                    String.format(Locale.US, "%.1f", total / 1048576.0) +
+                    " MB"
+            } else {
+                bar.isIndeterminate = true
+                label.text = String.format(
+                    Locale.US, "%.1f", done / 1048576.0
+                ) + " MB downloaded…"
+            }
+        }
+    }
 
     /** Option awaiting the SAF pick, with its patch directory. */
     private var pendingAddFile: Pair<java.io.File, AddFileOption>? = null
@@ -791,18 +828,73 @@ class PatchManagerActivity : BaseActivity() {
             body.addView(textView(
                 bundle.subtitle(), 12f, bottomPad = 2, startPad = 8
             ))
+            val downloadKey = bundle.downloadUrl.ifEmpty { bundle.title() }
+            if (registryDownloadKey == downloadKey) {
+                body.addView(textView(
+                    "Downloading ${bundle.fileName()}…",
+                    14f, topPad = 8, bold = true
+                ))
+                body.addView(ProgressBar(
+                    this, null,
+                    android.R.attr.progressBarStyleHorizontal
+                ).apply {
+                    max = 100
+                    isIndeterminate = registryDownloadTotal <= 0
+                    if (registryDownloadTotal > 0) {
+                        progress = (registryDownloadDone * 100 /
+                            registryDownloadTotal).toInt()
+                            .coerceIn(0, 100)
+                    }
+                    registryProgressBar = this
+                })
+                body.addView(textView("", 13f, bottomPad = 4).apply {
+                    registryProgressText = this
+                    text = if (registryDownloadTotal > 0) {
+                        val pct = (registryDownloadDone * 100 /
+                            registryDownloadTotal).toInt()
+                            .coerceIn(0, 100)
+                        "$pct% · " + String.format(
+                            Locale.US, "%.1f",
+                            registryDownloadDone / 1048576.0
+                        ) + " / " + String.format(
+                            Locale.US, "%.1f",
+                            registryDownloadTotal / 1048576.0
+                        ) + " MB"
+                    } else String.format(
+                        Locale.US, "%.1f",
+                        registryDownloadDone / 1048576.0
+                    ) + " MB downloaded…"
+                })
+                body.addView(Button(this).apply {
+                    text = "Cancel download"
+                    setOnClickListener {
+                        registryCancelDownload.set(true)
+                        isEnabled = false
+                        text = "Cancelling…"
+                    }
+                })
+                continue
+            }
             body.addView(Button(this).apply {
                 text = "Download + import ${bundle.fileName()}"
                 isEnabled = !registryBusy
                 setOnClickListener {
-                    isEnabled = false
-                    text = "Downloading…"
+                    registryBusy = true
+                    registryDownloadKey = downloadKey
+                    registryDownloadDone = 0
+                    registryDownloadTotal = -1
+                    registryCancelDownload.set(false)
+                    refresh()
                     lifecycleScope.launch {
                         try {
                             val info = withContext(Dispatchers.IO) {
                                 val imported = PatchRegistry
                                     .downloadAndImport(
-                                        bundle, userId, packageName
+                                        bundle, userId, packageName,
+                                        { done, total ->
+                                            onRegistryProgress(done, total)
+                                        },
+                                        registryCancelDownload
                                     )
                                 if (!VirtualRootManager.isEnabledSafe(
                                         userId, packageName
@@ -838,6 +930,10 @@ class PatchManagerActivity : BaseActivity() {
                                 ).show()
                             }
                         }
+                        registryBusy = false
+                        registryDownloadKey = ""
+                        registryProgressBar = null
+                        registryProgressText = null
                         if (!isFinishing && !isDestroyed) refresh()
                     }
                 }

@@ -154,6 +154,18 @@ class PatchesManagerActivity : BaseActivity() {
                 importPatch.launch(arrayOf("application/zip", "text/plain", "*/*"))
             }
         })
+        container.addView(Button(this).apply {
+            text = "◎ Discovery — download patches to library"
+            setOnClickListener {
+                DiscoveryActivity.start(
+                    this@PatchesManagerActivity, 0, ""
+                )
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(10) }
+        })
         container.addView(EditText(this).apply {
             hint = "Search patches, apps, authors…"
             setText(query)
@@ -228,8 +240,8 @@ class PatchesManagerActivity : BaseActivity() {
             val card = LainUi.card(this)
             card.addView(text(
                 if (patches.isEmpty())
-                    "No patches yet.\nDownload from Discovery in any app's " +
-                        "Patch screen, or import one here — it will be " +
+                    "No patches yet.\nDownload from Discovery above, or " +
+                        "import one here — it will be " +
                         "saved in this library for every app."
                 else "No patches match your search/filter.",
                 15f, LainUi.MUTED, 0

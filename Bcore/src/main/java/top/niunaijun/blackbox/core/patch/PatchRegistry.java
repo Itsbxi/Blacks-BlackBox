@@ -257,6 +257,47 @@ public final class PatchRegistry {
                 null, null);
     }
 
+    /** Download straight into the central library (Patches Manager). */
+    public static PatchStore.PatchInfo downloadToLibrary(
+            Bundle bundle, ProgressListener progress,
+            AtomicBoolean cancelled) throws IOException {
+        if (!bundle.downloadUrl.startsWith("https://")) {
+            throw new IOException("Refusing non-https bundle URL: "
+                    + bundle.downloadUrl);
+        }
+        byte[] bytes = httpGet(bundle.downloadUrl, MAX_BUNDLE_BYTES,
+                progress, cancelled);
+        if (!bundle.fileHash.isEmpty()) {
+            String actual = sha256Hex(bytes);
+            if (!actual.equalsIgnoreCase(bundle.fileHash.trim())) {
+                throw new IOException("Bundle sha256 mismatch: registry "
+                        + "records " + bundle.fileHash + " but the "
+                        + "download is " + actual);
+            }
+        }
+        PatchStore.PatchInfo info = PatchStore.importToLibrary(
+                new ByteArrayInputStream(bytes), bundle.fileName());
+        try {
+            File note = new File(info.dir, "registry-source.txt");
+            String text = "Imported via Patch Bundle Registry\n"
+                    + "Registry: " + REGISTRY_URL + "\n"
+                    + "Catalog: " + CATALOG_URL + "\n"
+                    + "Source: " + bundle.sourceUrl + "\n"
+                    + "Release: " + bundle.releaseUrl + "\n"
+                    + "Download: " + bundle.downloadUrl + "\n"
+                    + "Version: " + bundle.version + " ("
+                    + bundle.ecosystem + ")\n"
+                    + "sha256: " + sha256Hex(bytes) + "\n"
+                    + "Bundle license remains its publisher's; "
+                    + "the registry catalog is Unlicense.\n";
+            try (FileOutputStream out = new FileOutputStream(note)) {
+                out.write(text.getBytes(StandardCharsets.UTF_8));
+            }
+        } catch (IOException ignored) {
+        }
+        return info;
+    }
+
     public static PatchStore.PatchInfo downloadAndImport(
             Bundle bundle, int userId, String packageName,
             ProgressListener progress, AtomicBoolean cancelled)

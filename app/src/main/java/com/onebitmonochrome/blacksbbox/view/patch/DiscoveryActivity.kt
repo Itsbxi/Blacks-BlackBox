@@ -283,6 +283,33 @@ class DiscoveryActivity : BaseActivity() {
             filtersOpen = !filtersOpen; render()
         })
         card.addView(segRow)
+        if (packageName.isNotEmpty()) {
+            val active = packageQuery == packageName && !appsTab
+            card.addView(TextView(this).apply {
+                text = if (active)
+                    "✓ Showing patches for $packageName — tap to show all"
+                else "🔍 Patches for $packageName"
+                textSize = 15f
+                gravity = Gravity.CENTER
+                setTextColor(Color.WHITE)
+                background = round(BLUE, 12)
+                setPadding(dp(16), dp(13), dp(16), dp(13))
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(14) }
+                setOnClickListener {
+                    if (active) {
+                        packageQuery = ""
+                    } else {
+                        packageQuery = packageName
+                        appsTab = false
+                        channel = "All"
+                    }
+                    render()
+                }
+            })
+        }
         if (!filtersOpen) return card
 
         val filters = row()
@@ -517,7 +544,12 @@ class DiscoveryActivity : BaseActivity() {
                 val alreadyAdded = bundleKey(bundle) in importedKeys
                 val button = TextView(this).apply {
                     text = if (alreadyAdded)
-                        "✓ Added to patch list" else "Download + import"
+                        if (packageName.isEmpty())
+                            "✓ Added to library"
+                        else "✓ Added to patch list"
+                    else if (packageName.isEmpty())
+                        "Download to library"
+                    else "Download + import"
                     textSize = 15f
                     gravity = Gravity.CENTER
                     setTextColor(Color.WHITE)
@@ -538,7 +570,8 @@ class DiscoveryActivity : BaseActivity() {
     }
 
     private fun confirmImport(bundle: PatchRegistry.Bundle) {
-        val compatible = bundle.packages.isEmpty() ||
+        val compatible = packageName.isEmpty() ||
+            bundle.packages.isEmpty() ||
             bundle.packages.contains(packageName)
         if (compatible) {
             importBundle(bundle)
@@ -569,26 +602,41 @@ class DiscoveryActivity : BaseActivity() {
         lifecycleScope.launch {
             try {
                 val info = withContext(Dispatchers.IO) {
-                    val imported = PatchRegistry.downloadAndImport(
-                        bundle, userId, packageName,
-                        { done, total ->
-                            onProgress(bundleKey(bundle), done, total)
-                        },
-                        cancelDownload
-                    )
-                    if (!VirtualRootManager.isEnabledSafe(
-                            userId, packageName
+                    val imported = if (packageName.isEmpty()) {
+                        // From Patches Manager: library only, reused
+                        // for any app later without redownloading.
+                        PatchRegistry.downloadToLibrary(
+                            bundle,
+                            { done, total ->
+                                onProgress(bundleKey(bundle), done, total)
+                            },
+                            cancelDownload
                         )
-                    ) {
-                        VirtualRootManager.setEnabled(
-                            userId, packageName, true
+                    } else {
+                        val info = PatchRegistry.downloadAndImport(
+                            bundle, userId, packageName,
+                            { done, total ->
+                                onProgress(bundleKey(bundle), done, total)
+                            },
+                            cancelDownload
                         )
+                        if (!VirtualRootManager.isEnabledSafe(
+                                userId, packageName
+                            )
+                        ) {
+                            VirtualRootManager.setEnabled(
+                                userId, packageName, true
+                            )
+                        }
+                        info
                     }
                     imported
                 }
                 importedKeys.add(bundleKey(bundle))
                 importedNames[bundleKey(bundle)] = info.name
-                status = "✓ Added to patch list: ${info.name} " +
+                status = if (packageName.isEmpty())
+                    "✓ Added to library: ${info.name}"
+                else "✓ Added to patch list: ${info.name} " +
                     "(${info.ruleCount} rule(s), enabled)"
                 if (!isFinishing && !isDestroyed) {
                     Toast.makeText(
@@ -597,12 +645,17 @@ class DiscoveryActivity : BaseActivity() {
                     AlertDialog.Builder(this@DiscoveryActivity)
                         .setTitle("✓ Patch added")
                         .setMessage(
-                            "${info.name} was downloaded and added " +
+                            if (packageName.isEmpty())
+                                "${info.name} was downloaded into " +
+                                    "the Patches Manager library. " +
+                                    "Add it from any app's Patch " +
+                                    "screen without downloading again."
+                            else "${info.name} was downloaded and added " +
                                 "to the patch list for $packageName " +
                                 "(enabled). Build the overlay from " +
                                 "the Patch screen to apply it."
                         )
-                        .setPositiveButton("View patches") { _, _ ->
+                        .setPositiveButton(if (packageName.isEmpty()) "View library" else "View patches") { _, _ ->
                             finish()
                         }
                         .setNegativeButton("Stay in Discovery", null)
