@@ -79,7 +79,8 @@ object LainUi {
             is SwitchMaterial -> {
                 view.thumbTintList = stateList(Color.WHITE, MUTED)
                 view.trackTintList = stateList(SWITCH_ON, CARD_INNER)
-                view.thumbIconTintList = stateList(ACCENT, MUTED)
+                // Material 1.12 SwitchMaterial has no thumbIconTintList
+                // setter; thumb icon tint comes from the theme style.
             }
             is SwitchCompat -> {
                 view.thumbTintList = stateList(Color.WHITE, MUTED)
