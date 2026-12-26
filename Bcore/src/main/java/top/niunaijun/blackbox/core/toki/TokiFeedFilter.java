@@ -73,6 +73,8 @@ final class TokiFeedFilter {
     private final Set<Class<?>> hookedAdapters =
             Collections.newSetFromMap(new WeakHashMap<>());
     private volatile boolean countsLogged;
+    private volatile TokiDexScan.Resolved resolved;
+    private final Set<String> hookedSymbols = ConcurrentHashMap.newKeySet();
 
     private TokiFeedFilter(Application application, int userId,
                            ModuleXposedInterface xposed, Logger logger,
@@ -142,9 +144,10 @@ final class TokiFeedFilter {
                                   ModuleXposedInterface xposed, Logger logger,
                                   TokiDexScan.Resolved resolved) throws Exception {
         Policy policy = policyFromSettings(userId);
-        Reader reader = new Reader(application.getClassLoader());
+        Reader reader = new Reader(application.getClassLoader(), resolved, logger);
         TokiFeedFilter filter =
                 new TokiFeedFilter(application, userId, xposed, logger, policy, reader);
+        filter.resolved = resolved;
         List<String> points = new ArrayList<>();
         points.addAll(filter.hookNetworkAndResponse());
         points.addAll(filter.hookAdapterDiscovery());
@@ -173,33 +176,59 @@ final class TokiFeedFilter {
     private List<String> hookNetworkAndResponse() {
         List<String> points = new ArrayList<>();
         ClassLoader loader = application.getClassLoader();
+        TokiDexScan.Resolved res = resolved;
+        Class<?> responseType = null;
+        Method getItems = null;
+        Method setItems = null;
+        Field preloadAdsField = null;
         try {
-            Class<?> responseType = Class.forName(
-                    "com.ss.android.ugc.aweme.feed.model.FeedItemList", false, loader);
-            Method getItems = responseType.getMethod("getItems");
-            Method setItems = responseType.getMethod("setItems", List.class);
-            Field preloadAds = null;
-            try {
-                preloadAds = responseType.getDeclaredField("preloadAds");
-                preloadAds.setAccessible(true);
-            } catch (Throwable ignored) {
-            }
-            final Field preloadAdsField = preloadAds;
-            // Response-model admission: FeedItemList only carries feed
-            // data, so the full policy applies here. This also covers
-            // cache/preload paths that assign items through setItems.
-            xposed.hook(setItems).setId("toki_feed_set_items").intercept(chain -> {
-                Object items = chain.getArg(0);
-                if (items instanceof List && policy.applies(Scope.FOR_YOU)) {
-                    List<?> filtered = filterList((List<?>) items, Scope.FOR_YOU);
-                    return chain.proceed(new Object[]{filtered});
+            responseType = Class.forName(res != null
+                    ? res.symbolOr("MODEL_FEED_LIST",
+                            "com.ss.android.ugc.aweme.feed.model.FeedItemList")
+                    : "com.ss.android.ugc.aweme.feed.model.FeedItemList", false, loader);
+            getItems = findNoArg(responseType, "getItems", "getItemList", "items");
+            setItems = findOneArg(responseType, List.class,
+                    "setItems", "setItemList", "setData");
+            for (Field field : responseType.getDeclaredFields()) {
+                String lower = field.getName().toLowerCase(Locale.ROOT);
+                if (List.class.isAssignableFrom(field.getType())
+                        && lower.contains("preload") && lower.contains("ad")) {
+                    field.setAccessible(true);
+                    preloadAdsField = field;
+                    break;
                 }
-                return chain.proceed();
-            });
-            points.add("FeedItemList.setItems");
-
-            Class<?> api = Class.forName(
-                    "com.ss.android.ugc.aweme.feed.api.FeedApi", false, loader);
+            }
+            if (setItems != null) {
+                setItems.setAccessible(true);
+                xposed.hook(setItems).setId("toki_feed_set_items").intercept(chain -> {
+                    Object items = chain.getArg(0);
+                    if (items instanceof List && policy.applies(Scope.FOR_YOU)) {
+                        List<?> filtered = filterList((List<?>) items, Scope.FOR_YOU);
+                        return chain.proceed(new Object[]{filtered});
+                    }
+                    return chain.proceed();
+                });
+                points.add(responseType.getSimpleName() + "." + setItems.getName());
+            } else {
+                logger.log("Toki feed_filter: FeedItemList setItems not found; "
+                        + "network/adapter points still apply");
+            }
+        } catch (Throwable failure) {
+            logger.log("Toki feed_filter: response-model hook failed "
+                    + failure.getClass().getSimpleName() + ": " + failure.getMessage());
+        }
+        // Network admission isolated from response-model hook.
+        try {
+            if (responseType == null || getItems == null || setItems == null) {
+                return points;
+            }
+            Class<?> api = Class.forName(res != null
+                    ? res.symbolOr("MODEL_FEED_API",
+                            "com.ss.android.ugc.aweme.feed.api.FeedApi")
+                    : "com.ss.android.ugc.aweme.feed.api.FeedApi", false, loader);
+            final Method getItemsFinal = getItems;
+            final Method setItemsFinal = setItems;
+            final Field preloadFinal = preloadAdsField;
             int networkHooks = 0;
             for (Method method : api.getDeclaredMethods()) {
                 if (method.getReturnType() != responseType
@@ -219,15 +248,15 @@ final class TokiFeedFilter {
                                 }
                             }
                             if (!policy.applies(scope)) return response;
-                            Object items = getItems.invoke(response);
+                            Object items = getItemsFinal.invoke(response);
                             if (items instanceof List) {
-                                setItems.invoke(response,
+                                setItemsFinal.invoke(response,
                                         filterList((List<?>) items, scope));
                             }
-                            if (preloadAdsField != null) {
-                                Object ads = preloadAdsField.get(response);
+                            if (preloadFinal != null) {
+                                Object ads = preloadFinal.get(response);
                                 if (ads instanceof List) {
-                                    preloadAdsField.set(response,
+                                    preloadFinal.set(response,
                                             filterList((List<?>) ads, scope));
                                 }
                             }
@@ -240,10 +269,30 @@ final class TokiFeedFilter {
             }
             if (networkHooks > 0) points.add("FeedApi network x" + networkHooks);
         } catch (Throwable failure) {
-            logger.log("Toki feed_filter: network/response hook failed "
+            logger.log("Toki feed_filter: network hook failed "
                     + failure.getClass().getSimpleName() + ": " + failure.getMessage());
         }
         return points;
+    }
+
+    private static Method findNoArg(Class<?> type, String... names) {
+        for (String name : names) {
+            try {
+                return type.getMethod(name);
+            } catch (Throwable ignored) {
+            }
+        }
+        return null;
+    }
+
+    private static Method findOneArg(Class<?> type, Class<?> param, String... names) {
+        for (String name : names) {
+            try {
+                return type.getMethod(name, param);
+            } catch (Throwable ignored) {
+            }
+        }
+        return null;
     }
 
     private Field findFeedTypeField(Class<?> requestType) {
@@ -303,12 +352,22 @@ final class TokiFeedFilter {
         }
         try {
             ClassLoader loader = application.getClassLoader();
-            Class<?> paramsType = Class.forName(
-                    "com.ss.android.ugc.aweme.feed.model.BaseFeedPageParams", false, loader);
+            Class<?> paramsType = null;
+            try {
+                paramsType = Class.forName(resolved != null
+                        ? resolved.symbolOr("MODEL_FEED_PARAMS",
+                                "com.ss.android.ugc.aweme.feed.model.BaseFeedPageParams")
+                        : "com.ss.android.ugc.aweme.feed.model.BaseFeedPageParams",
+                        false, loader);
+            } catch (Throwable ignored) {
+            }
             Field pageParams = null;
             for (Class<?> type = adapterClass; type != null; type = type.getSuperclass()) {
                 for (Field field : type.getDeclaredFields()) {
-                    if (field.getType() == paramsType) {
+                    // Exact params type, or structural: field type has
+                    // a no-arg getEventType() (params class renamed).
+                    if ((paramsType != null && field.getType() == paramsType)
+                            || hasNoArgMethod(field.getType(), "getEventType")) {
                         pageParams = field;
                         break;
                     }
@@ -318,8 +377,10 @@ final class TokiFeedFilter {
             if (pageParams == null) return;
             pageParams.setAccessible(true);
             Method setData = findMethod(adapterClass, "setData", List.class);
+            if (setData == null) setData = findMethod(adapterClass, "setItems", List.class);
+            if (setData == null) setData = findMethod(adapterClass, "updateData", List.class);
             if (setData == null) return;
-            Method eventType = paramsType.getMethod("getEventType");
+            Method eventType = pageParams.getType().getMethod("getEventType");
             final Field paramsField = pageParams;
             setData.setAccessible(true);
             xposed.hook(setData).setId("toki_feed_adapter_setdata_"
@@ -398,6 +459,15 @@ final class TokiFeedFilter {
         }
     }
 
+    private static boolean hasNoArgMethod(Class<?> type, String name) {
+        try {
+            type.getMethod(name);
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
     private Method findMethod(Class<?> type, String name, Class<?>... params) {
         for (Class<?> current = type; current != null; current = current.getSuperclass()) {
             try {
@@ -410,10 +480,12 @@ final class TokiFeedFilter {
 
     /** Symbol-based admission points from the dex scan (Toki parity). */
     List<String> hookResolvedSymbols(TokiDexScan.Resolved resolved) {
+        this.resolved = resolved;
         List<String> points = new ArrayList<>();
         ClassLoader loader = application.getClassLoader();
         // Cold/preloaded cache reads returning FeedItemList.
         for (String symbol : Arrays.asList("COLD_FEED", "PRELOADED_FEED")) {
+            if (!hookedSymbols.add(symbol)) continue;
             try {
                 String className = resolved.symbol(symbol);
                 String member = resolved.member(symbol, "read");
@@ -439,7 +511,7 @@ final class TokiFeedFilter {
             }
         }
         // Offline recovery gate.
-        if (policy.removeOffline) {
+        if (policy.removeOffline && hookedSymbols.add("OFFLINE_RECOVERY")) {
             try {
                 String className = resolved.symbol("OFFLINE_RECOVERY");
                 String member = resolved.member("OFFLINE_RECOVERY", "enabled");
@@ -457,7 +529,7 @@ final class TokiFeedFilter {
             }
         }
         // Recommend model writes.
-        try {
+        if (hookedSymbols.add("RECOMMEND_MODEL")) try {
             String className = resolved.symbol("RECOMMEND_MODEL");
             if (className != null) {
                 Class<?> model = Class.forName(className, false, loader);
@@ -492,7 +564,7 @@ final class TokiFeedFilter {
                     + failure.getClass().getSimpleName());
         }
         // Feed adapter by resolved symbol (in addition to discovery).
-        try {
+        if (hookedSymbols.add("FEED_ADAPTER")) try {
             String className = resolved.symbol("FEED_ADAPTER");
             if (className != null) {
                 Class<?> adapter = Class.forName(className, false, loader);
@@ -537,8 +609,11 @@ final class TokiFeedFilter {
     private void filterResponse(Object response, Scope scope) {
         if (response == null || !policy.applies(scope)) return;
         try {
-            Method getItems = response.getClass().getMethod("getItems");
-            Method setItems = response.getClass().getMethod("setItems", List.class);
+            Method getItems = findNoArg(response.getClass(),
+                    "getItems", "getItemList", "items");
+            Method setItems = findOneArg(response.getClass(), List.class,
+                    "setItems", "setItemList", "setData");
+            if (getItems == null || setItems == null) return;
             Object items = getItems.invoke(response);
             if (items instanceof List) {
                 setItems.invoke(response, filterList((List<?>) items, scope));
@@ -697,103 +772,191 @@ final class TokiFeedFilter {
             List<String> authors = Collections.emptyList();
         }
 
-        Reader(ClassLoader loader) throws Exception {
-            awemeType = Class.forName(
-                    "com.ss.android.ugc.aweme.feed.model.Aweme", false, loader);
-            isAd = awemeType.getMethod("isAd");
-            isSoftAd = awemeType.getMethod("isSoftAd");
-            type = awemeType.getMethod("getAwemeType");
-            card = awemeType.getMethod("getCardInsertInfo");
-            cardType = card.getReturnType().getMethod("getCardType");
-            lynxTemplate = card.getReturnType().getMethod("getLynxTemplate");
-            mainChannel = lynxTemplate.getReturnType().getMethod("getMainEntranceChannel");
-            mainUrl = lynxTemplate.getReturnType().getMethod("getMainEntranceLynxUrl");
-            bizChannel = lynxTemplate.getReturnType().getMethod("getBizChannel");
-            bizUrl = lynxTemplate.getReturnType().getMethod("getBizDynamicUrl");
-            replay = awemeType.getMethod("isLiveReplay");
-            aigcInfo = awemeType.getMethod("getAigcInfo");
-            aiLabelType = aigcInfo.getReturnType().getMethod("getAIGCLabelType");
-            aiModeration = awemeType.getMethod("getModerationAigcInfo");
-            aiCreatorSegment = aiModeration.getReturnType()
-                    .getField("moderationCreatorSegment");
-            offline = Class.forName("com.ss.android.ugc.aweme.feed.model.AwemeExtKt",
-                    false, loader).getMethod("isOfflineVideo", awemeType);
-            statistics = awemeType.getMethod("getStatistics");
-            views = statistics.getReturnType().getMethod("getPlayCount");
-            likes = statistics.getReturnType().getMethod("getDiggCount");
-            video = awemeType.getMethod("getVideo");
-            duration = video.getReturnType().getMethod("getDuration");
-            realDuration = video.getReturnType().getMethod("getPilotLength");
-            description = awemeType.getMethod("getDesc");
-            contentDescription = awemeType.getMethod("getContentDesc");
-            extras = awemeType.getMethod("getTextExtra");
-            contentExtras = awemeType.getMethod("getContentDescExtra");
-            hashtag = Class.forName("com.ss.android.ugc.aweme.model.TextExtraStruct",
-                    false, loader).getMethod("getHashTagName");
-            author = awemeType.getMethod("getAuthor");
-            nickname = author.getReturnType().getMethod("getNickname");
-            handle = author.getReturnType().getMethod("getUniqueId");
+        Reader(ClassLoader loader, TokiDexScan.Resolved resolved,
+               Logger logger) throws Exception {
+            // Aweme class from structural discovery, stable name fallback.
+            // Every getter is optional: one renamed getter in a TikTok
+            // update disables only its own signal (logged), never the
+            // whole feed filter.
+            awemeType = Class.forName(resolved != null
+                    ? resolved.symbolOr("MODEL_AWEME",
+                            "com.ss.android.ugc.aweme.feed.model.Aweme")
+                    : "com.ss.android.ugc.aweme.feed.model.Aweme", false, loader);
+            isAd = optional(awemeType, logger, "isAd", "getIsAd", "isAdvertisement");
+            isSoftAd = optional(awemeType, logger, "isSoftAd", "getIsSoftAd");
+            type = optional(awemeType, logger, "getAwemeType", "getType");
+            card = optional(awemeType, logger, "getCardInsertInfo");
+            cardType = card == null ? null
+                    : optional(card.getReturnType(), logger, "getCardType");
+            lynxTemplate = card == null ? null
+                    : optional(card.getReturnType(), logger, "getLynxTemplate");
+            mainChannel = lynxTemplate == null ? null : optional(
+                    lynxTemplate.getReturnType(), logger, "getMainEntranceChannel");
+            mainUrl = lynxTemplate == null ? null : optional(
+                    lynxTemplate.getReturnType(), logger, "getMainEntranceLynxUrl");
+            bizChannel = lynxTemplate == null ? null : optional(
+                    lynxTemplate.getReturnType(), logger, "getBizChannel");
+            bizUrl = lynxTemplate == null ? null : optional(
+                    lynxTemplate.getReturnType(), logger, "getBizDynamicUrl");
+            replay = optional(awemeType, logger, "isLiveReplay", "getIsLiveReplay");
+            aigcInfo = optional(awemeType, logger, "getAigcInfo");
+            aiLabelType = aigcInfo == null ? null : optional(
+                    aigcInfo.getReturnType(), logger, "getAIGCLabelType");
+            aiModeration = optional(awemeType, logger, "getModerationAigcInfo");
+            java.lang.reflect.Field segment = null;
+            if (aiModeration != null) {
+                try {
+                    segment = aiModeration.getReturnType()
+                            .getField("moderationCreatorSegment");
+                } catch (Throwable ignored) {
+                }
+            }
+            aiCreatorSegment = segment;
+            Method offlineMethod = null;
+            try {
+                Class<?> ext = Class.forName(resolved != null
+                        ? resolved.symbolOr("MODEL_AWEME_EXT",
+                                "com.ss.android.ugc.aweme.feed.model.AwemeExtKt")
+                        : "com.ss.android.ugc.aweme.feed.model.AwemeExtKt",
+                        false, loader);
+                offlineMethod = ext.getMethod("isOfflineVideo", awemeType);
+            } catch (Throwable failure) {
+                logger.log("Toki feed_filter: isOfflineVideo unavailable, "
+                        + "offline signal off");
+            }
+            offline = offlineMethod;
+            statistics = optional(awemeType, logger, "getStatistics");
+            views = statistics == null ? null : optional(
+                    statistics.getReturnType(), logger, "getPlayCount", "getViewCount");
+            likes = statistics == null ? null : optional(
+                    statistics.getReturnType(), logger, "getDiggCount", "getLikeCount");
+            video = optional(awemeType, logger, "getVideo");
+            duration = video == null ? null : optional(
+                    video.getReturnType(), logger, "getDuration");
+            realDuration = video == null ? null : optional(
+                    video.getReturnType(), logger, "getPilotLength");
+            description = optional(awemeType, logger, "getDesc", "getDescription");
+            contentDescription = optional(awemeType, logger, "getContentDesc");
+            extras = optional(awemeType, logger, "getTextExtra");
+            contentExtras = optional(awemeType, logger, "getContentDescExtra");
+            Method hashtagMethod = null;
+            try {
+                Class<?> textExtra = Class.forName(resolved != null
+                        ? resolved.symbolOr("MODEL_TEXT_EXTRA",
+                                "com.ss.android.ugc.aweme.model.TextExtraStruct")
+                        : "com.ss.android.ugc.aweme.model.TextExtraStruct",
+                        false, loader);
+                hashtagMethod = textExtra.getMethod("getHashTagName");
+            } catch (Throwable failure) {
+                logger.log("Toki feed_filter: getHashTagName unavailable, "
+                        + "hashtag signal off");
+            }
+            hashtag = hashtagMethod;
+            author = optional(awemeType, logger, "getAuthor");
+            nickname = author == null ? null : optional(
+                    author.getReturnType(), logger, "getNickname", "getNickName");
+            handle = author == null ? null : optional(
+                    author.getReturnType(), logger, "getUniqueId", "getUniqueID");
+        }
+
+        private static Method optional(Class<?> type, Logger logger, String... names) {
+            for (String name : names) {
+                try {
+                    return type.getMethod(name);
+                } catch (Throwable ignored) {
+                }
+            }
+            logger.log("Toki feed_filter: getter missing " + type.getSimpleName()
+                    + "." + names[0] + " (signal off, rest still works)");
+            return null;
+        }
+
+        private static Object invokeOrNull(Method method, Object target) {
+            if (method == null || target == null) return null;
+            try {
+                return method.invoke(target);
+            } catch (Throwable failure) {
+                return null;
+            }
+        }
+
+        private static boolean boolOrFalse(Method method, Object target) {
+            Object value = invokeOrNull(method, target);
+            return value instanceof Boolean && (Boolean) value;
+        }
+
+        private static int intOr(Method method, Object target, int fallback) {
+            Object value = invokeOrNull(method, target);
+            return value instanceof Number ? ((Number) value).intValue() : fallback;
+        }
+
+        private static long longOrZero(Method method, Object target) {
+            Object value = invokeOrNull(method, target);
+            return value instanceof Number ? ((Number) value).longValue() : 0L;
         }
 
         Entry read(Object aweme, Scope scope) throws Exception {
             Entry entry = new Entry();
-            entry.ad = (Boolean) isAd.invoke(aweme) || (Boolean) isSoftAd.invoke(aweme);
+            entry.ad = boolOrFalse(isAd, aweme) || boolOrFalse(isSoftAd, aweme);
             if (scope != Scope.FOR_YOU) return entry;
-            entry.awemeType = (Integer) type.invoke(aweme);
-            Object cardInfo = card.invoke(aweme);
+            entry.awemeType = intOr(type, aweme, 0);
+            Object cardInfo = invokeOrNull(card, aweme);
             if (cardInfo != null) {
-                entry.cardType = (Integer) cardType.invoke(cardInfo);
-                Object template = lynxTemplate.invoke(cardInfo);
+                entry.cardType = intOr(cardType, cardInfo, -1);
+                Object template = invokeOrNull(lynxTemplate, cardInfo);
                 if (template != null) {
                     entry.topicCard = isGameInterestTemplate(
-                            (String) mainChannel.invoke(template),
-                            (String) mainUrl.invoke(template))
+                            (String) invokeOrNull(mainChannel, template),
+                            (String) invokeOrNull(mainUrl, template))
                             || isGameInterestTemplate(
-                                    (String) bizChannel.invoke(template),
-                                    (String) bizUrl.invoke(template));
+                                    (String) invokeOrNull(bizChannel, template),
+                                    (String) invokeOrNull(bizUrl, template));
                 }
             }
-            // Exact topic-card protocol (Toki FeedTopicKind): search
-            // trending/interest cards and interest selection.
             if ((entry.awemeType >= 104 && entry.awemeType <= 105
                     && (entry.cardType == 34 || entry.cardType == 35
                             || entry.cardType == 38))
                     || entry.awemeType == 601) {
                 entry.topicCard = true;
             }
-            entry.live = entry.awemeType == 101 || (Boolean) replay.invoke(aweme);
+            entry.live = entry.awemeType == 101 || boolOrFalse(replay, aweme);
             entry.photo = entry.awemeType == 150;
-            entry.offline = (Boolean) offline.invoke(null, aweme);
-            Object aiInfo = aigcInfo.invoke(aweme);
+            entry.offline = offline != null && offlineInvoke(aweme);
+            Object aiInfo = invokeOrNull(aigcInfo, aweme);
             if (aiInfo != null) {
-                entry.aiLabelType = (Integer) aiLabelType.invoke(aiInfo);
-                Object moderation = aiModeration.invoke(aweme);
-                if (moderation != null) {
-                    entry.aiCreatorSegment = (String) aiCreatorSegment.get(moderation);
+                entry.aiLabelType = intOr(aiLabelType, aiInfo, 0);
+                Object moderation = invokeOrNull(aiModeration, aweme);
+                if (moderation != null && aiCreatorSegment != null) {
+                    try {
+                        entry.aiCreatorSegment =
+                                (String) aiCreatorSegment.get(moderation);
+                    } catch (Throwable ignored) {
+                    }
                 }
             }
-            Object stats = statistics.invoke(aweme);
+            Object stats = invokeOrNull(statistics, aweme);
             if (stats != null) {
-                entry.views = ((Number) views.invoke(stats)).longValue();
-                entry.likes = ((Number) likes.invoke(stats)).longValue();
+                entry.views = longOrZero(views, stats);
+                entry.likes = longOrZero(likes, stats);
             }
-            Object videoValue = video.invoke(aweme);
+            Object videoValue = invokeOrNull(video, aweme);
             if (videoValue != null) {
                 entry.durationMs = Math.max(0L, Math.max(
-                        ((Number) duration.invoke(videoValue)).longValue(),
-                        ((Number) realDuration.invoke(videoValue)).longValue()));
+                        longOrZero(duration, videoValue),
+                        longOrZero(realDuration, videoValue)));
             }
-            entry.description = stringOrEmpty(description.invoke(aweme));
-            entry.contentDescription = stringOrEmpty(contentDescription.invoke(aweme));
+            entry.description = stringOrEmpty(invokeOrNull(description, aweme));
+            entry.contentDescription =
+                    stringOrEmpty(invokeOrNull(contentDescription, aweme));
             List<String> tags = new ArrayList<>();
-            collectTags(tags, extras.invoke(aweme));
-            collectTags(tags, contentExtras.invoke(aweme));
+            collectTags(tags, invokeOrNull(extras, aweme));
+            collectTags(tags, invokeOrNull(contentExtras, aweme));
             entry.tags = tags;
-            Object user = author.invoke(aweme);
+            Object user = invokeOrNull(author, aweme);
             if (user != null) {
                 List<String> authors = new ArrayList<>();
-                String nick = (String) nickname.invoke(user);
-                String unique = (String) handle.invoke(user);
+                String nick = (String) invokeOrNull(nickname, user);
+                String unique = (String) invokeOrNull(handle, user);
                 if (nick != null) authors.add(nick);
                 if (unique != null) authors.add(unique);
                 entry.authors = authors;
@@ -801,10 +964,19 @@ final class TokiFeedFilter {
             return entry;
         }
 
+        private boolean offlineInvoke(Object aweme) {
+            try {
+                Object value = offline.invoke(null, aweme);
+                return value instanceof Boolean && (Boolean) value;
+            } catch (Throwable failure) {
+                return false;
+            }
+        }
+
         private void collectTags(List<String> tags, Object extrasList) throws Exception {
             if (extrasList instanceof List) {
                 for (Object extra : (List<?>) extrasList) {
-                    if (extra == null) continue;
+                    if (extra == null || hashtag == null) continue;
                     String tag = (String) hashtag.invoke(extra);
                     if (tag != null) tags.add(tag);
                 }

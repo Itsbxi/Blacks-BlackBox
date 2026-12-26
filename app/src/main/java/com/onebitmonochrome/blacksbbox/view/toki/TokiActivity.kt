@@ -539,7 +539,10 @@ class TokiActivity : BaseActivity() {
             else -> "TikTok: not found on this phone or in BlackBox"
         }
         lines += "Known-good TikTok versions: " +
-            TokiSettings.SUPPORTED_TIKTOK_VERSIONS.joinToString(" / ")
+            TokiSettings.SUPPORTED_TIKTOK_VERSIONS.joinToString(" / ") +
+            " — newer versions are auto-discovered: Toki scans the TikTok " +
+            "build itself (strict + relaxed fingerprints) and caches the " +
+            "result per build"
         val region = TokiRegion.resolve(userId)
         val regionToggles = TokiSettings.FEATURES
             .filter { it.id.startsWith("region_") }
@@ -570,10 +573,11 @@ class TokiActivity : BaseActivity() {
         val warning = if (version != null &&
             version !in TokiSettings.SUPPORTED_TIKTOK_VERSIONS
         ) {
-            "Warning: TikTok $version is newer than the known-good versions. " +
-                "Phase-1 features are version-independent, but feed/download " +
-                "features need discovery data from your build — enable the " +
-                "discovery scan and send the activation log."
+            "TikTok $version is newer than the known-good versions. " +
+                "Toki will discover patch points in this build itself on " +
+                "first launch (background scan, cached after). Features " +
+                "that cannot be identified safely stay off and say why in " +
+                "the report below — send it if one you need is missing."
         } else {
             ""
         }

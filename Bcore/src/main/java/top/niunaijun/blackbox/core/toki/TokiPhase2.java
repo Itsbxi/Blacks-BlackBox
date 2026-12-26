@@ -48,7 +48,7 @@ final class TokiPhase2 {
         if (resolved != null) {
             String settingsClass = resolved.symbol("SETTINGS");
             String readInt = resolved.member("SETTINGS", "readInt");
-            if (settingsClass != null && readInt != null) {
+            if (settingsClass != null && readInt != null) try {
                 Class<?> owner = Class.forName(settingsClass, false, loader);
                 Method reader = owner.getDeclaredMethod(readInt,
                         int.class, int.class, String.class, boolean.class);
@@ -66,26 +66,35 @@ final class TokiPhase2 {
                             return chain.proceed();
                         });
                 hooked.add("SETTINGS.readInt fyp_auto_scroll");
+            } catch (Throwable failure) {
+                logger.log("Toki playback_auto_scroll: SETTINGS gate failed "
+                        + failure.getClass().getSimpleName());
             }
             String searchClass = resolved.symbol("SEARCH_AUTO_SCROLL");
             String gate = resolved.member("SEARCH_AUTO_SCROLL", "gate");
-            if (searchClass != null && gate != null) {
+            if (searchClass != null && gate != null) try {
                 Class<?> owner = Class.forName(searchClass, false, loader);
                 Method gateMethod = owner.getDeclaredMethod(gate);
                 gateMethod.setAccessible(true);
                 xposed.hook(gateMethod).setId("toki_auto_scroll_search_gate")
                         .intercept(chain -> true);
                 hooked.add("SEARCH_AUTO_SCROLL gate");
+            } catch (Throwable failure) {
+                logger.log("Toki playback_auto_scroll: search gate failed "
+                        + failure.getClass().getSimpleName());
             }
             String playbackClass = resolved.symbol("AUTO_SCROLL_PLAYBACK");
             String canAdvance = resolved.member("AUTO_SCROLL_PLAYBACK", "canAdvance");
-            if (playbackClass != null && canAdvance != null) {
+            if (playbackClass != null && canAdvance != null) try {
                 Class<?> owner = Class.forName(playbackClass, false, loader);
                 Method method = owner.getDeclaredMethod(canAdvance, boolean.class);
                 method.setAccessible(true);
                 // Ads must not block advancing: isAdTraffic is forced
                 // false below while auto-scroll is enabled.
                 hooked.add("AUTO_SCROLL_PLAYBACK.canAdvance present");
+            } catch (Throwable failure) {
+                logger.log("Toki playback_auto_scroll: playback gate failed "
+                        + failure.getClass().getSimpleName());
             }
         }
         // Stable-name fallback: AwemeExtKt.isAdTraffic(Aweme) -> false so
@@ -93,11 +102,26 @@ final class TokiPhase2 {
         // menu/advance checks; globally false only affects ad-traffic
         // classification, logged for visibility).
         try {
-            Class<?> aweme = Class.forName(
-                    "com.ss.android.ugc.aweme.feed.model.Aweme", false, loader);
-            Class<?> ext = Class.forName(
-                    "com.ss.android.ugc.aweme.feed.model.AwemeExtKt", false, loader);
-            Method isAdTraffic = ext.getDeclaredMethod("isAdTraffic", aweme);
+            Class<?> aweme = Class.forName(resolved != null
+                    ? resolved.symbolOr("MODEL_AWEME",
+                            "com.ss.android.ugc.aweme.feed.model.Aweme")
+                    : "com.ss.android.ugc.aweme.feed.model.Aweme", false, loader);
+            Class<?> ext = Class.forName(resolved != null
+                    ? resolved.symbolOr("MODEL_AWEME_EXT",
+                            "com.ss.android.ugc.aweme.feed.model.AwemeExtKt")
+                    : "com.ss.android.ugc.aweme.feed.model.AwemeExtKt", false, loader);
+            Method isAdTraffic = null;
+            for (Method candidate : ext.getDeclaredMethods()) {
+                if (candidate.getParameterCount() == 1
+                        && candidate.getParameterTypes()[0] == aweme
+                        && candidate.getReturnType() == boolean.class
+                        && candidate.getName().toLowerCase(Locale.ROOT)
+                                .contains("adtraffic")) {
+                    isAdTraffic = candidate;
+                    break;
+                }
+            }
+            if (isAdTraffic == null) throw new NoSuchMethodException("isAdTraffic");
             isAdTraffic.setAccessible(true);
             xposed.hook(isAdTraffic).setId("toki_auto_scroll_ad_traffic")
                     .intercept(chain -> false);
@@ -109,8 +133,10 @@ final class TokiPhase2 {
         // AutoScrollComponent presence (discovery confirmed on 48.1.4):
         // log its boolean gate candidates for targeting.
         try {
-            Class<?> component = Class.forName(
-                    "com.ss.android.ugc.feed.platform.panel.autoscroll.AutoScrollComponent",
+            Class<?> component = Class.forName(resolved != null
+                    ? resolved.symbolOr("MODEL_AUTOSCROLL",
+                            "com.ss.android.ugc.feed.platform.panel.autoscroll.AutoScrollComponent")
+                    : "com.ss.android.ugc.feed.platform.panel.autoscroll.AutoScrollComponent",
                     false, loader);
             List<String> gates = new ArrayList<>();
             for (Method method : component.getDeclaredMethods()) {
@@ -241,10 +267,16 @@ final class TokiPhase2 {
             hide(view, "MainTabStrip", logBudget, logger);
         }
         int id = view.getId();
-        if (id != View.NO_ID) {
+        if (id != View.NO_ID || view.getContentDescription() != null) {
             try {
-                String name = view.getResources().getResourceEntryName(id)
-                        .toLowerCase(Locale.ROOT);
+                String name = id == View.NO_ID ? ""
+                        : view.getResources().getResourceEntryName(id)
+                                .toLowerCase(Locale.ROOT);
+                CharSequence desc = view.getContentDescription();
+                if (desc != null) {
+                    name = name + " " + desc.toString().toLowerCase(Locale.ROOT)
+                            .replace(' ', '_');
+                }
                 if (hideTopTabs && containsAny(name, TOP_TAB_KEYWORDS)) {
                     hide(view, name, logBudget, logger);
                 } else if (hideBottomNav && containsAny(name, BOTTOM_NAV_KEYWORDS)) {
@@ -298,16 +330,22 @@ final class TokiPhase2 {
         }
         ClassLoader loader = application.getClassLoader();
         Class<?> userClass = Class.forName(
-                "com.ss.android.ugc.aweme.profile.model.User", false, loader);
+                resolved.symbolOr("MODEL_USER",
+                        "com.ss.android.ugc.aweme.profile.model.User"), false, loader);
         Class<?> awemeClass = Class.forName(
-                "com.ss.android.ugc.aweme.feed.model.Aweme", false, loader);
+                resolved.symbolOr("MODEL_AWEME",
+                        "com.ss.android.ugc.aweme.feed.model.Aweme"), false, loader);
         Class<?> owner = Class.forName(resolved.symbol("AUTHOR_LOCATION"), false, loader);
         String build = resolved.member("AUTHOR_LOCATION", "build");
         if (build == null) throw new IllegalStateException("build member unresolved");
         Method builder = owner.getDeclaredMethod(build, String.class, userClass, awemeClass);
         builder.setAccessible(true);
-        Method getRegion = userClass.getMethod("getRegion");
-        Method getAuthor = awemeClass.getMethod("getAuthor");
+        Method getRegion = findNoArg(userClass, "getRegion", "getCountry",
+                "getRegionCode");
+        Method getAuthor = findNoArg(awemeClass, "getAuthor");
+        if (getRegion == null || getAuthor == null) {
+            throw new IllegalStateException("getRegion/getAuthor not found");
+        }
         AtomicBoolean logged = new AtomicBoolean(false);
         xposed.hook(builder).setId("toki_author_region").intercept(chain -> {
             Object result = chain.proceed();
@@ -359,9 +397,13 @@ final class TokiPhase2 {
         Class<?> gate = Class.forName(
                 resolved.symbol("COMMENT_TRANSLATION"), false, loader);
         int hooks = 0;
-        hooks += hookTrue(xposed, gate, "LIZ", boolean.class);
-        hooks += hookTrue(xposed, gate, "LIZJ");
-        hooks += hookTrue(xposed, gate, "LIZIZ");
+        String gateBool = resolved.member("COMMENT_TRANSLATION", "gateBool");
+        String gate1 = resolved.member("COMMENT_TRANSLATION", "gate1");
+        String gate2 = resolved.member("COMMENT_TRANSLATION", "gate2");
+        hooks += hookTrue(xposed, gate, gateBool != null ? gateBool : "LIZ",
+                boolean.class);
+        hooks += hookTrue(xposed, gate, gate1 != null ? gate1 : "LIZJ");
+        hooks += hookTrue(xposed, gate, gate2 != null ? gate2 : "LIZIZ");
         if (hooks == 0) throw new IllegalStateException("No translation gates hooked");
         return gate.getName() + " gates x" + hooks + " -> true";
     }
@@ -377,6 +419,16 @@ final class TokiPhase2 {
         } catch (Throwable failure) {
             return 0;
         }
+    }
+
+    private static Method findNoArg(Class<?> type, String... names) {
+        for (String name : names) {
+            try {
+                return type.getMethod(name);
+            } catch (Throwable ignored) {
+            }
+        }
+        return null;
     }
 
     static boolean isStatic(Method method) {
