@@ -34,6 +34,11 @@ import java.util.zip.ZipFile;
  * dynamically when the first scan finishes.
  */
 final class TokiDexScan {
+    /** Bump when rules/discovery change: cached results from older
+     *  discovery logic are discarded and the new TikTok build (or the
+     *  same build with new logic) is rescanned automatically. */
+    static final int DISCOVERY_VERSION = 2;
+
     interface Logger {
         void log(String message);
     }
@@ -42,6 +47,8 @@ final class TokiDexScan {
         final Map<String, String> symbols = new TreeMap<>(); // symbol -> class name
         final Map<String, String> members = new TreeMap<>(); // symbol.role -> method name
         final Map<String, String> errors = new TreeMap<>();
+        /** symbol -> how it was found (strict/relaxed/profile + score). */
+        final Map<String, String> strategies = new TreeMap<>();
         String identity = "";
         boolean fromCache;
 
@@ -54,7 +61,14 @@ final class TokiDexScan {
         }
 
         String describe() {
-            return "resolved=" + symbols.keySet() + " errors=" + errors;
+            return "resolved=" + symbols.keySet() + " strategies=" + strategies
+                    + " errors=" + errors;
+        }
+
+        /** Discovered class for a symbol, or the stable-name fallback. */
+        String symbolOr(String name, String fallback) {
+            String found = symbols.get(name);
+            return found != null ? found : fallback;
         }
     }
 
@@ -64,6 +78,11 @@ final class TokiDexScan {
         String role;
         final Set<String> anchors = new HashSet<>();
         java.util.regex.Pattern signaturePattern;
+        /** Signature with TikTok-internal object types wildcarded, so a
+         *  renamed model class does not kill the rule outright; the
+         *  anchors then have to carry the identification. */
+        java.util.regex.Pattern relaxedPattern;
+        String shape;
     }
 
     private static final class Candidate {
@@ -73,6 +92,9 @@ final class TokiDexScan {
         String role;
         String symbol;
         final Set<String> calls = new HashSet<>();
+        int score;
+        int matchedAnchors;
+        boolean strict;
     }
 
     private TokiDexScan() {
@@ -153,6 +175,10 @@ final class TokiDexScan {
             if (kv.length != 2) continue;
             if (kv[0].equals("identity")) {
                 if (!kv[1].equals(identity)) return null;
+            } else if (kv[0].equals("discovery")) {
+                if (!kv[1].equals(String.valueOf(DISCOVERY_VERSION))) return null;
+            } else if (kv[0].startsWith("strategy.")) {
+                resolved.strategies.put(kv[0].substring(9), kv[1]);
             } else if (kv[0].startsWith("member.")) {
                 resolved.members.put(kv[0].substring(7), kv[1]);
             } else if (kv[0].startsWith("error.")) {
@@ -167,6 +193,11 @@ final class TokiDexScan {
     static void saveCache(int userId, Resolved resolved) {
         StringBuilder out = new StringBuilder();
         out.append("identity=").append(resolved.identity).append('\n');
+        out.append("discovery=").append(DISCOVERY_VERSION).append('\n');
+        for (Map.Entry<String, String> e : resolved.strategies.entrySet()) {
+            out.append("strategy.").append(e.getKey()).append('=')
+                    .append(e.getValue().replace('\n', ' ')).append('\n');
+        }
         for (Map.Entry<String, String> e : resolved.symbols.entrySet()) {
             out.append(e.getKey()).append('=').append(e.getValue()).append('\n');
         }
@@ -195,6 +226,9 @@ final class TokiDexScan {
         Map<String, Set<Candidate>> candidates = new TreeMap<>();
         for (String symbol : symbolsWanted) candidates.put(symbol, new LinkedHashSet<>());
         Set<String> commentGateClasses = new LinkedHashSet<>();
+        Map<String, String[]> commentGateMembers = new HashMap<>();
+        Map<String, Integer> commentGateScores = new HashMap<>();
+        Map<String, List<ModelCandidate>> modelCandidates = new HashMap<>();
 
         List<File> files = codeFiles(application);
         int dexCount = 0;
@@ -212,8 +246,9 @@ final class TokiDexScan {
                     }
                     Dex dex = new Dex(bytes);
                     dexCount++;
-                    classCount += dex.scan(bySignature, patternRules, candidates,
-                            commentGateClasses);
+                    classCount += dex.scan(bySignature, patternRules, rules, candidates,
+                            commentGateClasses, commentGateMembers, commentGateScores,
+                            modelCandidates);
                 }
             } catch (Throwable failure) {
                 failedContainers++;
@@ -253,40 +288,306 @@ final class TokiDexScan {
                                         && caller.calls.contains(
                                                 target.owner + "->" + target.descriptor))));
             } while (changed);
-            Map<String, Map<String, Set<Candidate>>> owners = new TreeMap<>();
-            for (Candidate c : found) {
-                owners.computeIfAbsent(c.owner, k -> new TreeMap<>())
-                        .computeIfAbsent(c.role, k -> new LinkedHashSet<>()).add(c);
+            // Strict first: every anchor exact, unique owner (old logic).
+            Set<Candidate> strictFound = new LinkedHashSet<>();
+            for (Candidate c : found) if (c.strict) strictFound.add(c);
+            Candidate[] strictPick = pickUnique(strictFound, roles);
+            if (strictPick != null) {
+                accept(resolved, symbol, strictPick, "strict");
+                continue;
             }
-            owners.values().removeIf(m -> !m.keySet().containsAll(roles));
-            boolean ambiguous = owners.size() != 1 || owners.values().stream()
-                    .anyMatch(m -> m.values().stream().anyMatch(s -> s.size() != 1));
-            if (ambiguous) {
-                int count = owners.size() == 1
-                        ? owners.values().iterator().next().values().stream()
-                                .mapToInt(Set::size).max().orElse(0)
-                        : owners.size();
-                resolved.errors.put(symbol, "candidates=" + count);
+            // Relaxed: TikTok renamed a model/string/call target, so some
+            // anchors only match fuzzily. Accept only a clear winner:
+            // every role present in one owner, strong total evidence,
+            // and a margin over the runner-up owner. Ambiguity still
+            // fails safe (feature off, reason logged), never guesses.
+            Map<String, Map<String, Candidate>> bestByOwner = new TreeMap<>();
+            Map<String, Integer> ownerScore = new TreeMap<>();
+            for (Candidate c : found) {
+                Map<String, Candidate> byRole =
+                        bestByOwner.computeIfAbsent(c.owner, k -> new TreeMap<>());
+                Candidate prev = byRole.get(c.role);
+                if (prev == null || c.score > prev.score) byRole.put(c.role, c);
+            }
+            bestByOwner.values().removeIf(m -> !m.keySet().containsAll(roles));
+            for (Map.Entry<String, Map<String, Candidate>> e : bestByOwner.entrySet()) {
+                int total = 0;
+                for (Candidate c : e.getValue().values()) total += c.score;
+                ownerScore.put(e.getKey(), total);
+            }
+            List<Map.Entry<String, Integer>> ranked =
+                    new ArrayList<>(ownerScore.entrySet());
+            ranked.sort((a, b) -> Integer.compare(b.getValue(), a.getValue()));
+            int minScore = Math.max(6, roles.size() * 4);
+            if (!ranked.isEmpty() && ranked.get(0).getValue() >= minScore
+                    && (ranked.size() == 1
+                            || ranked.get(0).getValue() - ranked.get(1).getValue() >= 3)) {
+                Map<String, Candidate> pick = bestByOwner.get(ranked.get(0).getKey());
+                accept(resolved, symbol,
+                        pick.values().toArray(new Candidate[0]),
+                        "relaxed score=" + ranked.get(0).getValue()
+                                + (ranked.size() > 1
+                                        ? " runnerUp=" + ranked.get(1).getValue() : ""));
             } else {
-                String owner = owners.keySet().iterator().next();
-                resolved.symbols.put(symbol,
-                        owner.substring(1, owner.length() - 1).replace('/', '.'));
-                for (Map.Entry<String, Set<Candidate>> e : owners.get(owner).entrySet()) {
-                    resolved.members.put(symbol + "." + e.getKey(),
-                            e.getValue().iterator().next().methodName);
-                }
+                resolved.errors.put(symbol, "candidates=" + bestByOwner.size()
+                        + " bestScore=" + (ranked.isEmpty() ? 0 : ranked.get(0).getValue())
+                        + " needed>=" + minScore + " with margin");
+            }
+        }
+        // Structural model discovery: stable model classes renamed in a
+        // TikTok update are found by their method/field fingerprint.
+        for (Map.Entry<String, List<ModelCandidate>> e : modelCandidates.entrySet()) {
+            List<ModelCandidate> list = e.getValue();
+            list.sort((a, b) -> Integer.compare(b.score, a.score));
+            if (!list.isEmpty() && list.get(0).score >= MODEL_MIN_SCORE
+                    && (list.size() == 1 || list.get(0).score - list.get(1).score >= 4)) {
+                ModelCandidate best = list.get(0);
+                resolved.symbols.put(e.getKey(),
+                        best.owner.substring(1, best.owner.length() - 1).replace('/', '.'));
+                resolved.strategies.put(e.getKey(),
+                        "profile score=" + best.score + " " + best.evidence);
+            } else if (!list.isEmpty()) {
+                resolved.errors.put(e.getKey(), "profile candidates=" + list.size()
+                        + " bestScore=" + list.get(0).score);
             }
         }
         if (commentGateClasses.size() == 1) {
             String owner = commentGateClasses.iterator().next();
             resolved.symbols.put("COMMENT_TRANSLATION",
                     owner.substring(1, owner.length() - 1).replace('/', '.'));
+            resolved.strategies.put("COMMENT_TRANSLATION", "strict gate trio");
+            String[] members = commentGateMembers.get(owner);
+            if (members != null) {
+                resolved.members.put("COMMENT_TRANSLATION.gateBool", members[0]);
+                resolved.members.put("COMMENT_TRANSLATION.gate1", members[1]);
+                resolved.members.put("COMMENT_TRANSLATION.gate2", members[2]);
+            }
+        } else if (!commentGateScores.isEmpty()) {
+            // Relaxed: gate trio with renamed methods, identified by
+            // translation strings inside the gate methods.
+            List<Map.Entry<String, Integer>> ranked =
+                    new ArrayList<>(commentGateScores.entrySet());
+            ranked.sort((a, b) -> Integer.compare(b.getValue(), a.getValue()));
+            if (ranked.get(0).getValue() >= 2
+                    && (ranked.size() == 1
+                            || ranked.get(0).getValue() > ranked.get(1).getValue())) {
+                String owner = ranked.get(0).getKey();
+                resolved.symbols.put("COMMENT_TRANSLATION",
+                        owner.substring(1, owner.length() - 1).replace('/', '.'));
+                resolved.strategies.put("COMMENT_TRANSLATION",
+                        "relaxed gate trio+translation strings score="
+                                + ranked.get(0).getValue());
+                String[] members = commentGateMembers.get(owner);
+                if (members != null) {
+                    resolved.members.put("COMMENT_TRANSLATION.gateBool", members[0]);
+                    resolved.members.put("COMMENT_TRANSLATION.gate1", members[1]);
+                    resolved.members.put("COMMENT_TRANSLATION.gate2", members[2]);
+                }
+            } else {
+                resolved.errors.put("COMMENT_TRANSLATION",
+                        "candidates=" + commentGateScores.size());
+            }
         } else {
-            resolved.errors.put("COMMENT_TRANSLATION",
-                    "candidates=" + commentGateClasses.size());
+            resolved.errors.put("COMMENT_TRANSLATION", "candidates=0");
         }
         logger.log("Toki scan: " + resolved.describe());
         return resolved;
+    }
+
+
+    private static void accept(Resolved resolved, String symbol,
+                               Candidate[] picks, String strategy) {
+        String owner = picks[0].owner;
+        resolved.symbols.put(symbol,
+                owner.substring(1, owner.length() - 1).replace('/', '.'));
+        resolved.strategies.put(symbol, strategy);
+        for (Candidate c : picks) {
+            resolved.members.put(symbol + "." + c.role, c.methodName);
+        }
+    }
+
+    /** Old strict rule: one owner, exactly one candidate per role. */
+    private static Candidate[] pickUnique(Set<Candidate> found, Set<String> roles) {
+        Map<String, Map<String, Set<Candidate>>> owners = new TreeMap<>();
+        for (Candidate c : found) {
+            owners.computeIfAbsent(c.owner, k -> new TreeMap<>())
+                    .computeIfAbsent(c.role, k -> new LinkedHashSet<>()).add(c);
+        }
+        owners.values().removeIf(m -> !m.keySet().containsAll(roles));
+        if (owners.size() != 1) return null;
+        List<Candidate> picks = new ArrayList<>();
+        for (Map.Entry<String, Set<Candidate>> e
+                : owners.values().iterator().next().entrySet()) {
+            if (e.getValue().size() != 1) return null;
+            picks.add(e.getValue().iterator().next());
+        }
+        return picks.toArray(new Candidate[0]);
+    }
+
+    // ---- Structural model profiles ---------------------------------------
+    // Stable TikTok model classes, identified by method/field names so a
+    // class rename in a TikTok update is rediscovered automatically.
+    // Columns: symbol, exact class descriptor (bonus), method names,
+    // field names. A class needs several of the names; the exact-name
+    // class wins ties by a large bonus, a renamed class must win on
+    // fingerprint alone with a margin.
+
+    private static final int MODEL_MIN_SCORE = 12;
+
+    private static final class ModelCandidate {
+        String owner;
+        int score;
+        String evidence = "";
+    }
+
+    private static final String[][] MODEL_PROFILES = {
+            {"MODEL_AWEME", "Lcom/ss/android/ugc/aweme/feed/model/Aweme;",
+                    "isAd,isSoftAd,getAwemeType,getAuthor,getVideo,getDesc,"
+                            + "getStatistics,getCardInsertInfo,isLiveReplay,getAigcInfo",
+                    ""},
+            {"MODEL_VIDEO", "Lcom/ss/android/ugc/aweme/feed/model/Video;",
+                    "getPlayAddr,getDownloadNoWatermarkAddr,getDuration,getPilotLength",
+                    ""},
+            {"MODEL_ACL", "Lcom/ss/android/ugc/aweme/feed/model/ACLCommonShare;",
+                    "getTranscode,getMute,getCode,getShowType,getPopupMsg", ""},
+            {"MODEL_MUSIC", "Lcom/ss/android/ugc/aweme/music/model/Music;",
+                    "getMusicStatus,getOfflineDesc,isPreventDownload", ""},
+            {"MODEL_MUSIC_MODEL", "Lcom/ss/android/ugc/aweme/shortvideo/model/MusicModel;",
+                    "getMusicStatus,isOffline", ""},
+            {"MODEL_USER", "Lcom/ss/android/ugc/aweme/profile/model/User;",
+                    "getRegion,getNickname,getUniqueId,isAdFake", ""},
+            {"MODEL_FEED_LIST", "Lcom/ss/android/ugc/aweme/feed/model/FeedItemList;",
+                    "getItems,setItems", "preloadAds"},
+            {"MODEL_FEED_API", "Lcom/ss/android/ugc/aweme/feed/api/FeedApi;",
+                    "", ""},
+            {"MODEL_FEED_PARAMS",
+                    "Lcom/ss/android/ugc/aweme/feed/model/BaseFeedPageParams;",
+                    "getEventType", ""},
+            {"MODEL_AWEME_EXT", "Lcom/ss/android/ugc/aweme/feed/model/AwemeExtKt;",
+                    "isAdTraffic,isOfflineVideo", ""},
+            {"MODEL_TEXT_EXTRA", "Lcom/ss/android/ugc/aweme/model/TextExtraStruct;",
+                    "getHashTagName", ""},
+            {"MODEL_PLAYER",
+                    "Lcom/ss/android/ugc/aweme/feed/controller/PlayerController;",
+                    "", ""},
+            {"MODEL_AUTOSCROLL",
+                    "Lcom/ss/android/ugc/feed/platform/panel/autoscroll/AutoScrollComponent;",
+                    "", ""},
+    };
+
+    private static void scoreModelProfiles(String owner, Set<String> methodNames,
+                                           Set<String> fieldNames,
+                                           Map<String, List<ModelCandidate>> out) {
+        String lowerOwner = owner.toLowerCase(java.util.Locale.ROOT);
+        for (String[] profile : MODEL_PROFILES) {
+            int score = 0;
+            List<String> hits = new ArrayList<>();
+            if (owner.equals(profile[1])) score += 30;
+            for (String name : profile[2].split(",")) {
+                if (!name.isEmpty() && methodNames.contains(name)) {
+                    score += 6;
+                    hits.add(name);
+                }
+            }
+            for (String name : profile[3].split(",")) {
+                if (!name.isEmpty() && fieldNames.contains(name)) {
+                    score += 6;
+                    hits.add("field:" + name);
+                }
+            }
+            // Name-shape bonuses for classes whose fingerprint is thin.
+            switch (profile[0]) {
+                case "MODEL_FEED_API":
+                    if (lowerOwner.contains("feed") && lowerOwner.contains("api")) score += 8;
+                    break;
+                case "MODEL_PLAYER":
+                    if (lowerOwner.contains("player")
+                            && lowerOwner.contains("controller")) score += 8;
+                    for (String name : methodNames) {
+                        if (name.toLowerCase(java.util.Locale.ROOT).contains("speed")) {
+                            score += 6;
+                            hits.add(name);
+                            break;
+                        }
+                    }
+                    break;
+                case "MODEL_AUTOSCROLL":
+                    if (lowerOwner.contains("autoscroll")) score += 8;
+                    break;
+                default:
+                    break;
+            }
+            if (score >= 8) {
+                ModelCandidate candidate = new ModelCandidate();
+                candidate.owner = owner;
+                candidate.score = score;
+                candidate.evidence = hits.toString();
+                out.computeIfAbsent(profile[0], k -> new ArrayList<>()).add(candidate);
+            }
+        }
+    }
+
+    /**
+     * Anchor evidence score: exact anchor 3, fuzzy (renamed owner,
+     * string contained) 2, invoke-kind+signature 1. Returns
+     * {score, matchedAnchorCount, allExact?1:0}.
+     */
+    private static int[] scoreAnchors(Rule rule, Set<String> evidence) {
+        int score = 0;
+        int matched = 0;
+        boolean allExact = true;
+        for (String anchor : rule.anchors) {
+            if (anchor.startsWith("called-by:")) continue;
+            if (evidence.contains(anchor)) {
+                score += 3;
+                matched++;
+                continue;
+            }
+            allExact = false;
+            int fuzzy = fuzzyAnchorScore(anchor, evidence);
+            if (fuzzy > 0) {
+                score += fuzzy;
+                matched++;
+            }
+        }
+        return new int[]{score, matched, allExact ? 1 : 0};
+    }
+
+    private static int fuzzyAnchorScore(String anchor, Set<String> evidence) {
+        if (anchor.startsWith("string:")) {
+            String wanted = anchor.substring(7).toLowerCase(java.util.Locale.ROOT);
+            if (wanted.length() < 6) return 0;
+            for (String item : evidence) {
+                if (!item.startsWith("string:")) continue;
+                String found = item.substring(7).toLowerCase(java.util.Locale.ROOT);
+                if (found.contains(wanted) || wanted.contains(found)) return 2;
+                // Shared distinctive token (e.g. experiment key renamed
+                // with a suffix) still counts as weak evidence.
+                for (String token : wanted.split("[^a-z0-9]+")) {
+                    if (token.length() >= 8 && found.contains(token)) return 1;
+                }
+            }
+            return 0;
+        }
+        if (anchor.startsWith("call:")) {
+            // Owner renamed: same method name + signature called.
+            String tail = anchor.substring(anchor.indexOf("->") + 2);
+            return evidence.contains("callname:" + tail) ? 2 : 0;
+        }
+        if (anchor.startsWith("field:")) {
+            String tail = anchor.substring(anchor.indexOf("->") + 2);
+            return evidence.contains("fieldname:" + tail) ? 2 : 0;
+        }
+        if (anchor.startsWith("invoke:")) {
+            int second = anchor.indexOf(':', 7);
+            if (second < 0) return 0;
+            String kind = anchor.substring(7, second);
+            String rest = anchor.substring(second + 1);
+            if (rest.startsWith("obfuscated:") || rest.startsWith("self:")) return 0;
+            String tail = rest.substring(rest.indexOf("->") + 2);
+            return evidence.contains("invokekind:" + kind + ":" + tail) ? 1 : 0;
+        }
+        return 0;
     }
 
     private static List<Rule> parseRules() {
@@ -304,9 +605,57 @@ final class TokiDexScan {
                         java.util.regex.Pattern.quote(rule.signature)
                                 .replace("LX/*;", "\\ELX/[^;\\[()]+;\\Q"));
             }
+            rule.relaxedPattern = relaxedSignaturePattern(rule.signature);
+            rule.shape = signatureShape(rule.signature);
             rules.add(rule);
         }
         return rules;
+    }
+
+
+    /** Wildcard TikTok-internal object types in a signature. Framework
+     *  types (java/android/androidx, String, List, View) stay exact. */
+    private static java.util.regex.Pattern relaxedSignaturePattern(String signature) {
+        StringBuilder regex = new StringBuilder();
+        int i = 0;
+        while (i < signature.length()) {
+            char c = signature.charAt(i);
+            if (c == 'L') {
+                int end = signature.indexOf(';', i);
+                String type = signature.substring(i, end + 1);
+                if (type.startsWith("Ljava/") || type.startsWith("Landroid/")
+                        || type.startsWith("Landroidx/")) {
+                    regex.append(java.util.regex.Pattern.quote(type));
+                } else {
+                    regex.append("L[^;\\[()]+;");
+                }
+                i = end + 1;
+            } else {
+                regex.append(java.util.regex.Pattern.quote(String.valueOf(c)));
+                i++;
+            }
+        }
+        return java.util.regex.Pattern.compile(regex.toString());
+    }
+
+
+    /** Signature with every object type collapsed to L; — cheap
+     *  prefilter so relaxed matching only runs on same-shaped methods. */
+    private static String signatureShape(String signature) {
+        signature = signature.replace("LX/*;", "L;");
+        StringBuilder shape = new StringBuilder();
+        int i = 0;
+        while (i < signature.length()) {
+            char c = signature.charAt(i);
+            if (c == 'L') {
+                shape.append("L;");
+                i = signature.indexOf(';', i) + 1;
+            } else {
+                shape.append(c);
+                i++;
+            }
+        }
+        return shape.toString();
     }
 
     private static byte[] readAll(InputStream in, int size) throws java.io.IOException {
@@ -468,7 +817,11 @@ final class TokiDexScan {
         }
 
         int scan(Map<String, List<Rule>> bySignature, List<Rule> patternRules,
-                 Map<String, Set<Candidate>> candidates, Set<String> commentGateClasses) {
+                 List<Rule> allRules,
+                 Map<String, Set<Candidate>> candidates, Set<String> commentGateClasses,
+                 Map<String, String[]> commentGateMembers,
+                 Map<String, Integer> commentGateScores,
+                 Map<String, List<ModelCandidate>> modelCandidates) {
             int classes = 0;
             for (int i = 0; i < classDefsSize; i++) {
                 int defOff = classDefsOff + i * 32;
@@ -481,32 +834,60 @@ final class TokiDexScan {
                 int instanceFields = uleb(pos);
                 int directMethods = uleb(pos);
                 int virtualMethods = uleb(pos);
+                Set<String> fieldNames = new HashSet<>();
+                int fieldIdx = 0;
                 for (int f = 0; f < staticFields + instanceFields; f++) {
-                    uleb(pos);
-                    uleb(pos);
+                    if (f == staticFields) fieldIdx = 0;
+                    fieldIdx += uleb(pos);
+                    uleb(pos); // access flags
+                    try {
+                        fieldNames.add(string(u32(fieldIdsOff + fieldIdx * 8 + 4)));
+                    } catch (Throwable ignored) {
+                    }
                 }
+                Set<String> methodNames = new HashSet<>();
                 Set<String> gateMethods = null;
+                // Boolean gate trio for comment translation, any names.
+                String gateBool = null;
+                List<String[]> gatePlain = new ArrayList<>(); // name, codeOff, access
                 int methodIdx = 0;
                 for (int m = 0; m < directMethods + virtualMethods; m++) {
                     if (m == directMethods) methodIdx = 0;
                     methodIdx += uleb(pos);
                     int access = uleb(pos);
                     int codeOff = u32At(pos);
-                    if (codeOff == 0) continue;
                     ensureMethod(methodIdx);
                     String name = methodNames[methodIdx];
                     String signature = methodSignatures[methodIdx];
+                    methodNames.add(name);
+                    if (codeOff == 0) continue;
                     if ((name.equals("LIZ") && signature.equals("(Z)Z"))
                             || (name.equals("LIZJ") && signature.equals("()Z"))
                             || (name.equals("LIZIZ") && signature.equals("()Z"))) {
                         if (gateMethods == null) gateMethods = new HashSet<>();
                         gateMethods.add(name);
                     }
+                    if (signature.equals("(Z)Z") && gateBool == null) gateBool = name;
+                    if (signature.equals("()Z")) {
+                        gatePlain.add(new String[]{name,
+                                String.valueOf(codeOff), String.valueOf(access)});
+                    }
                     List<Rule> matched = new ArrayList<>();
                     List<Rule> exact = bySignature.get(signature);
                     if (exact != null) matched.addAll(exact);
                     for (Rule rule : patternRules) {
-                        if (rule.signaturePattern.matcher(signature).matches()) {
+                        if (rule.signaturePattern.matcher(signature).matches()
+                                && !matched.contains(rule)) {
+                            matched.add(rule);
+                        }
+                    }
+                    // Relaxed signature: internal model types wildcarded.
+                    // Only rules whose anchors can identify the method are
+                    // considered, and scoring below filters hard.
+                    String shape = signatureShape(signature);
+                    for (Rule rule : allRules) {
+                        if (!matched.contains(rule) && rule.shape.equals(shape)
+                                && rule.relaxedPattern.matcher(signature).matches()) {
                             matched.add(rule);
                         }
                     }
@@ -515,13 +896,31 @@ final class TokiDexScan {
                     if (matched.isEmpty()) continue;
                     Set<String> evidence = evidence(owner, name, signature, access, codeOff);
                     for (Rule rule : matched) {
-                        if (!evidenceMatches(rule, evidence)) continue;
+                        int[] scored = scoreAnchors(rule, evidence);
+                        int anchorCount = 0;
+                        for (String anchor : rule.anchors) {
+                            if (!anchor.startsWith("called-by:")) anchorCount++;
+                        }
+                        boolean exactSignature = rule.signature.equals(signature)
+                                || (rule.signaturePattern != null
+                                        && rule.signaturePattern.matcher(signature).matches());
+                        boolean strict = exactSignature && scored[2] == 1
+                                && scored[1] == anchorCount;
+                        // Keep strict candidates always; relaxed ones need
+                        // real evidence so generic signatures do not flood.
+                        if (!strict && (scored[1] < Math.min(anchorCount, 2)
+                                || scored[0] < 4)) {
+                            continue;
+                        }
                         Candidate candidate = new Candidate();
                         candidate.owner = owner;
                         candidate.methodName = name;
                         candidate.descriptor = name + signature;
                         candidate.role = rule.role;
                         candidate.symbol = rule.symbol;
+                        candidate.score = scored[0] + (exactSignature ? 3 : 0);
+                        candidate.matchedAnchors = scored[1];
+                        candidate.strict = strict;
                         for (String item : evidence) {
                             if (item.startsWith("call:")) {
                                 candidate.calls.add(item.substring(5));
@@ -530,8 +929,46 @@ final class TokiDexScan {
                         candidates.get(rule.symbol).add(candidate);
                     }
                 }
+                scoreModelProfiles(owner, methodNames, fieldNames, modelCandidates);
                 if (gateMethods != null && gateMethods.size() == 3) {
                     commentGateClasses.add(owner);
+                    commentGateMembers.put(owner, new String[]{"LIZ", "LIZJ", "LIZIZ"});
+                } else if (gateBool != null && gatePlain.size() >= 2) {
+                    // Renamed gates: require translation strings inside
+                    // the plain boolean gates as identifying evidence.
+                    int hits = 0;
+                    List<String> plainNames = new ArrayList<>();
+                    for (String[] gate : gatePlain) {
+                        Set<String> evidence = evidence(owner, gate[0], "()Z",
+                                Integer.parseInt(gate[2]), Integer.parseInt(gate[1]));
+                        boolean translation = false;
+                        for (String item : evidence) {
+                            if (item.startsWith("string:")
+                                    && item.toLowerCase(java.util.Locale.ROOT)
+                                            .contains("translat")) {
+                                translation = true;
+                                break;
+                            }
+                        }
+                        if (translation) {
+                            hits++;
+                            plainNames.add(gate[0]);
+                        }
+                    }
+                    if (hits >= 1 && plainNames.size() >= 1) {
+                        // Need two plain gates; second may be the other
+                        // translation-free gate in the same class.
+                        List<String> names = new ArrayList<>(plainNames);
+                        for (String[] gate : gatePlain) {
+                            if (names.size() >= 2) break;
+                            if (!names.contains(gate[0])) names.add(gate[0]);
+                        }
+                        if (names.size() >= 2) {
+                            commentGateScores.put(owner, hits);
+                            commentGateMembers.put(owner, new String[]{
+                                    gateBool, names.get(0), names.get(1)});
+                        }
+                    }
                 }
             }
             return classes;
@@ -620,6 +1057,8 @@ final class TokiDexScan {
                 } else if (opcode >= 0x52 && opcode <= 0x6d) { // iget/iput/sget/sput
                     if (opcode <= 0x58 || (opcode >= 0x60 && opcode <= 0x66)) {
                         found.add("field:" + fieldDescriptor(ref));
+                        String fd = fieldDescriptor(ref);
+                        found.add("fieldname:" + fd.substring(fd.indexOf("->") + 2));
                     }
                     if (opcode == 0x5b && fieldOwner(ref).equals(owner)
                             && ((unit >> 12) & 0xf) == receiver) {
@@ -632,6 +1071,9 @@ final class TokiDexScan {
                     String descriptor = methodOwners[ref] + "->"
                             + methodNames[ref] + methodSignatures[ref];
                     found.add("call:" + descriptor);
+                    found.add("callname:" + methodNames[ref] + methodSignatures[ref]);
+                    found.add("invokekind:" + invokeKind(opcode) + ":"
+                            + methodNames[ref] + methodSignatures[ref]);
                     String invoke = "INVOKE_" + invokeKind(opcode);
                     found.add("invoke:" + invoke + ":" + descriptor);
                     if (methodOwners[ref].startsWith("LX/")) {
