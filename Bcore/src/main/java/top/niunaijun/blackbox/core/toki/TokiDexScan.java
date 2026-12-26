@@ -845,7 +845,7 @@ final class TokiDexScan {
                     } catch (Throwable ignored) {
                     }
                 }
-                Set<String> methodNames = new HashSet<>();
+                Set<String> classMethodNames = new HashSet<>();
                 Set<String> gateMethods = null;
                 // Boolean gate trio for comment translation, any names.
                 String gateBool = null;
@@ -859,7 +859,7 @@ final class TokiDexScan {
                     ensureMethod(methodIdx);
                     String name = methodNames[methodIdx];
                     String signature = methodSignatures[methodIdx];
-                    methodNames.add(name);
+                    classMethodNames.add(name);
                     if (codeOff == 0) continue;
                     if ((name.equals("LIZ") && signature.equals("(Z)Z"))
                             || (name.equals("LIZJ") && signature.equals("()Z"))
@@ -929,7 +929,7 @@ final class TokiDexScan {
                         candidates.get(rule.symbol).add(candidate);
                     }
                 }
-                scoreModelProfiles(owner, methodNames, fieldNames, modelCandidates);
+                scoreModelProfiles(owner, classMethodNames, fieldNames, modelCandidates);
                 if (gateMethods != null && gateMethods.size() == 3) {
                     commentGateClasses.add(owner);
                     commentGateMembers.put(owner, new String[]{"LIZ", "LIZJ", "LIZIZ"});
