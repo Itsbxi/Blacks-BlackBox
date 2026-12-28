@@ -74,7 +74,7 @@ open class BaseActivity : AppCompatActivity() {
         styleContent()
     }
     override fun setContentView(view: android.view.View,
-            params: android.view.ViewGroup.LayoutParams?) {
+            params: android.view.ViewGroup.LayoutParams) {
         super.setContentView(view, params)
         styleContent()
     }

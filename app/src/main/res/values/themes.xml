@@ -93,7 +93,6 @@
     </style>
 
     <style name="ThemeOverlay.BlackBox.MaterialAlertDialog" parent="ThemeOverlay.Material3.MaterialAlertDialog">
-        <item name="colorSurfaceContainerHigh">?attr/colorSurfaceContainerHigh</item>
         <item name="android:textColorPrimary">?attr/colorOnSurface</item>
         <item name="shapeAppearance">@style/ShapeAppearance.BlackBox.Large</item>
         <item name="android:windowAnimationStyle">@style/MotionDialog</item>
@@ -167,19 +166,14 @@
         <item name="android:showText">false</item>
         <item name="switchMinWidth">52dp</item>
         <item name="switchPadding">0dp</item>
-        <item name="thumbTint">@null</item>
-        <item name="trackTint">@null</item>
         <item name="android:textColor">?attr/colorOnSurface</item>
     </style>
     <style name="Widget.BlackBox.MaterialSwitch" parent="Widget.Material3.CompoundButton.MaterialSwitch">
         <item name="android:track">@drawable/lain_switch_track</item>
         <item name="android:thumb">@drawable/lain_switch_thumb</item>
-        <item name="thumbIcon">@null</item>
         <item name="android:showText">false</item>
         <item name="switchMinWidth">52dp</item>
         <item name="switchPadding">0dp</item>
-        <item name="thumbTint">@null</item>
-        <item name="trackTint">@null</item>
         <item name="android:textColor">?attr/colorOnSurface</item>
     </style>
     <style name="Widget.BlackBox.CheckBox" parent="Widget.Material3.CompoundButton.CheckBox">

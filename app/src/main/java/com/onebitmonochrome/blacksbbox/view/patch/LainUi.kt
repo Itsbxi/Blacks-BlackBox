@@ -499,7 +499,7 @@ object LainUi {
         }
     }
 
-    private val styledTag = 0x4C41494E // "LAIN"
+    private val styledViews = java.util.Collections.newSetFromMap(java.util.WeakHashMap<View, Boolean>())
 
     /**
      * Restyle an XML-inflated tree in place: every switch/checkbox gets
@@ -572,8 +572,7 @@ object LainUi {
             }
         }
         if (view is androidx.recyclerview.widget.RecyclerView &&
-            view.getTag(styledTag) == null) {
-            view.setTag(styledTag, true)
+            styledViews.add(view)) {
             view.addOnChildAttachStateChangeListener(object :
                 androidx.recyclerview.widget.RecyclerView
                     .OnChildAttachStateChangeListener {
