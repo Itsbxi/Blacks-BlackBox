@@ -85,7 +85,7 @@ class MainActivity : LoadingActivity() {
                 viewBinding.fab.backgroundTintList =
                     android.content.res.ColorStateList.valueOf(
                         com.onebitmonochrome.blacksbbox.view.patch.LainUi.BLUE)
-                viewBinding.fab.imageTintList =
+                viewBinding.fab.iconTint =
                     android.content.res.ColorStateList.valueOf(android.graphics.Color.WHITE)
             } catch (_: Exception) { }
             com.onebitmonochrome.blacksbbox.view.update.UpdateGate.check(this)

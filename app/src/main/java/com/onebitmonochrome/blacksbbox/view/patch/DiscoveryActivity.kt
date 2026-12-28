@@ -702,7 +702,7 @@ class DiscoveryActivity : BaseActivity() {
 
     private fun card(): LinearLayout = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
-        background = LainUi.blobCard(this, 2)
+        background = LainUi.blobCard(this@DiscoveryActivity, 2)
         setPadding(dp(20), dp(20), dp(20), dp(20))
         layoutParams = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,

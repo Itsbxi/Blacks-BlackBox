@@ -151,7 +151,7 @@ class SettingFragment : PreferenceFragmentCompat() {
                     }
                     ui.press(card)
                     card.setOnClickListener{
-                        if(key=="all"){ list.requestFocus() }
+                        if(key=="all"){ list?.requestFocus() }
                         else findPreference<androidx.preference.Preference>(key)
                             ?.let{ p ->
                                 if(p is SwitchPreferenceCompat) p.isChecked=!p.isChecked
