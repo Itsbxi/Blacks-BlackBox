@@ -467,20 +467,20 @@ class LookFeelActivity : com.onebitmonochrome.blacksbbox.view.base.BaseActivity(
             else -> sp.getString("app_icon", "girl")
         }
         // value, label, preview icon resource, launcher alias class
-        listOf(
-            arrayOf("girl", "Lain Girl",
+        listOf<Array<Any>>(
+            arrayOf<Any>("girl", "Lain Girl",
                 com.onebitmonochrome.blacksbbox.R.mipmap.lainbox_ic_launcher,
                 "IconGirlAlias"),
-            arrayOf("classic", "Classic Lain",
+            arrayOf<Any>("classic", "Classic Lain",
                 com.onebitmonochrome.blacksbbox.R.mipmap.ic_launcher,
                 "IconClassicAlias"),
-            arrayOf("midnight", "Midnight",
+            arrayOf<Any>("midnight", "Midnight",
                 com.onebitmonochrome.blacksbbox.R.mipmap.lainbox_ic_midnight,
                 "IconMidnightAlias"),
-            arrayOf("sunset", "Sunset",
+            arrayOf<Any>("sunset", "Sunset",
                 com.onebitmonochrome.blacksbbox.R.mipmap.lainbox_ic_sunset,
                 "IconSunsetAlias"),
-            arrayOf("mint", "Mint",
+            arrayOf<Any>("mint", "Mint",
                 com.onebitmonochrome.blacksbbox.R.mipmap.lainbox_ic_mint,
                 "IconMintAlias")
         ).forEachIndexed { i, spec ->
