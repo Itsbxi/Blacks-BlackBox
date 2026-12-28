@@ -31,21 +31,11 @@
                 app:title="@string/disable_flag_secure"
                 app:summary="@string/disable_flag_secure_summary" />
 
-        <ListPreference
-                app:key="theme_mode"
-                app:title="@string/theme_mode"
-                app:summary="@string/theme_mode_summary"
-                app:entries="@array/theme_mode_entries"
-                app:entryValues="@array/theme_mode_values"
-                app:defaultValue="auto" />
 
-        <ListPreference
-                app:key="ui_theme"
-                app:title="UI theme"
-                app:summary="Material You auto, or Orion Store style"
-                app:entries="@array/ui_theme_entries"
-                app:entryValues="@array/ui_theme_values"
-                app:defaultValue="material" />
+        <Preference
+                android:key="look_feel"
+                android:title="Look &amp; feel"
+                android:summary="Theme, shapes, motion and density" />
 
         <SwitchPreferenceCompat
                 app:key="host_signing_fallback"

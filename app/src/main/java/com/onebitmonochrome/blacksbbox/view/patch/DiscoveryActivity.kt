@@ -451,6 +451,11 @@ class DiscoveryActivity : BaseActivity() {
             orientation = LinearLayout.VERTICAL
             setPadding(0, dp(14), 0, 0)
         }
+        block.addView(
+            com.onebitmonochrome.blacksbbox.view.ui.MorphingLoaderView(this).apply {
+                layoutParams = LinearLayout.LayoutParams(dp(56), dp(56))
+                    .apply { gravity = Gravity.CENTER_HORIZONTAL }
+            })
         block.addView(text(title, 14f, TEXT, bold = true, bottom = 6))
         val bar = ProgressBar(
             this, null, android.R.attr.progressBarStyleHorizontal

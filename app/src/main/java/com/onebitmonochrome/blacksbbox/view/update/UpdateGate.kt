@@ -130,7 +130,10 @@ object UpdateGate {
                     ViewGroup.LayoutParams.WRAP_CONTENT)
                     .apply { topMargin = dp(activity, 10) }
             }
-        col.addView(text("◎", 64f, Color.rgb(162, 140, 255)))
+        col.addView(com.onebitmonochrome.blacksbbox.view.ui.MorphingLoaderView(activity).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(activity, 84), dp(activity, 84))
+                .apply { gravity = Gravity.CENTER_HORIZONTAL }
+        })
         col.addView(text("Update required", 30f, Color.WHITE, true))
         col.addView(text(
             "LainBox Virtual build-$latest is available.\n" +

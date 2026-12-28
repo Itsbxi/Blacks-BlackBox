@@ -230,9 +230,13 @@ class PatchesManagerActivity : BaseActivity() {
         cardsHolder.removeAllViews()
         if (loading && patches.isEmpty()) {
             cardsHolder.addView(text("Loading library…", 14f, LainUi.MUTED, 16))
-            cardsHolder.addView(ProgressBar(
-                this, null, android.R.attr.progressBarStyleHorizontal
-            ).apply { isIndeterminate = true })
+            cardsHolder.addView(
+                com.onebitmonochrome.blacksbbox.view.ui.MorphingLoaderView(this).apply {
+                    layoutParams = LinearLayout.LayoutParams(
+                        LainUi.dp(this@PatchesManagerActivity, 64),
+                        LainUi.dp(this@PatchesManagerActivity, 64))
+                        .apply { gravity = android.view.Gravity.CENTER_HORIZONTAL }
+                })
             LainUi.styleTree(this, cardsHolder)
             return
         }

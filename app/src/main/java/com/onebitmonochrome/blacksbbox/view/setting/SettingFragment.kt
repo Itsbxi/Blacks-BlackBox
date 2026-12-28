@@ -51,8 +51,7 @@ class SettingFragment : PreferenceFragmentCompat() {
 
         initGms()
 
-        initThemeMode()
-        initUiTheme()
+        initLookFeel()
 
         initHostSigningFallback()
         initInstantFreezeButton()
@@ -182,6 +181,24 @@ class SettingFragment : PreferenceFragmentCompat() {
         }
     }
 
+    private fun initLookFeel() {
+        val pref = findPreference<Preference>("look_feel") ?: return
+        try {
+            val sp = PreferenceManager.getDefaultSharedPreferences(requireContext())
+            pref.summary = when (sp.getString("ui_theme", "material")) {
+                "orion_light" -> "Orion Light · shapes, motion and density"
+                "orion_dusk" -> "Orion Dusk · shapes, motion and density"
+                "orion_dark" -> "Orion Dark · shapes, motion and density"
+                "orion_oled" -> "Orion OLED · shapes, motion and density"
+                else -> "Material You auto · shapes, motion and density"
+            }
+        } catch (_: Exception) { }
+        pref.setOnPreferenceClickListener {
+            LookFeelActivity.start(requireContext()); true
+        }
+    }
+
+    @Suppress("unused")
     private fun initThemeMode() {
         val themePref = findPreference<ListPreference>("theme_mode") ?: return
 

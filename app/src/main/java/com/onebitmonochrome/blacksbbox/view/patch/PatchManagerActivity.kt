@@ -407,14 +407,11 @@ class PatchManagerActivity : BaseActivity() {
             ))
             loadingStatusView = textView("Loading patches…", 14f, bottomPad = 8)
             container.addView(loadingStatusView)
-            container.addView(ProgressBar(
-                this, null, android.R.attr.progressBarStyleHorizontal
-            ).apply {
-                isIndeterminate = true
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, dp(14)
-                )
-            })
+            container.addView(
+                com.onebitmonochrome.blacksbbox.view.ui.MorphingLoaderView(this).apply {
+                    layoutParams = LinearLayout.LayoutParams(dp(64), dp(64))
+                        .apply { gravity = android.view.Gravity.CENTER_HORIZONTAL }
+                })
         }
         lifecycleScope.launch {
             val data = try {

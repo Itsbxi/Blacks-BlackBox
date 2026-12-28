@@ -82,6 +82,14 @@ class MainActivity : LoadingActivity() {
             } catch (_: Exception) { }
             com.onebitmonochrome.blacksbbox.view.update.UpdateGate.check(this)
             initToolbar(viewBinding.toolbarLayout.toolbar, R.string.app_name)
+            // Animated three-dot overflow: morphs to X when menu opens.
+            try {
+                val dots = com.onebitmonochrome.blacksbbox.view.ui
+                    .AnimatedDotsDrawable(
+                        com.onebitmonochrome.blacksbbox.view.patch.LainUi.TEXT)
+                viewBinding.toolbarLayout.toolbar.overflowIcon = dots
+                viewBinding.toolbarLayout.toolbar.tag = dots
+            } catch (_: Exception) { }
             initViewPager()
             initFab()
             initFreezeFab()
@@ -601,17 +609,24 @@ class MainActivity : LoadingActivity() {
     }
 
     override fun onPrepareOptionsMenu(menu: Menu?): Boolean {
-        // Animated three-dot: spin/scale the overflow icon as menu opens.
+        // Animated three-dot: morph dots -> X with a bounce.
         try {
-            viewBinding.toolbarLayout.toolbar.post {
-                for (i in 0 until viewBinding.toolbarLayout.toolbar.childCount) {
-                    val child = viewBinding.toolbarLayout.toolbar.getChildAt(i)
-                    if (child.contentDescription?.toString()
-                            ?.contains("More", true) == true) {
-                        child.animate().rotationBy(90f).scaleX(1.15f).scaleY(1.15f)
-                            .setDuration(220L).withEndAction {
-                                child.animate().scaleX(1f).scaleY(1f)
-                                    .setDuration(160L).start()
+            (viewBinding.toolbarLayout.toolbar.tag as?
+                com.onebitmonochrome.blacksbbox.view.ui.AnimatedDotsDrawable)
+                ?.animateTo(1f)
+            val toolbar = viewBinding.toolbarLayout.toolbar
+            for (i in 0 until toolbar.childCount) {
+                val child = toolbar.getChildAt(i)
+                if (child is androidx.appcompat.widget.ActionMenuView) {
+                    for (j in 0 until child.childCount) {
+                        val btn = child.getChildAt(j)
+                        btn.animate().scaleX(1.25f).scaleY(1.25f)
+                            .setDuration(140L)
+                            .setInterpolator(
+                                android.view.animation.OvershootInterpolator(2.5f))
+                            .withEndAction {
+                                btn.animate().scaleX(1f).scaleY(1f)
+                                    .setDuration(180L).start()
                             }.start()
                     }
                 }
@@ -624,6 +639,15 @@ class MainActivity : LoadingActivity() {
             Log.e(TAG, "Error preparing VPN menu toggle: ${e.message}")
         }
         return super.onPrepareOptionsMenu(menu)
+    }
+
+    override fun onOptionsMenuClosed(menu: Menu) {
+        try {
+            (viewBinding.toolbarLayout.toolbar.tag as?
+                com.onebitmonochrome.blacksbbox.view.ui.AnimatedDotsDrawable)
+                ?.animateTo(0f)
+        } catch (_: Exception) { }
+        super.onOptionsMenuClosed(menu)
     }
 
     override fun onOptionsItemSelected(item: MenuItem): Boolean {
@@ -671,21 +695,6 @@ class MainActivity : LoadingActivity() {
                             vpnPermissionResult.launch(vpnIntent)
                         }
                     }
-                }
-                R.id.theme_quick_toggle -> {
-                    // Quick toggle Material <-> Orion Dark, theme-reveal fade.
-                    val sp = androidx.preference.PreferenceManager
-                        .getDefaultSharedPreferences(this)
-                    val next = if (sp.getString("ui_theme", "material") == "material")
-                        "orion_dark" else "material"
-                    sp.edit().putString("ui_theme", next).apply()
-                    androidx.appcompat.app.AppCompatDelegate.setDefaultNightMode(
-                        if (next == "orion_dark")
-                            androidx.appcompat.app.AppCompatDelegate.MODE_NIGHT_YES
-                        else androidx.appcompat.app.AppCompatDelegate
-                            .MODE_NIGHT_FOLLOW_SYSTEM)
-                    window.decorView.animate().alpha(0f).setDuration(160L)
-                        .withEndAction { recreate() }.start()
                 }
                 R.id.superuser_manager -> {
                     SuperuserManagerActivity.start(this, currentUser)

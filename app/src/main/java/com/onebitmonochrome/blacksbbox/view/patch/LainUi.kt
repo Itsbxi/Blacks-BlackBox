@@ -96,7 +96,43 @@ object LainUi {
     val SWITCH_ON: Int get() = if (orion) rgb(108,92,231) else if (dark) rgb(27,111,184) else rgb(11,87,208)
 
     /** Smooth entrance: fade + slight rise, respecting animator scale. */
+    fun prefBool(context: Context, key: String, def: Boolean): Boolean = try {
+        androidx.preference.PreferenceManager.getDefaultSharedPreferences(context)
+            .getBoolean(key, def)
+    } catch (_: Exception) { def }
+
+    /** Pastel blob card background, Orion Look & feel style. */
+    fun blobCard(context: Context, seed: Int): android.graphics.drawable.Drawable {
+        apply(context)
+        val bases = if (dark) intArrayOf(
+            Color.rgb(38,44,84), Color.rgb(58,44,96), Color.rgb(30,62,74),
+            Color.rgb(74,56,44), Color.rgb(36,70,54), Color.rgb(80,44,72))
+        else intArrayOf(
+            Color.rgb(207,224,255), Color.rgb(232,214,255), Color.rgb(196,240,248),
+            Color.rgb(255,231,204), Color.rgb(205,242,214), Color.rgb(255,214,232))
+        val blobs = if (dark) intArrayOf(
+            Color.argb(90,108,92,231), Color.argb(90,162,140,255), Color.argb(90,0,184,216),
+            Color.argb(90,255,183,77), Color.argb(90,105,200,140), Color.argb(90,255,128,171))
+        else intArrayOf(
+            Color.argb(110,140,175,255), Color.argb(110,196,165,255), Color.argb(110,120,220,235),
+            Color.argb(110,255,205,140), Color.argb(110,150,225,175), Color.argb(110,255,170,205))
+        val i = ((seed % bases.size) + bases.size) % bases.size
+        return com.onebitmonochrome.blacksbbox.view.ui.BlobDrawable(
+            bases[i], blobs[i], dp(context, 28).toFloat(), STROKE)
+    }
+
+    fun badge(context: Context, seed: Int): android.graphics.drawable.Drawable {
+        apply(context)
+        val cols = intArrayOf(
+            Color.argb(70,108,92,231), Color.argb(70,0,184,216),
+            Color.argb(70,255,128,171), Color.argb(70,105,200,140),
+            Color.argb(70,255,183,77), Color.argb(70,124,77,255))
+        val i = ((seed % cols.size) + cols.size) % cols.size
+        return com.onebitmonochrome.blacksbbox.view.ui.SquircleDrawable(cols[i])
+    }
+
     fun enter(view: View, delayMs: Long = 0L) {
+        if (!prefBool(view.context, "smooth_motion", true)) return
         val scale = try {
             android.provider.Settings.Global.getFloat(
                 view.context.contentResolver,
@@ -123,7 +159,54 @@ object LainUi {
 
     /** Enabled = blue/white, disabled = muted, for any option control. */
     fun styleOption(view: CompoundButton) {
+        apply(view.context)
         view.setTextColor(stateList(TEXT, MUTED))
+        if (orion && view is SwitchMaterial) {
+            // Orion pill switch: gradient track, white thumb with check.
+            val ctx = view.context
+            fun pill(colors: IntArray) = GradientDrawable(
+                GradientDrawable.Orientation.LEFT_RIGHT, colors).apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(ctx, 20).toFloat()
+                setSize(dp(ctx, 52), dp(ctx, 32))
+            }
+            fun thumb(checked: Boolean) = object : android.graphics.drawable.Drawable() {
+                private val p = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+                override fun draw(c: android.graphics.Canvas) {
+                    val b = bounds
+                    p.color = Color.WHITE; p.style = android.graphics.Paint.Style.FILL
+                    c.drawCircle(b.exactCenterX(), b.exactCenterY(),
+                        kotlin.math.min(b.width(), b.height()) / 2f - 2f, p)
+                    if (checked) {
+                        p.color = rgb(108, 92, 231)
+                        p.style = android.graphics.Paint.Style.STROKE
+                        p.strokeWidth = 3f; p.strokeCap = android.graphics.Paint.Cap.ROUND
+                        val cx = b.exactCenterX(); val cy = b.exactCenterY()
+                        val r = kotlin.math.min(b.width(), b.height()) / 2f
+                        c.drawLine(cx - r * 0.38f, cy, cx - r * 0.08f, cy + r * 0.34f, p)
+                        c.drawLine(cx - r * 0.08f, cy + r * 0.34f, cx + r * 0.42f, cy - r * 0.36f, p)
+                    }
+                }
+                override fun setAlpha(a: Int) { p.alpha = a }
+                override fun setColorFilter(cf: android.graphics.ColorFilter?) { p.colorFilter = cf }
+                @Deprecated("Deprecated in Java")
+                override fun getOpacity(): Int = android.graphics.PixelFormat.TRANSLUCENT
+                override fun getIntrinsicWidth(): Int = dp(ctx, 28)
+                override fun getIntrinsicHeight(): Int = dp(ctx, 28)
+            }
+            view.trackDrawable = android.graphics.drawable.StateListDrawable().apply {
+                addState(intArrayOf(android.R.attr.state_checked),
+                    pill(intArrayOf(rgb(108, 92, 231), rgb(0, 184, 216))))
+                addState(intArrayOf(), pill(intArrayOf(CARD_INNER, CARD_INNER)))
+            }
+            view.thumbDrawable = android.graphics.drawable.StateListDrawable().apply {
+                addState(intArrayOf(android.R.attr.state_checked), thumb(true))
+                addState(intArrayOf(), thumb(false))
+            }
+            view.thumbTintList = null
+            view.trackTintList = null
+            return
+        }
         when (view) {
             is SwitchMaterial -> {
                 view.thumbTintList = stateList(Color.WHITE, MUTED)
@@ -163,8 +246,9 @@ object LainUi {
 
     fun card(context: Context): LinearLayout { apply(context); return LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
-        background = if (orion) glass(context, 28) else round(context, CARD, 24)
-        setPadding(dp(context, 20), dp(context, 20), dp(context, 20), dp(context, 20))
+        background = if (orion) blobCard(context, stagger) else round(context, CARD, 24)
+        val pad = if (prefBool(context, "compact_mode", false)) 14 else 20
+        setPadding(dp(context, pad), dp(context, pad), dp(context, pad), dp(context, pad))
         layoutParams = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT
