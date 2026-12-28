@@ -32,5 +32,5 @@
     <color name="fab_tint">#4F4BC4</color>
     <color name="accent">#4F4BC4</color>
     <color name="white">#FFFFFFFF</color>
-    <color name="ic_launcher_adaptive_bg">#000000</color>
+    <color name="ic_launcher_adaptive_bg">#FAF8FF</color>
 </resources>
