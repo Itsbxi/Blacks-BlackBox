@@ -37,4 +37,18 @@
         <item>Asia/Singapore</item>
         <item>UTC</item>
     </string-array>
+    <string-array name="ui_theme_entries">
+        <item>Material You (auto light/dark)</item>
+        <item>Orion Light</item>
+        <item>Orion Dusk</item>
+        <item>Orion Dark</item>
+        <item>Orion OLED</item>
+    </string-array>
+    <string-array name="ui_theme_values">
+        <item>material</item>
+        <item>orion_light</item>
+        <item>orion_dusk</item>
+        <item>orion_dark</item>
+        <item>orion_oled</item>
+    </string-array>
 </resources>

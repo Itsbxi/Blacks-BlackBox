@@ -52,6 +52,7 @@ class SettingFragment : PreferenceFragmentCompat() {
         initGms()
 
         initThemeMode()
+        initUiTheme()
 
         initHostSigningFallback()
         initInstantFreezeButton()
@@ -221,6 +222,42 @@ class SettingFragment : PreferenceFragmentCompat() {
                         act.overridePendingTransition(
                             android.R.anim.fade_in, android.R.anim.fade_out
                         )
+                    }.start()
+            }
+            true
+        }
+    }
+
+    private fun initUiTheme() {
+        val pref = findPreference<ListPreference>("ui_theme") ?: return
+        pref.setOnPreferenceChangeListener { _, newValue ->
+            val v = newValue?.toString() ?: "material"
+            // Orion palettes pin light/dark; Material returns to theme_mode.
+            val mode = when (v) {
+                "orion_light" -> AppCompatDelegate.MODE_NIGHT_NO
+                "orion_dusk", "orion_dark", "orion_oled" ->
+                    AppCompatDelegate.MODE_NIGHT_YES
+                else -> when (PreferenceManager.getDefaultSharedPreferences(requireContext())
+                        .getString("theme_mode", "auto")) {
+                    "dark" -> AppCompatDelegate.MODE_NIGHT_YES
+                    "light" -> AppCompatDelegate.MODE_NIGHT_NO
+                    else -> AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM
+                }
+            }
+            val act = activity
+            if (act == null || !Motion.animationsEnabled(requireContext())) {
+                AppCompatDelegate.setDefaultNightMode(mode); act?.recreate()
+            } else {
+                // Theme reveal: shrink+fade out, recreate, fade back in.
+                val decor = act.window.decorView
+                decor.animate().cancel()
+                decor.animate().alpha(0f).scaleX(0.98f).scaleY(0.98f)
+                    .setDuration(180L).setInterpolator(Motion.emphasizedAccelerate)
+                    .withEndAction {
+                        AppCompatDelegate.setDefaultNightMode(mode)
+                        act.recreate()
+                        act.overridePendingTransition(
+                            android.R.anim.fade_in, android.R.anim.fade_out)
                     }.start()
             }
             true

@@ -19,6 +19,8 @@ android {
         targetSdk rootProject.ext.targetSdkVersion
         versionCode rootProject.ext.versionCode
         versionName rootProject.ext.versionName
+        // CI run number = release build-N; 0 for local/dev builds.
+        buildConfigField "int", "LAINBOX_BUILD", "${System.getenv('GITHUB_RUN_NUMBER') ?: '0'}"
 
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         // Only ARM ABIs ship (see splits); also keeps tor-android's
@@ -76,6 +78,7 @@ android {
     }
     buildFeatures {
         viewBinding true
+        buildConfig true
     }
     packagingOptions {
         jniLibs {

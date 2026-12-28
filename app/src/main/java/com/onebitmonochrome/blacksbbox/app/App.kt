@@ -70,9 +70,14 @@ class App : Application() {
         try {
             super.onCreate()
 
-            // Material You: use wallpaper-based dynamic color on Android 12+.
+            // Material You dynamic color, unless Orion theme is chosen
+            // (Orion has its own fixed gradient palettes).
             try {
-                DynamicColors.applyToActivitiesIfAvailable(this)
+                val uiTheme = PreferenceManager.getDefaultSharedPreferences(this)
+                    .getString("ui_theme", "material")
+                if (uiTheme == null || uiTheme == "material") {
+                    DynamicColors.applyToActivitiesIfAvailable(this)
+                }
             } catch (e: Exception) {
                 Log.e("App", "Error applying dynamic colors: ${e.message}")
             }
@@ -88,11 +93,17 @@ class App : Application() {
                         } else {
                             "auto"
                         }
+                val uiTheme = sp.getString("ui_theme", "material")
                 AppCompatDelegate.setDefaultNightMode(
-                        when (themeMode) {
+                        when (uiTheme) {
+                            "orion_light" -> AppCompatDelegate.MODE_NIGHT_NO
+                            "orion_dusk", "orion_dark", "orion_oled" ->
+                                AppCompatDelegate.MODE_NIGHT_YES
+                            else -> when (themeMode) {
                             "dark" -> AppCompatDelegate.MODE_NIGHT_YES
                             "light" -> AppCompatDelegate.MODE_NIGHT_NO
                             else -> AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM
+                            }
                         }
                 )
             } catch (e: Exception) {

@@ -39,6 +39,14 @@
                 app:entryValues="@array/theme_mode_values"
                 app:defaultValue="auto" />
 
+        <ListPreference
+                app:key="ui_theme"
+                app:title="UI theme"
+                app:summary="Material You auto, or Orion Store style"
+                app:entries="@array/ui_theme_entries"
+                app:entryValues="@array/ui_theme_values"
+                app:defaultValue="material" />
+
         <SwitchPreferenceCompat
                 app:key="host_signing_fallback"
                 app:title="@string/host_signing_fallback_title"

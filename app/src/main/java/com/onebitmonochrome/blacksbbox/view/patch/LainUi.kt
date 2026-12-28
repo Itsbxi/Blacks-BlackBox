@@ -28,23 +28,72 @@ import com.google.android.material.switchmaterial.SwitchMaterial
  */
 object LainUi {
     private var dark: Boolean = true
+    /** material | orion_light | orion_dusk | orion_dark | orion_oled */
+    var theme: String = "material"
+        private set
+    val orion: Boolean get() = theme.startsWith("orion")
+    private var stagger = 0
 
     fun apply(context: Context) {
         dark = (context.resources.configuration.uiMode and
             Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+        theme = try {
+            androidx.preference.PreferenceManager
+                .getDefaultSharedPreferences(context)
+                .getString("ui_theme", "material") ?: "material"
+        } catch (_: Exception) { "material" }
+        if (theme == "orion_light") dark = false
+        if (theme.startsWith("orion") && theme != "orion_light") dark = true
     }
 
-    val BG: Int get() = if (dark) Color.rgb(11, 13, 16) else Color.rgb(248, 250, 253)
-    val CARD: Int get() = if (dark) Color.rgb(21, 24, 30) else Color.rgb(255, 255, 255)
-    val CARD_INNER: Int get() = if (dark) Color.rgb(38, 42, 50) else Color.rgb(240, 244, 249)
-    val PILL_BG: Int get() = if (dark) Color.rgb(28, 32, 39) else Color.rgb(233, 238, 246)
-    val PILL_SEL: Int get() = if (dark) Color.rgb(47, 54, 70) else Color.rgb(211, 227, 253)
-    val STROKE: Int get() = if (dark) Color.rgb(58, 63, 71) else Color.rgb(196, 199, 197)
-    val TEXT: Int get() = if (dark) Color.rgb(232, 235, 240) else Color.rgb(31, 31, 31)
-    val MUTED: Int get() = if (dark) Color.rgb(154, 160, 170) else Color.rgb(68, 71, 70)
-    val BLUE: Int get() = if (dark) Color.rgb(10, 77, 140) else Color.rgb(11, 87, 208)
-    val ACCENT: Int get() = if (dark) Color.rgb(77, 157, 224) else Color.rgb(11, 87, 208)
-    val SWITCH_ON: Int get() = if (dark) Color.rgb(27, 111, 184) else Color.rgb(11, 87, 208)
+    private fun pal(light: Int, darkC: Int, dusk: Int, oled: Int): Int = when (theme) {
+        "orion_light" -> light; "orion_dusk" -> dusk
+        "orion_oled" -> oled; "orion_dark" -> darkC
+        else -> if (dark) darkC else light
+    }
+    private fun rgb(r: Int, g: Int, b: Int) = Color.rgb(r, g, b)
+
+    /** Orion-style vertical gradient background for a whole screen. */
+    fun screenBackground(context: Context): GradientDrawable {
+        apply(context)
+        val colors = when (theme) {
+            "orion_light" -> intArrayOf(rgb(238,242,255), rgb(248,250,255), rgb(255,243,248))
+            "orion_dusk" -> intArrayOf(rgb(43,32,74), rgb(28,24,58), rgb(16,18,38))
+            "orion_oled" -> intArrayOf(rgb(0,0,0), rgb(4,4,10), rgb(0,0,0))
+            "orion_dark" -> intArrayOf(rgb(18,20,38), rgb(11,13,26), rgb(8,10,20))
+            else -> intArrayOf(BG, BG)
+        }
+        return GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, colors)
+    }
+
+    /** Glass card: translucent gradient + hairline stroke. */
+    fun glass(context: Context, radiusDp: Int = 28): GradientDrawable {
+        apply(context)
+        val colors = when (theme) {
+            "orion_light" -> intArrayOf(Color.argb(235,255,255,255), Color.argb(215,240,244,255))
+            "orion_dusk" -> intArrayOf(Color.argb(225,72,58,118), Color.argb(215,44,38,82))
+            "orion_oled" -> intArrayOf(Color.argb(255,14,14,20), Color.argb(255,8,8,14))
+            "orion_dark" -> intArrayOf(Color.argb(232,34,38,64), Color.argb(225,22,25,46))
+            else -> intArrayOf(CARD, CARD)
+        }
+        return GradientDrawable(GradientDrawable.Orientation.TL_BR, colors).apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(context, radiusDp).toFloat()
+            setStroke(dp(context, 1), STROKE)
+        }
+    }
+
+    val BG: Int get() = pal(rgb(248,250,253), rgb(13,15,30), rgb(28,24,58), rgb(0,0,0))
+    val CARD: Int get() = pal(rgb(255,255,255), rgb(28,31,54), rgb(52,44,92), rgb(12,12,18))
+    val CARD_INNER: Int get() = pal(rgb(238,242,255), rgb(42,46,76), rgb(70,60,116), rgb(24,24,32))
+    val PILL_BG: Int get() = pal(rgb(233,238,255), rgb(36,40,68), rgb(62,52,104), rgb(20,20,28))
+    val PILL_SEL: Int get() = pal(rgb(211,224,255), rgb(64,72,128), rgb(104,86,168), rgb(44,44,64))
+    val STROKE: Int get() = pal(rgb(205,213,240), rgb(82,90,140), rgb(128,112,184), rgb(52,52,68))
+    val TEXT: Int get() = pal(rgb(24,26,48), rgb(238,240,255), rgb(244,240,255), rgb(245,245,250))
+    val MUTED: Int get() = pal(rgb(92,98,132), rgb(168,174,208), rgb(196,186,228), rgb(160,160,176))
+    val BLUE: Int get() = if (orion) rgb(108,92,231) else if (dark) rgb(10,77,140) else rgb(11,87,208)
+    val ACCENT: Int get() = if (orion) rgb(162,140,255) else if (dark) rgb(77,157,224) else rgb(11,87,208)
+    val SWITCH_ON: Int get() = if (orion) rgb(108,92,231) else if (dark) rgb(27,111,184) else rgb(11,87,208)
 
     /** Smooth entrance: fade + slight rise, respecting animator scale. */
     fun enter(view: View, delayMs: Long = 0L) {
@@ -114,7 +163,7 @@ object LainUi {
 
     fun card(context: Context): LinearLayout { apply(context); return LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
-        background = round(context, CARD, 24)
+        background = if (orion) glass(context, 28) else round(context, CARD, 24)
         setPadding(dp(context, 20), dp(context, 20), dp(context, 20), dp(context, 20))
         layoutParams = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -124,7 +173,7 @@ object LainUi {
             enableTransitionType(android.animation.LayoutTransition.CHANGING)
             setDuration(220L)
         }
-        enter(this)
+        enter(this, (stagger++ % 8) * 45L)
     } }
 
     fun topBar(
@@ -196,7 +245,7 @@ object LainUi {
         apply(context)
         when (view) {
             is Button -> {
-                view.background = round(context, BLUE, 12)
+                view.background = if (orion) GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(rgb(108,92,231), rgb(0,184,216))).apply { cornerRadius = dp(context, 16).toFloat() } else round(context, BLUE, 12)
                 view.setTextColor(Color.WHITE)
                 view.isAllCaps = false
                 view.stateListAnimator = null

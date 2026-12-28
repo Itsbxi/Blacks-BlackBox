@@ -78,11 +78,11 @@ class DiscoveryActivity : BaseActivity() {
         window.navigationBarColor = BG
         container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(BG)
+            background = LainUi.screenBackground(this@DiscoveryActivity)
             setPadding(dp(16), dp(8), dp(16), dp(24))
         }
         setContentView(ScrollView(this).apply {
-            setBackgroundColor(BG)
+            background = LainUi.screenBackground(this@DiscoveryActivity)
             addView(container)
         })
         render()

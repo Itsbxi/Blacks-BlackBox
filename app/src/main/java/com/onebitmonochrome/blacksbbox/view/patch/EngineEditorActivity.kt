@@ -180,7 +180,7 @@ class EngineEditorActivity : BaseActivity() {
         window.navigationBarColor = LainUi.BG
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(LainUi.BG)
+            background = LainUi.screenBackground(this@EngineEditorActivity)
             setPadding(dp(16), dp(8), dp(16), dp(16))
         }
         root.addView(LainUi.topBar(this, "Engine Editor", { finish() }))

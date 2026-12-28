@@ -360,11 +360,11 @@ class PatchManagerActivity : BaseActivity() {
         window.navigationBarColor = LainUi.BG
         container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(LainUi.BG)
+            background = LainUi.screenBackground(this@PatchManagerActivity)
             setPadding(dp(16), dp(8), dp(16), dp(24))
         }
         scrollView = ScrollView(this).apply {
-            setBackgroundColor(LainUi.BG)
+            background = LainUi.screenBackground(this@PatchManagerActivity)
             addView(container)
         }
         setContentView(scrollView)
@@ -1250,8 +1250,7 @@ class PatchManagerActivity : BaseActivity() {
             "Collects apply/overlay/patch/crash logs + device, " +
                 "build and engine info into one zip (secrets " +
                 "redacted). Nothing is uploaded automatically — " +
-                "you pick where it goes, e.g. share it to Muse " +
-                "on WhatsApp so the failure can be seen and fixed.",
+                "you pick where it goes.",
             13f, bottomPad = 6
         ))
         body.addView(Button(this).apply {

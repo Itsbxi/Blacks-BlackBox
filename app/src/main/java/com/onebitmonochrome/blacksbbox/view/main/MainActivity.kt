@@ -71,6 +71,16 @@ class MainActivity : LoadingActivity() {
             }
 
             setContentView(viewBinding.root)
+            // Orion theme gradient + forced-update splash gate.
+            try {
+                com.onebitmonochrome.blacksbbox.view.patch.LainUi.apply(this)
+                if (com.onebitmonochrome.blacksbbox.view.patch.LainUi.orion) {
+                    viewBinding.root.background =
+                        com.onebitmonochrome.blacksbbox.view.patch.LainUi
+                            .screenBackground(this)
+                }
+            } catch (_: Exception) { }
+            com.onebitmonochrome.blacksbbox.view.update.UpdateGate.check(this)
             initToolbar(viewBinding.toolbarLayout.toolbar, R.string.app_name)
             initViewPager()
             initFab()
@@ -103,6 +113,12 @@ class MainActivity : LoadingActivity() {
             
             showErrorDialog("Failed to initialize app: ${e.message}")
         }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        if (com.onebitmonochrome.blacksbbox.view.update.UpdateGate.blocking) return
+        super.onBackPressed()
     }
 
     override fun onResume() {
@@ -585,6 +601,22 @@ class MainActivity : LoadingActivity() {
     }
 
     override fun onPrepareOptionsMenu(menu: Menu?): Boolean {
+        // Animated three-dot: spin/scale the overflow icon as menu opens.
+        try {
+            viewBinding.toolbarLayout.toolbar.post {
+                for (i in 0 until viewBinding.toolbarLayout.toolbar.childCount) {
+                    val child = viewBinding.toolbarLayout.toolbar.getChildAt(i)
+                    if (child.contentDescription?.toString()
+                            ?.contains("More", true) == true) {
+                        child.animate().rotationBy(90f).scaleX(1.15f).scaleY(1.15f)
+                            .setDuration(220L).withEndAction {
+                                child.animate().scaleX(1f).scaleY(1f)
+                                    .setDuration(160L).start()
+                            }.start()
+                    }
+                }
+            }
+        } catch (_: Exception) { }
         try {
             menu?.findItem(R.id.cloned_vpn_toggle)?.isChecked =
                     AppManager.mBlackBoxLoader.useVpnNetwork()
@@ -639,6 +671,21 @@ class MainActivity : LoadingActivity() {
                             vpnPermissionResult.launch(vpnIntent)
                         }
                     }
+                }
+                R.id.theme_quick_toggle -> {
+                    // Quick toggle Material <-> Orion Dark, theme-reveal fade.
+                    val sp = androidx.preference.PreferenceManager
+                        .getDefaultSharedPreferences(this)
+                    val next = if (sp.getString("ui_theme", "material") == "material")
+                        "orion_dark" else "material"
+                    sp.edit().putString("ui_theme", next).apply()
+                    androidx.appcompat.app.AppCompatDelegate.setDefaultNightMode(
+                        if (next == "orion_dark")
+                            androidx.appcompat.app.AppCompatDelegate.MODE_NIGHT_YES
+                        else androidx.appcompat.app.AppCompatDelegate
+                            .MODE_NIGHT_FOLLOW_SYSTEM)
+                    window.decorView.animate().alpha(0f).setDuration(160L)
+                        .withEndAction { recreate() }.start()
                 }
                 R.id.superuser_manager -> {
                     SuperuserManagerActivity.start(this, currentUser)

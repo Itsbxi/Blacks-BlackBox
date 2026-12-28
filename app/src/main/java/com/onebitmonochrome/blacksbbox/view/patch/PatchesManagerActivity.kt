@@ -75,11 +75,11 @@ class PatchesManagerActivity : BaseActivity() {
         window.navigationBarColor = LainUi.BG
         container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(LainUi.BG)
+            background = LainUi.screenBackground(this@PatchesManagerActivity)
             setPadding(dp(16), dp(8), dp(16), dp(24))
         }
         setContentView(ScrollView(this).apply {
-            setBackgroundColor(LainUi.BG)
+            background = LainUi.screenBackground(this@PatchesManagerActivity)
             addView(container)
         })
         render()
