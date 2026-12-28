@@ -37,6 +37,8 @@
         <item name="shapeAppearanceSmallComponent">@style/ShapeAppearance.BlackBox.Small</item>
         <item name="shapeAppearanceMediumComponent">@style/ShapeAppearance.BlackBox.Medium</item>
         <item name="shapeAppearanceLargeComponent">@style/ShapeAppearance.BlackBox.Large</item>
+        <item name="bottomSheetDialogTheme">@style/ThemeOverlay.BlackBox.BottomSheet</item>
+        <item name="preferenceTheme">@style/PreferenceThemeOverlay.BlackBox</item>
         <item name="materialAlertDialogTheme">@style/ThemeOverlay.BlackBox.MaterialAlertDialog</item>
         <item name="alertDialogTheme">@style/ThemeOverlay.BlackBox.MaterialAlertDialog</item>
         <item name="android:windowAnimationStyle">@style/MotionActivity</item>
@@ -91,6 +93,8 @@
     </style>
 
     <style name="ThemeOverlay.BlackBox.MaterialAlertDialog" parent="ThemeOverlay.Material3.MaterialAlertDialog">
+        <item name="colorSurfaceContainerHigh">?attr/colorSurfaceContainerHigh</item>
+        <item name="android:textColorPrimary">?attr/colorOnSurface</item>
         <item name="shapeAppearance">@style/ShapeAppearance.BlackBox.Large</item>
         <item name="android:windowAnimationStyle">@style/MotionDialog</item>
     </style>
@@ -158,15 +162,25 @@
     </style>
     <!-- Enabled options are clearly blue/white; disabled options stay muted. -->
     <style name="Widget.BlackBox.Switch" parent="Widget.Material3.CompoundButton.Switch">
-        <item name="thumbTint">@color/switch_thumb</item>
-        <item name="trackTint">@color/switch_track</item>
-        <item name="android:textColor">@color/option_text</item>
+        <item name="android:track">@drawable/lain_switch_track</item>
+        <item name="android:thumb">@drawable/lain_switch_thumb</item>
+        <item name="android:showText">false</item>
+        <item name="switchMinWidth">52dp</item>
+        <item name="switchPadding">0dp</item>
+        <item name="thumbTint">@null</item>
+        <item name="trackTint">@null</item>
+        <item name="android:textColor">?attr/colorOnSurface</item>
     </style>
     <style name="Widget.BlackBox.MaterialSwitch" parent="Widget.Material3.CompoundButton.MaterialSwitch">
-        <item name="thumbTint">@color/switch_thumb</item>
-        <item name="trackTint">@color/switch_track</item>
-        <item name="thumbIconTint">@color/checkbox_button</item>
-        <item name="android:textColor">@color/option_text</item>
+        <item name="android:track">@drawable/lain_switch_track</item>
+        <item name="android:thumb">@drawable/lain_switch_thumb</item>
+        <item name="thumbIcon">@null</item>
+        <item name="android:showText">false</item>
+        <item name="switchMinWidth">52dp</item>
+        <item name="switchPadding">0dp</item>
+        <item name="thumbTint">@null</item>
+        <item name="trackTint">@null</item>
+        <item name="android:textColor">?attr/colorOnSurface</item>
     </style>
     <style name="Widget.BlackBox.CheckBox" parent="Widget.Material3.CompoundButton.CheckBox">
         <item name="buttonTint">@color/checkbox_button</item>
@@ -190,5 +204,183 @@
         <item name="tabIndicatorFullWidth">false</item>
         <item name="tabTextColor">?attr/colorOnSurfaceVariant</item>
         <item name="tabSelectedTextColor">?attr/colorOnSurface</item>
+    </style>
+    <style name="ThemeOverlay.Lain.Light" parent="">
+        <item name="colorPrimary">#4F4BC4</item>
+        <item name="colorOnPrimary">#FFFFFF</item>
+        <item name="colorPrimaryContainer">#E1D4FC</item>
+        <item name="colorOnPrimaryContainer">#4D2B7A</item>
+        <item name="colorSecondary">#0E5B71</item>
+        <item name="colorOnSecondary">#FFFFFF</item>
+        <item name="colorSecondaryContainer">#CFEFF8</item>
+        <item name="colorOnSecondaryContainer">#0E5B71</item>
+        <item name="colorTertiary">#0E5B71</item>
+        <item name="colorOnTertiary">#FFFFFF</item>
+        <item name="colorTertiaryContainer">#CFEFF8</item>
+        <item name="colorOnTertiaryContainer">#0E5B71</item>
+        <item name="colorSurface">#FAF8FF</item>
+        <item name="colorOnSurface">#211D3A</item>
+        <item name="colorSurfaceVariant">#EFEDF4</item>
+        <item name="colorOnSurfaceVariant">#6B6785</item>
+        <item name="colorSurfaceContainerLowest">#FFFFFF</item>
+        <item name="colorSurfaceContainerLow">#FDFBFF</item>
+        <item name="colorSurfaceContainer">#E9E4F8</item>
+        <item name="colorSurfaceContainerHigh">#E1D4FC</item>
+        <item name="colorSurfaceContainerHighest">#D3C8F5</item>
+        <item name="colorOutline">#B9B3D6</item>
+        <item name="colorOutlineVariant">#E3DEF2</item>
+        <item name="android:colorBackground">#FAF8FF</item>
+        <item name="android:windowBackground">#FAF8FF</item>
+        <item name="android:colorAccent">#4F4BC4</item>
+        <item name="colorControlActivated">#4F4BC4</item>
+        <item name="colorControlNormal">#6B6785</item>
+        <item name="actionMenuTextColor">#211D3A</item>
+    </style>
+    <style name="ThemeOverlay.Lain.Dusk" parent="">
+        <item name="colorPrimary">#B9B2FF</item>
+        <item name="colorOnPrimary">#211A5E</item>
+        <item name="colorPrimaryContainer">#4F4BC4</item>
+        <item name="colorOnPrimaryContainer">#FFFFFF</item>
+        <item name="colorSecondary">#8FE3F2</item>
+        <item name="colorOnSecondary">#0B2E3A</item>
+        <item name="colorSecondaryContainer">#24586B</item>
+        <item name="colorOnSecondaryContainer">#D8F4FB</item>
+        <item name="colorTertiary">#8FE3F2</item>
+        <item name="colorOnTertiary">#0B2E3A</item>
+        <item name="colorTertiaryContainer">#24586B</item>
+        <item name="colorOnTertiaryContainer">#D8F4FB</item>
+        <item name="colorSurface">#1C183A</item>
+        <item name="colorOnSurface">#F4F0FF</item>
+        <item name="colorSurfaceVariant">#3A3270</item>
+        <item name="colorOnSurfaceVariant">#CFC4EC</item>
+        <item name="colorSurfaceContainerLowest">#141126</item>
+        <item name="colorSurfaceContainerLow">#26204C</item>
+        <item name="colorSurfaceContainer">#342C5C</item>
+        <item name="colorSurfaceContainerHigh">#443A7A</item>
+        <item name="colorSurfaceContainerHighest">#554A96</item>
+        <item name="colorOutline">#7A6EC0</item>
+        <item name="colorOutlineVariant">#443C74</item>
+        <item name="android:colorBackground">#1C183A</item>
+        <item name="android:windowBackground">#1C183A</item>
+        <item name="android:colorAccent">#B9B2FF</item>
+        <item name="colorControlActivated">#B9B2FF</item>
+        <item name="colorControlNormal">#CFC4EC</item>
+        <item name="actionMenuTextColor">#F4F0FF</item>
+    </style>
+    <style name="ThemeOverlay.Lain.Dark" parent="">
+        <item name="colorPrimary">#A5A0F0</item>
+        <item name="colorOnPrimary">#1B1840</item>
+        <item name="colorPrimaryContainer">#4F4BC4</item>
+        <item name="colorOnPrimaryContainer">#FFFFFF</item>
+        <item name="colorSecondary">#7FD4E8</item>
+        <item name="colorOnSecondary">#0B2E3A</item>
+        <item name="colorSecondaryContainer">#24586B</item>
+        <item name="colorOnSecondaryContainer">#D8F4FB</item>
+        <item name="colorTertiary">#7FD4E8</item>
+        <item name="colorOnTertiary">#0B2E3A</item>
+        <item name="colorTertiaryContainer">#24586B</item>
+        <item name="colorOnTertiaryContainer">#D8F4FB</item>
+        <item name="colorSurface">#121026</item>
+        <item name="colorOnSurface">#EEECFF</item>
+        <item name="colorSurfaceVariant">#2A2750</item>
+        <item name="colorOnSurfaceVariant">#B8B2DC</item>
+        <item name="colorSurfaceContainerLowest">#0B0A1C</item>
+        <item name="colorSurfaceContainerLow">#1A1836</item>
+        <item name="colorSurfaceContainer">#221F44</item>
+        <item name="colorSurfaceContainerHigh">#2E2A5C</item>
+        <item name="colorSurfaceContainerHighest">#3A3572</item>
+        <item name="colorOutline">#655C9E</item>
+        <item name="colorOutlineVariant">#38335E</item>
+        <item name="android:colorBackground">#121026</item>
+        <item name="android:windowBackground">#121026</item>
+        <item name="android:colorAccent">#A5A0F0</item>
+        <item name="colorControlActivated">#A5A0F0</item>
+        <item name="colorControlNormal">#B8B2DC</item>
+        <item name="actionMenuTextColor">#EEECFF</item>
+    </style>
+    <style name="ThemeOverlay.Lain.OLED" parent="">
+        <item name="colorPrimary">#A5A0F0</item>
+        <item name="colorOnPrimary">#141126</item>
+        <item name="colorPrimaryContainer">#37328A</item>
+        <item name="colorOnPrimaryContainer">#FFFFFF</item>
+        <item name="colorSecondary">#7FD4E8</item>
+        <item name="colorOnSecondary">#06222C</item>
+        <item name="colorSecondaryContainer">#173E4A</item>
+        <item name="colorOnSecondaryContainer">#D8F4FB</item>
+        <item name="colorTertiary">#7FD4E8</item>
+        <item name="colorOnTertiary">#06222C</item>
+        <item name="colorTertiaryContainer">#173E4A</item>
+        <item name="colorOnTertiaryContainer">#D8F4FB</item>
+        <item name="colorSurface">#000000</item>
+        <item name="colorOnSurface">#F5F5FA</item>
+        <item name="colorSurfaceVariant">#1C1C24</item>
+        <item name="colorOnSurfaceVariant">#A8A8B8</item>
+        <item name="colorSurfaceContainerLowest">#000000</item>
+        <item name="colorSurfaceContainerLow">#08080E</item>
+        <item name="colorSurfaceContainer">#0E0E16</item>
+        <item name="colorSurfaceContainerHigh">#16161F</item>
+        <item name="colorSurfaceContainerHighest">#20202B</item>
+        <item name="colorOutline">#4A4A5A</item>
+        <item name="colorOutlineVariant">#2A2A36</item>
+        <item name="android:colorBackground">#000000</item>
+        <item name="android:windowBackground">#000000</item>
+        <item name="android:colorAccent">#A5A0F0</item>
+        <item name="colorControlActivated">#A5A0F0</item>
+        <item name="colorControlNormal">#A8A8B8</item>
+        <item name="actionMenuTextColor">#F5F5FA</item>
+    </style>
+    <style name="ThemeOverlay.Lain.PaletteOcean" parent="">
+        <item name="colorPrimary">#0E7490</item>
+        <item name="colorPrimaryContainer">#CFEFF8</item>
+        <item name="colorOnPrimaryContainer">#0E5B71</item>
+        <item name="colorSecondary">#B2505F</item>
+        <item name="colorSecondaryContainer">#F8DEE2</item>
+        <item name="colorOnSecondaryContainer">#0E5B71</item>
+        <item name="colorTertiary">#B2505F</item>
+        <item name="colorTertiaryContainer">#F8DEE2</item>
+        <item name="android:colorAccent">#0E7490</item>
+        <item name="colorControlActivated">#0E7490</item>
+    </style>
+    <style name="ThemeOverlay.Lain.PaletteForest" parent="">
+        <item name="colorPrimary">#216036</item>
+        <item name="colorPrimaryContainer">#D7F1DF</item>
+        <item name="colorOnPrimaryContainer">#216036</item>
+        <item name="colorSecondary">#966923</item>
+        <item name="colorSecondaryContainer">#F3E6C8</item>
+        <item name="colorOnSecondaryContainer">#216036</item>
+        <item name="colorTertiary">#966923</item>
+        <item name="colorTertiaryContainer">#F3E6C8</item>
+        <item name="android:colorAccent">#216036</item>
+        <item name="colorControlActivated">#216036</item>
+    </style>
+    <style name="ThemeOverlay.Lain.PaletteSunset" parent="">
+        <item name="colorPrimary">#BE5A1E</item>
+        <item name="colorPrimaryContainer">#FBE4CD</item>
+        <item name="colorOnPrimaryContainer">#784819</item>
+        <item name="colorSecondary">#7850BE</item>
+        <item name="colorSecondaryContainer">#E6DCFA</item>
+        <item name="colorOnSecondaryContainer">#784819</item>
+        <item name="colorTertiary">#7850BE</item>
+        <item name="colorTertiaryContainer">#E6DCFA</item>
+        <item name="android:colorAccent">#BE5A1E</item>
+        <item name="colorControlActivated">#BE5A1E</item>
+    </style>
+    <style name="ThemeOverlay.Lain.PaletteRose" parent="">
+        <item name="colorPrimary">#B23C78</item>
+        <item name="colorPrimaryContainer">#F5D8F6</item>
+        <item name="colorOnPrimaryContainer">#7A247D</item>
+        <item name="colorSecondary">#5A82C8</item>
+        <item name="colorSecondaryContainer">#DCE8FA</item>
+        <item name="colorOnSecondaryContainer">#7A247D</item>
+        <item name="colorTertiary">#5A82C8</item>
+        <item name="colorTertiaryContainer">#DCE8FA</item>
+        <item name="android:colorAccent">#B23C78</item>
+        <item name="colorControlActivated">#B23C78</item>
+    </style>
+    <style name="PreferenceThemeOverlay.BlackBox" parent="@style/PreferenceThemeOverlay">
+        <item name="switchPreferenceCompatStyle">@layout/preference_widget_switch_compat</item>
+        <item name="android:textColorPrimary">?attr/colorOnSurface</item>
+        <item name="android:textColorSecondary">?attr/colorOnSurfaceVariant</item>
+        <item name="android:colorAccent">?attr/colorPrimary</item>
     </style>
 </resources>

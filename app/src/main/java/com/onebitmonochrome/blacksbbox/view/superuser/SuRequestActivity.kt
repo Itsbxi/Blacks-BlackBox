@@ -8,7 +8,7 @@ import androidx.appcompat.app.AppCompatActivity
 import top.niunaijun.blackbox.core.xposed.SuGrantPolicy
 import top.niunaijun.blackbox.core.xposed.VirtualRootManager
 
-class SuRequestActivity : AppCompatActivity() {
+class SuRequestActivity : com.onebitmonochrome.blacksbbox.view.base.BaseActivity() {
     private var requestId: String? = null
     private var timer: CountDownTimer? = null
     private var answered = false

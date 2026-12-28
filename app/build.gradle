@@ -131,7 +131,7 @@ tasks.register("generateLainBoxIcons") {
             throw new GradleException("Could not decode LainBox Virtual icon source")
         }
         def resDir = lainboxIconsResDir.get().asFile
-        def writeIcon = { String relativePath, int size, boolean round ->
+        def writeIcon = { String relativePath, int size, boolean round, int bg = 0 ->
             def image = new BufferedImage(size, size, BufferedImage.TYPE_INT_ARGB)
             def graphics = image.createGraphics()
             try {
@@ -140,6 +140,10 @@ tasks.register("generateLainBoxIcons") {
                 graphics.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
                 if (round) {
                     graphics.setClip(new Ellipse2D.Float(0f, 0f, size as float, size as float))
+                }
+                if (bg != 0) {
+                    graphics.setColor(new java.awt.Color(bg, true))
+                    graphics.fillRect(0, 0, size, size)
                 }
                 graphics.drawImage(source, 0, 0, size, size, null)
             } finally {
@@ -162,6 +166,12 @@ tasks.register("generateLainBoxIcons") {
         ].each { dir, size ->
             writeIcon("${dir}/lainbox_ic_launcher.png", size, false)
             writeIcon("${dir}/lainbox_ic_launcher_round.png", size, true)
+            writeIcon("${dir}/lainbox_ic_midnight.png", size, false, 0xFF17142E as int)
+            writeIcon("${dir}/lainbox_ic_midnight_round.png", size, true, 0xFF17142E as int)
+            writeIcon("${dir}/lainbox_ic_sunset.png", size, false, 0xFFFBE4CD as int)
+            writeIcon("${dir}/lainbox_ic_sunset_round.png", size, true, 0xFFFBE4CD as int)
+            writeIcon("${dir}/lainbox_ic_mint.png", size, false, 0xFFCCF0F4 as int)
+            writeIcon("${dir}/lainbox_ic_mint_round.png", size, true, 0xFFCCF0F4 as int)
         }
     }
 }

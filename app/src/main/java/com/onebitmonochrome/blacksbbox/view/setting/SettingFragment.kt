@@ -155,7 +155,7 @@ class SettingFragment : PreferenceFragmentCompat() {
                         if(key=="all"){ showList() }
                         else findPreference<androidx.preference.Preference>(key)
                             ?.let{ p ->
-                                if(p is SwitchPreferenceCompat) p.isChecked=!p.isChecked
+                                if(p is SwitchPreferenceCompat){ com.onebitmonochrome.blacksbbox.util.LainSounds.play(ctx, if(p.isChecked) "toggle_off" else "toggle_on"); p.isChecked=!p.isChecked }
                                 else p.onPreferenceClickListener?.onPreferenceClick(p) }
                     }
                     card.setOnLongClickListener{ v->
@@ -208,6 +208,7 @@ class SettingFragment : PreferenceFragmentCompat() {
             it.setBackgroundColor(android.graphics.Color.TRANSPARENT)
             listWrap.addView(it, android.widget.LinearLayout.LayoutParams(
                 android.view.ViewGroup.LayoutParams.MATCH_PARENT,0,1f)) }
+        list?.let { ui.styleXmlTree(ctx, it) }
         showList = {
             scroll.visibility=android.view.View.GONE
             listWrap.visibility=android.view.View.VISIBLE
@@ -359,10 +360,10 @@ class SettingFragment : PreferenceFragmentCompat() {
         try {
             val sp = PreferenceManager.getDefaultSharedPreferences(requireContext())
             pref.summary = when (sp.getString("ui_theme", "orion_light")) {
-                "orion_light" -> "Orion Light · shapes, motion and density"
-                "orion_dusk" -> "Orion Dusk · shapes, motion and density"
-                "orion_dark" -> "Orion Dark · shapes, motion and density"
-                "orion_oled" -> "Orion OLED · shapes, motion and density"
+                "orion_light" -> "Lain Light · shapes, motion and density"
+                "orion_dusk" -> "Lain Dusk · shapes, motion and density"
+                "orion_dark" -> "Lain Dark · shapes, motion and density"
+                "orion_oled" -> "Lain OLED · shapes, motion and density"
                 else -> "Material You auto · shapes, motion and density"
             }
         } catch (_: Exception) { }

@@ -51,6 +51,40 @@ object LainUi {
         if (theme.startsWith("orion") && theme != "orion_light") dark = true
     }
 
+    /** Runtime theme overlay for XML/preference/dialog screens, so the
+     *  chosen Lain variant + palette recolor the whole app, not only
+     *  programmatic LainUi screens. Internal ids keep old names. */
+    fun overlayRes(context: Context): IntArray {
+        apply(context)
+        val r = com.onebitmonochrome.blacksbbox.R.style::class.java
+        fun id(name: String): Int = try { r.getField(name).getInt(null) }
+            catch (_: Exception) { 0 }
+        val base = when (theme) {
+            "orion_light" -> id("ThemeOverlay_Lain_Light")
+            "orion_dusk" -> id("ThemeOverlay_Lain_Dusk")
+            "orion_dark" -> id("ThemeOverlay_Lain_Dark")
+            "orion_oled" -> id("ThemeOverlay_Lain_OLED")
+            else -> 0
+        }
+        val pal = when (palette) {
+            "ocean" -> id("ThemeOverlay_Lain_PaletteOcean")
+            "forest" -> id("ThemeOverlay_Lain_PaletteForest")
+            "sunset" -> id("ThemeOverlay_Lain_PaletteSunset")
+            "rose" -> id("ThemeOverlay_Lain_PaletteRose")
+            else -> 0
+        }
+        return intArrayOf(base, pal).filter { it != 0 }.toIntArray()
+    }
+
+    /** Opposite/contrast color for icons on a background: dark glyphs
+     *  on light themes, light glyphs on black/dark themes. */
+    fun contrastOn(bg: Int): Int {
+        val lum = (0.299 * Color.red(bg) + 0.587 * Color.green(bg) +
+            0.114 * Color.blue(bg)) / 255.0
+        return if (lum > 0.55) Color.rgb(33, 29, 58) else Color.WHITE
+    }
+    val onBg: Int get() = contrastOn(BG)
+
     private fun pal(light: Int, darkC: Int, dusk: Int, oled: Int): Int = when (theme) {
         "orion_light" -> light; "orion_dusk" -> dusk
         "orion_oled" -> oled; "orion_dark" -> darkC
@@ -118,7 +152,11 @@ object LainUi {
                     v.performHapticFeedback(
                         android.view.HapticFeedbackConstants.KEYBOARD_TAP)
                 v.animate().scaleX(0.97f).scaleY(0.97f).setDuration(120L).setInterpolator(spring).start() }
-            android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL ->
+            android.view.MotionEvent.ACTION_UP -> {
+                com.onebitmonochrome.blacksbbox.util.LainSounds
+                    .play(v.context, "tap")
+                v.animate().scaleX(1f).scaleY(1f).setDuration(320L).setInterpolator(spring).start() }
+            android.view.MotionEvent.ACTION_CANCEL ->
                 v.animate().scaleX(1f).scaleY(1f).setDuration(320L).setInterpolator(spring).start() }; false }
     }
 
@@ -250,7 +288,21 @@ object LainUi {
                 is SwitchCompat -> { view.thumbTintList = null; view.trackTintList = null }
                 is Switch -> { view.thumbTintList = null; view.trackTintList = null }
             }
-            press(view)
+            view.setOnTouchListener { v, e ->
+                if (e.actionMasked == android.view.MotionEvent.ACTION_DOWN)
+                    v.animate().scaleX(1.08f).scaleY(1.08f)
+                        .setDuration(110L).start()
+                if (e.actionMasked == android.view.MotionEvent.ACTION_UP ||
+                    e.actionMasked == android.view.MotionEvent.ACTION_CANCEL)
+                    v.animate().scaleX(1f).scaleY(1f).setDuration(260L)
+                        .setInterpolator(spring).start()
+                if (e.actionMasked == android.view.MotionEvent.ACTION_UP)
+                    com.onebitmonochrome.blacksbbox.util.LainSounds.play(
+                        v.context,
+                        if ((v as CompoundButton).isChecked)
+                            "toggle_off" else "toggle_on")
+                false
+            }
             return
         }
         when (view) {
@@ -444,6 +496,96 @@ object LainUi {
         }
         if (view is ViewGroup) {
             for (i in 0 until view.childCount) styleTree(context, view.getChildAt(i))
+        }
+    }
+
+    private val styledTag = 0x4C41494E // "LAIN"
+
+    /**
+     * Restyle an XML-inflated tree in place: every switch/checkbox gets
+     * the pill X/check style, toolbars get contrast three-dots, sliders/
+     * chips/tabs follow the palette, black/white text flips to theme
+     * text. RecyclerView children are styled as they attach, so list
+     * rows (preference, superuser, modules, apps) are covered too.
+     */
+    fun styleXmlTree(context: Context, view: View) {
+        apply(context)
+        when (view) {
+            is CompoundButton -> styleOption(view)
+            is androidx.appcompat.widget.Toolbar -> {
+                view.setTitleTextColor(TEXT)
+                view.setSubtitleTextColor(MUTED)
+                val existing = view.tag as? com.onebitmonochrome
+                    .blacksbbox.view.ui.AnimatedDotsDrawable
+                if (existing != null) {
+                    existing.setTint(onBg)
+                    view.overflowIcon = existing
+                } else {
+                    val dots = com.onebitmonochrome.blacksbbox.view.ui
+                        .AnimatedDotsDrawable(onBg,
+                            context.resources.displayMetrics.density)
+                    view.overflowIcon = dots
+                    view.tag = dots
+                }
+                view.navigationIcon?.setTint(onBg)
+            }
+            is com.google.android.material.chip.Chip -> {
+                view.chipCornerRadius = dp(context, 999).toFloat()
+                view.chipBackgroundColor = ColorStateList(
+                    arrayOf(intArrayOf(android.R.attr.state_checked),
+                        intArrayOf()),
+                    intArrayOf(BLUE, PILL_BG))
+                view.setTextColor(ColorStateList(
+                    arrayOf(intArrayOf(android.R.attr.state_checked),
+                        intArrayOf()),
+                    intArrayOf(Color.WHITE, TEXT)))
+            }
+            is com.google.android.material.slider.Slider -> {
+                view.trackHeight = dp(context, 12)
+                view.thumbRadius = dp(context, 14)
+                view.trackActiveTintList = ColorStateList.valueOf(BLUE)
+                view.trackInactiveTintList =
+                    ColorStateList.valueOf(PILL_BG)
+                view.thumbTintList = ColorStateList.valueOf(BLUE)
+            }
+            is android.widget.SeekBar -> {
+                view.progressTintList = ColorStateList.valueOf(BLUE)
+                view.progressBackgroundTintList =
+                    ColorStateList.valueOf(PILL_BG)
+                view.thumbTintList = ColorStateList.valueOf(BLUE)
+            }
+            is ProgressBar -> {
+                view.progressTintList = ColorStateList.valueOf(BLUE)
+                view.progressBackgroundTintList =
+                    ColorStateList.valueOf(CARD_INNER)
+                view.indeterminateTintList =
+                    ColorStateList.valueOf(BLUE)
+            }
+            is EditText -> {
+                view.setTextColor(TEXT)
+                view.setHintTextColor(MUTED)
+            }
+            is TextView -> {
+                val c = view.currentTextColor
+                if (c == Color.BLACK)
+                    view.setTextColor(TEXT)
+            }
+        }
+        if (view is androidx.recyclerview.widget.RecyclerView &&
+            view.getTag(styledTag) == null) {
+            view.setTag(styledTag, true)
+            view.addOnChildAttachStateChangeListener(object :
+                androidx.recyclerview.widget.RecyclerView
+                    .OnChildAttachStateChangeListener {
+                override fun onChildViewAttachedToWindow(child: View) {
+                    styleXmlTree(context, child)
+                }
+                override fun onChildViewDetachedFromWindow(child: View) { }
+            })
+        }
+        if (view is ViewGroup) {
+            for (i in 0 until view.childCount)
+                styleXmlTree(context, view.getChildAt(i))
         }
     }
 }

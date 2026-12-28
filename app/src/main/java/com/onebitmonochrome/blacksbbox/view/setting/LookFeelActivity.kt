@@ -284,7 +284,7 @@ class LookFeelActivity : com.onebitmonochrome.blacksbbox.view.base.BaseActivity(
             orientation = LinearLayout.HORIZONTAL
         }
         val palettes = listOf(
-            Triple("orion", "Orion",
+            Triple("orion", "Lain",
                 intArrayOf(Color.rgb(79, 75, 196), Color.rgb(225, 212, 252),
                     Color.rgb(76, 122, 52), Color.rgb(225, 212, 252))),
             Triple("ocean", "Ocean",
@@ -407,6 +407,12 @@ class LookFeelActivity : com.onebitmonochrome.blacksbbox.view.base.BaseActivity(
         val soundRow = row("♫", "Sound effects",
             "${sp.getInt("sound_volume", 70)}% volume · customize per action")
         soundRow.addView(chevron())
+        soundRow.isClickable = true
+        soundRow.setOnClickListener {
+            com.onebitmonochrome.blacksbbox.util.LainSounds
+                .play(this, "navigation")
+            SoundEffectsActivity.start(this)
+        }
         motionCard.addView(soundRow)
         val soundSlider = Slider(this).apply {
             valueFrom = 0f; valueTo = 100f; stepSize = 5f
@@ -423,8 +429,10 @@ class LookFeelActivity : com.onebitmonochrome.blacksbbox.view.base.BaseActivity(
                 ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 leftMargin = dp(74); rightMargin = dp(20)
             }
-            addOnChangeListener { _, v, _ ->
+            addOnChangeListener { _, v, fromUser ->
                 sp.edit().putInt("sound_volume", v.toInt()).apply()
+                if (fromUser) com.onebitmonochrome.blacksbbox.util
+                    .LainSounds.play(this@LookFeelActivity, "tap")
             }
         }
         motionCard.addView(soundSlider)
@@ -454,19 +462,38 @@ class LookFeelActivity : com.onebitmonochrome.blacksbbox.view.base.BaseActivity(
         val iconRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
         }
-        val curIcon = sp.getString("app_icon", "orion") ?: "orion"
+        val curIcon = when (sp.getString("app_icon", "girl")) {
+            "orion", null -> "girl"
+            else -> sp.getString("app_icon", "girl")
+        }
+        // value, label, preview icon resource, launcher alias class
         listOf(
-            Triple("orion", "Orion", Color.rgb(79, 75, 196)),
-            Triple("midnight", "Midnight", Color.rgb(18, 18, 28)),
-            Triple("sunset", "Sunset", Color.rgb(240, 110, 70))
-        ).forEachIndexed { i, (v, label, bg) ->
+            arrayOf("girl", "Lain Girl",
+                com.onebitmonochrome.blacksbbox.R.mipmap.lainbox_ic_launcher,
+                "IconGirlAlias"),
+            arrayOf("classic", "Classic Lain",
+                com.onebitmonochrome.blacksbbox.R.mipmap.ic_launcher,
+                "IconClassicAlias"),
+            arrayOf("midnight", "Midnight",
+                com.onebitmonochrome.blacksbbox.R.mipmap.lainbox_ic_midnight,
+                "IconMidnightAlias"),
+            arrayOf("sunset", "Sunset",
+                com.onebitmonochrome.blacksbbox.R.mipmap.lainbox_ic_sunset,
+                "IconSunsetAlias"),
+            arrayOf("mint", "Mint",
+                com.onebitmonochrome.blacksbbox.R.mipmap.lainbox_ic_mint,
+                "IconMintAlias")
+        ).forEachIndexed { i, spec ->
+            val v = spec[0] as String
+            val label = spec[1] as String
+            val iconRes = spec[2] as Int
             val selected = v == curIcon
             val card = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER_HORIZONTAL
                 background = LainUi.round(this@LookFeelActivity,
-                    if (selected) Color.rgb(225, 222, 252) else LainUi.PILL_BG, 28)
-                setPadding(dp(26), dp(20), dp(26), dp(18))
+                    if (selected) LainUi.CARD_INNER else LainUi.PILL_BG, 28)
+                setPadding(dp(22), dp(20), dp(22), dp(18))
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT).apply {
@@ -474,16 +501,17 @@ class LookFeelActivity : com.onebitmonochrome.blacksbbox.view.base.BaseActivity(
                 }
                 isClickable = true
                 setOnClickListener {
-                    sp.edit().putString("app_icon", v).apply()
-                    recreate()
+                    if (!selected) {
+                        switchAppIcon(v)
+                        sp.edit().putString("app_icon", v).apply()
+                        com.onebitmonochrome.blacksbbox.util.LainSounds
+                            .play(this@LookFeelActivity, "success")
+                        recreate()
+                    }
                 }
             }
-            card.addView(TextView(this).apply {
-                text = "▲"; textSize = 26f; gravity = Gravity.CENTER
-                setTextColor(Color.WHITE)
-                background = GradientDrawable().apply {
-                    shape = GradientDrawable.OVAL; setColor(bg)
-                }
+            card.addView(android.widget.ImageView(this).apply {
+                setImageResource(iconRes)
                 layoutParams = LinearLayout.LayoutParams(dp(64), dp(64))
             })
             card.addView(text(label, 15.5f, LainUi.TEXT).apply {
@@ -586,7 +614,40 @@ class LookFeelActivity : com.onebitmonochrome.blacksbbox.view.base.BaseActivity(
         })
     }
 
+    /** Enable exactly one launcher alias; launcher icon changes
+     *  without killing the app. */
+    private fun switchAppIcon(value: String) {
+        val aliases = mapOf(
+            "girl" to "IconGirlAlias",
+            "classic" to "IconClassicAlias",
+            "midnight" to "IconMidnightAlias",
+            "sunset" to "IconSunsetAlias",
+            "mint" to "IconMintAlias")
+        try {
+            val pm = packageManager
+            fun component(name: String) = android.content.ComponentName(
+                packageName,
+                "com.onebitmonochrome.blacksbbox.view.main.$name")
+            // Enable the new one first so a launcher entry always exists.
+            aliases[value]?.let {
+                pm.setComponentEnabledSetting(component(it),
+                    android.content.pm.PackageManager
+                        .COMPONENT_ENABLED_STATE_ENABLED,
+                    android.content.pm.PackageManager.DONT_KILL_APP)
+            }
+            for ((key, name) in aliases) {
+                if (key != value) pm.setComponentEnabledSetting(
+                    component(name),
+                    android.content.pm.PackageManager
+                        .COMPONENT_ENABLED_STATE_DISABLED,
+                    android.content.pm.PackageManager.DONT_KILL_APP)
+            }
+        } catch (_: Exception) { }
+    }
+
     private fun applyTheme(value: String) {
+        com.onebitmonochrome.blacksbbox.util.LainSounds
+            .play(this, "success")
         sp.edit().putString("ui_theme", value).apply()
         val mode = when (value) {
             "orion_light" -> AppCompatDelegate.MODE_NIGHT_NO

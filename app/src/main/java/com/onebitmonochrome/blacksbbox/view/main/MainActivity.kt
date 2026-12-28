@@ -104,7 +104,7 @@ class MainActivity : LoadingActivity() {
             try {
                 val dots = com.onebitmonochrome.blacksbbox.view.ui
                     .AnimatedDotsDrawable(
-                        com.onebitmonochrome.blacksbbox.view.patch.LainUi.TEXT,
+                        com.onebitmonochrome.blacksbbox.view.patch.LainUi.onBg,
                         resources.displayMetrics.density)
                 viewBinding.toolbarLayout.toolbar.overflowIcon = dots
                 viewBinding.toolbarLayout.toolbar.tag = dots

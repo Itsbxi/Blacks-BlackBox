@@ -39,10 +39,10 @@
     </string-array>
     <string-array name="ui_theme_entries">
         <item>Material You (auto light/dark)</item>
-        <item>Orion Light</item>
-        <item>Orion Dusk</item>
-        <item>Orion Dark</item>
-        <item>Orion OLED</item>
+        <item>Lain Light</item>
+        <item>Lain Dusk</item>
+        <item>Lain Dark</item>
+        <item>Lain OLED</item>
     </string-array>
     <string-array name="ui_theme_values">
         <item>material</item>

@@ -23,7 +23,7 @@ import com.onebitmonochrome.blacksbbox.util.toast
 
 
 
-class FollowMyLocationOverlay : AppCompatActivity() {
+class FollowMyLocationOverlay : com.onebitmonochrome.blacksbbox.view.base.BaseActivity() {
     val TAG: String = "FollowMyLocationOverlay"
 
     private val REQUEST_PERMISSIONS_REQUEST_CODE = 1

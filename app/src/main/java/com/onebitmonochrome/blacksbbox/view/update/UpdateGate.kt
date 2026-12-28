@@ -109,9 +109,7 @@ object UpdateGate {
         blocking = true
         LainUi.apply(activity)
         val root = FrameLayout(activity).apply {
-            background = if (LainUi.orion) LainUi.screenBackground(activity)
-                else GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-                    intArrayOf(Color.rgb(24, 20, 58), Color.rgb(10, 12, 28)))
+            background = LainUi.screenBackground(activity)
             isClickable = true; isFocusable = true
         }
         val col = LinearLayout(activity).apply {
@@ -134,13 +132,13 @@ object UpdateGate {
             layoutParams = LinearLayout.LayoutParams(dp(activity, 84), dp(activity, 84))
                 .apply { gravity = Gravity.CENTER_HORIZONTAL }
         })
-        col.addView(text("Update required", 30f, Color.WHITE, true))
+        col.addView(text("Update required", 30f, LainUi.TEXT, true))
         col.addView(text(
             "LainBox Virtual build-$latest is available.\n" +
             "You are on build-${BuildConfig.LAINBOX_BUILD}. " +
             "Update to use the latest features — the app stays " +
             "locked until you do. Your clones and data stay.",
-            16f, Color.rgb(205, 210, 235)))
+            16f, LainUi.MUTED))
         if (notes.isNotBlank()) {
             val scroll = ScrollView(activity).apply {
                 background = LainUi.glass(activity, 24)
@@ -150,7 +148,7 @@ object UpdateGate {
             }
             scroll.addView(TextView(activity).apply {
                 text = notes.take(3000); textSize = 13f
-                setTextColor(Color.rgb(225, 228, 245))
+                setTextColor(LainUi.TEXT)
                 setPadding(dp(activity, 18), dp(activity, 14),
                     dp(activity, 18), dp(activity, 14))
             })
@@ -163,13 +161,13 @@ object UpdateGate {
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(activity, 10))
                 .apply { topMargin = dp(activity, 24) }
         }
-        val status = text("", 14f, Color.rgb(205, 210, 235))
+        val status = text("", 14f, LainUi.MUTED)
         val button = Button(activity).apply {
             text = "Download & install build-$latest"
             isAllCaps = false; textSize = 17f; setTextColor(Color.WHITE)
             background = GradientDrawable(
                 GradientDrawable.Orientation.LEFT_RIGHT,
-                intArrayOf(Color.rgb(108, 92, 231), Color.rgb(0, 184, 216)))
+                intArrayOf(LainUi.BLUE, LainUi.BLUE))
                 .apply { cornerRadius = dp(activity, 18).toFloat() }
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(activity, 58))

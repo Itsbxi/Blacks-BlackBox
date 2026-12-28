@@ -49,6 +49,11 @@ open class BaseActivity : AppCompatActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        // Lain variant + palette overlay before any inflation, so XML,
+        // preference, dialog and sheet screens recolor with Look & feel.
+        try {
+            for (res in LainUi.overlayRes(this)) theme.applyStyle(res, true)
+        } catch (_: Exception) { }
         super.onCreate(savedInstanceState)
         // Never inherit a faded/scaled decor from a theme-change animation:
         // that was the black-screen bug after switching themes.
@@ -60,8 +65,30 @@ open class BaseActivity : AppCompatActivity() {
         window.setBackgroundDrawable(ColorDrawable(LainUi.BG))
     }
 
+    override fun setContentView(view: android.view.View) {
+        super.setContentView(view)
+        styleContent()
+    }
+    override fun setContentView(layoutResID: Int) {
+        super.setContentView(layoutResID)
+        styleContent()
+    }
+    override fun setContentView(view: android.view.View,
+            params: android.view.ViewGroup.LayoutParams?) {
+        super.setContentView(view, params)
+        styleContent()
+    }
+    private fun styleContent() {
+        try {
+            window.decorView.post {
+                LainUi.styleXmlTree(this, window.decorView)
+            }
+        } catch (_: Exception) { }
+    }
+
     override fun onResume() {
         super.onResume()
+        styleContent()
         applyFullScreenPref()
         window.decorView.alpha = 1f
         window.decorView.scaleX = 1f
@@ -76,7 +103,7 @@ open class BaseActivity : AppCompatActivity() {
         toolbar.setTitleTextColor(LainUi.TEXT)
         toolbar.setSubtitleTextColor(LainUi.MUTED)
         // Visible animated three-dot overflow on every toolbar.
-        val dots = AnimatedDotsDrawable(LainUi.TEXT, resources.displayMetrics.density)
+        val dots = AnimatedDotsDrawable(LainUi.onBg, resources.displayMetrics.density)
         toolbar.overflowIcon = dots
         toolbar.tag = dots
         if (showBack) {
