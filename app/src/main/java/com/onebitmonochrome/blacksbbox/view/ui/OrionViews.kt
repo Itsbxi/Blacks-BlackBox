@@ -19,10 +19,26 @@ import kotlin.math.sin
 /** Pastel card with soft blob shapes bleeding off the corners (Orion style). */
 class BlobDrawable(
     private val base: Int, private val blob: Int,
-    private val radiusPx: Float, private val stroke: Int = 0
+    private val radiusPx: Float, private val stroke: Int = 0,
+    private val animated: Boolean = false
 ) : Drawable() {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private var phase = 0f
+    private var animator: ValueAnimator? = null
+    private fun ensureAnimator() {
+        if (!animated || animator?.isRunning == true) return
+        animator = ValueAnimator.ofFloat(0f, (Math.PI * 2).toFloat()).apply {
+            duration = 7000L; repeatCount = ValueAnimator.INFINITE
+            interpolator = LinearInterpolator()
+            addUpdateListener {
+                if (callback == null) { cancel(); return@addUpdateListener }
+                phase = it.animatedValue as Float; invalidateSelf()
+            }
+            start()
+        }
+    }
     override fun draw(canvas: Canvas) {
+        ensureAnimator()
         val b = bounds
         val rect = RectF(b)
         val clip = Path().apply { addRoundRect(rect, radiusPx, radiusPx, Path.Direction.CW) }
@@ -33,17 +49,18 @@ class BlobDrawable(
         paint.color = blob
         val w = b.width().toFloat(); val h = b.height().toFloat()
         // Scalloped watermark anchored bottom-right, clipped to card.
-        val cx = b.right - w * 0.02f; val cy = b.bottom - h * 0.02f
-        val base = min(w, h) * 0.62f
+        val cx = b.right - w * 0.02f + sin(phase) * w * 0.03f
+        val cy = b.bottom - h * 0.02f + cos(phase) * h * 0.03f
+        val base = min(w, h) * (0.62f + 0.05f * sin(phase))
         val path = Path()
         for (i in 0..96) {
             val a = i / 96.0 * Math.PI * 2
-            val r = base * (0.86f + 0.14f * cos(7 * a).toFloat())
+            val r = base * (0.86f + (0.10f + 0.06f * sin(phase)) * cos(7 * a + phase).toFloat())
             val x = cx + r * cos(a).toFloat(); val y = cy + r * sin(a).toFloat()
             if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
         }
         path.close(); canvas.drawPath(path, paint)
-        canvas.drawCircle(b.right - w * 0.42f, b.bottom + h * 0.22f, min(w, h) * 0.36f, paint)
+        canvas.drawCircle(b.right - w * 0.42f + cos(phase) * w * 0.04f, b.bottom + h * 0.22f + sin(phase) * h * 0.04f, min(w, h) * (0.36f + 0.03f * cos(phase)), paint)
         canvas.restore()
         if (stroke != 0) {
             paint.color = stroke; paint.style = Paint.Style.STROKE
@@ -59,16 +76,34 @@ class BlobDrawable(
 }
 
 /** Squircle/blob badge behind an icon glyph. */
-class SquircleDrawable(private val color: Int, private val lobes: Int = 4) : Drawable() {
+class SquircleDrawable(
+    private val color: Int, private val lobes: Int = 4,
+    private val animated: Boolean = false
+) : Drawable() {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = color }
+    private var phase = 0f
+    private var animator: ValueAnimator? = null
+    private fun ensureAnimator() {
+        if (!animated || animator?.isRunning == true) return
+        animator = ValueAnimator.ofFloat(0f, (Math.PI * 2).toFloat()).apply {
+            duration = 5200L; repeatCount = ValueAnimator.INFINITE
+            interpolator = LinearInterpolator()
+            addUpdateListener {
+                if (callback == null) { cancel(); return@addUpdateListener }
+                phase = it.animatedValue as Float; invalidateSelf()
+            }
+            start()
+        }
+    }
     override fun draw(canvas: Canvas) {
+        ensureAnimator()
         val b = bounds
         val cx = b.exactCenterX(); val cy = b.exactCenterY()
         val r = min(b.width(), b.height()) / 2f
         val path = Path()
         for (i in 0..72) {
             val a = i / 72.0 * Math.PI * 2
-            val rr = r * (0.86f + 0.14f * cos(lobes * a).toFloat())
+            val rr = r * (0.86f + (0.10f + 0.06f * sin(phase)) * cos(lobes * a + phase).toFloat())
             val x = cx + rr * cos(a).toFloat(); val y = cy + rr * sin(a).toFloat()
             if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
         }
@@ -163,6 +198,9 @@ class AnimatedDotsDrawable(private val color: Int, private val density: Float = 
         this.color = color; strokeCap = Paint.Cap.ROUND
     }
     private var animator: ValueAnimator? = null
+
+    /** Instantly back to three dots (menu closed / screen resumed). */
+    fun reset() { animator?.cancel(); progress = 0f }
 
     fun animateTo(target: Float) {
         animator?.cancel()

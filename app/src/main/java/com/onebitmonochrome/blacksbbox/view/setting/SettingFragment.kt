@@ -99,6 +99,7 @@ class SettingFragment : PreferenceFragmentCompat() {
             "send_logs" to arrayOf("♫","Send logs","Share, copy or export logs"),
             "about_owner" to arrayOf("✿","About","Itsbxi on GitHub"),
             "all" to arrayOf("▦","All settings","Every option below"))
+        var showList: () -> Unit = {}
         fun buildGrid(){
             grid.removeAllViews()
             val order = hubOrder()
@@ -115,7 +116,7 @@ class SettingFragment : PreferenceFragmentCompat() {
                     val seed=hubDefault.indexOf(key)
                     val card = android.widget.LinearLayout(ctx).apply{
                         orientation=android.widget.LinearLayout.VERTICAL
-                        background=ui.blobCard(ctx,seed)
+                        background=ui.blobCard(ctx,seed,animated=true)
                         setPadding(dp(20),dp(20),dp(20),dp(20))
                         minimumHeight=dp(if(key=="look_feel")190 else 132)
                         layoutParams=android.widget.LinearLayout.LayoutParams(0,android.view.ViewGroup.LayoutParams.WRAP_CONTENT,1f).apply{
@@ -125,7 +126,7 @@ class SettingFragment : PreferenceFragmentCompat() {
                     }
                     card.addView(android.widget.TextView(ctx).apply{
                         text=m[0]; textSize=20f; gravity=android.view.Gravity.CENTER
-                        setTextColor(ui.pastelFg(seed)); background=ui.badge(ctx,seed)
+                        setTextColor(ui.pastelFg(seed)); background=ui.badge(ctx,seed,animated=true)
                         layoutParams=android.widget.LinearLayout.LayoutParams(dp(48),dp(48)) })
                     card.addView(android.widget.TextView(ctx).apply{
                         text=m[1]; textSize=23f; setTextColor(ui.pastelFg(seed))
@@ -151,7 +152,7 @@ class SettingFragment : PreferenceFragmentCompat() {
                     }
                     ui.press(card)
                     card.setOnClickListener{
-                        if(key=="all"){ list?.requestFocus() }
+                        if(key=="all"){ showList() }
                         else findPreference<androidx.preference.Preference>(key)
                             ?.let{ p ->
                                 if(p is SwitchPreferenceCompat) p.isChecked=!p.isChecked
@@ -189,10 +190,32 @@ class SettingFragment : PreferenceFragmentCompat() {
         }
         buildGrid()
         scroll.addView(col)
+        // One surface at a time: hub cards OR the full preference
+        // list. Splitting the screen between both (old weights)
+        // looked like two glitching Settings pages overlapping.
+        val listWrap = android.widget.LinearLayout(ctx).apply{
+            orientation=android.widget.LinearLayout.VERTICAL
+            visibility=android.view.View.GONE }
+        val backRow = android.widget.TextView(ctx).apply{
+            text="‹  Cards"; textSize=16f; setTextColor(ui.ACCENT)
+            typeface=ui.font(ctx); setPadding(dp(20),dp(14),dp(20),dp(6))
+            isClickable=true
+            setOnClickListener{
+                listWrap.visibility=android.view.View.GONE
+                scroll.visibility=android.view.View.VISIBLE } }
+        listWrap.addView(backRow)
+        list?.let{
+            it.setBackgroundColor(android.graphics.Color.TRANSPARENT)
+            listWrap.addView(it, android.widget.LinearLayout.LayoutParams(
+                android.view.ViewGroup.LayoutParams.MATCH_PARENT,0,1f)) }
+        showList = {
+            scroll.visibility=android.view.View.GONE
+            listWrap.visibility=android.view.View.VISIBLE
+            ui.enter(listWrap, 0L) }
         root.addView(scroll, android.widget.LinearLayout.LayoutParams(
-            android.view.ViewGroup.LayoutParams.MATCH_PARENT,0,1.15f))
-        list?.let{ root.addView(it, android.widget.LinearLayout.LayoutParams(
-            android.view.ViewGroup.LayoutParams.MATCH_PARENT,0,1f)) }
+            android.view.ViewGroup.LayoutParams.MATCH_PARENT,0,1f))
+        root.addView(listWrap, android.widget.LinearLayout.LayoutParams(
+            android.view.ViewGroup.LayoutParams.MATCH_PARENT,0,1f))
         return root
     }
 

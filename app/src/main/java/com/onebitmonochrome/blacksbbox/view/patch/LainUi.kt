@@ -31,6 +31,10 @@ object LainUi {
     /** material | orion_light | orion_dusk | orion_dark | orion_oled */
     var theme: String = "orion_light"
         private set
+    /** orion | ocean | forest | sunset | rose */
+    var palette: String = "orion"
+        private set
+    val isDark: Boolean get() = dark
     val orion: Boolean get() = theme.startsWith("orion")
     private var stagger = 0
 
@@ -38,9 +42,10 @@ object LainUi {
         dark = (context.resources.configuration.uiMode and
             Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
         theme = try {
-            androidx.preference.PreferenceManager
+            val sp = androidx.preference.PreferenceManager
                 .getDefaultSharedPreferences(context)
-                .getString("ui_theme", "orion_light") ?: "orion_light"
+            palette = sp.getString("ui_palette", "orion") ?: "orion"
+            sp.getString("ui_theme", "orion_light") ?: "orion_light"
         } catch (_: Exception) { "orion_light" }
         if (theme == "orion_light") dark = false
         if (theme.startsWith("orion") && theme != "orion_light") dark = true
@@ -87,13 +92,16 @@ object LainUi {
     val CARD: Int get() = pal(rgb(255,255,255), rgb(34,31,64), rgb(52,44,92), rgb(12,12,18))
     val CARD_INNER: Int get() = pal(rgb(239,237,244), rgb(48,44,84), rgb(70,60,116), rgb(24,24,32))
     val PILL_BG: Int get() = pal(rgb(239,237,244), rgb(42,38,76), rgb(62,52,104), rgb(20,20,28))
-    val PILL_SEL: Int get() = rgb(79,75,196)
+    val PILL_SEL: Int get() = BLUE
     val STROKE: Int get() = pal(rgb(225,220,240), rgb(82,90,140), rgb(128,112,184), rgb(52,52,68))
     val TEXT: Int get() = pal(rgb(33,29,58), rgb(238,240,255), rgb(244,240,255), rgb(245,245,250))
     val MUTED: Int get() = pal(rgb(107,103,133), rgb(168,174,208), rgb(196,186,228), rgb(160,160,176))
-    val BLUE: Int get() = rgb(79,75,196)
-    val ACCENT: Int get() = if (dark) rgb(162,140,255) else rgb(79,75,196)
-    val SWITCH_ON: Int get() = rgb(79,75,196)
+    val BLUE: Int get() = when (palette) {
+        "ocean" -> rgb(14,116,144); "forest" -> rgb(33,96,54)
+        "sunset" -> rgb(190,90,30); "rose" -> rgb(178,60,120)
+        else -> rgb(79,75,196) }
+    val ACCENT: Int get() = if (dark) rgb(178,168,255) else BLUE
+    val SWITCH_ON: Int get() = BLUE
     /** Exact Orion pastel container/foreground pairs. */
     val PASTEL_BG = intArrayOf(0xFFD3E4FA.toInt(),0xFFE1D4FC.toInt(),0xFFCFEFF8.toInt(),0xFFFBE4CD.toInt(),0xFFCCF0F4.toInt(),0xFFD7F1DF.toInt(),0xFFF5D8F6.toInt())
     val PASTEL_FG = intArrayOf(0xFF174578.toInt(),0xFF4D2B7A.toInt(),0xFF0E5B71.toInt(),0xFF784819.toInt(),0xFF0D5B66.toInt(),0xFF216036.toInt(),0xFF7A247D.toInt())
@@ -105,7 +113,11 @@ object LainUi {
         (1-Math.exp(-d*w*x)*(Math.cos(w*Math.sqrt(1-d*d)*x)+d/Math.sqrt(1-d*d)*Math.sin(w*Math.sqrt(1-d*d)*x))).toFloat().coerceIn(0f,1.08f) }
     fun press(view:View){
         view.setOnTouchListener { v,e -> when(e.actionMasked){
-            android.view.MotionEvent.ACTION_DOWN -> v.animate().scaleX(0.97f).scaleY(0.97f).setDuration(120L).setInterpolator(spring).start()
+            android.view.MotionEvent.ACTION_DOWN -> {
+                if (prefBool(v.context, "haptic_feedback", true))
+                    v.performHapticFeedback(
+                        android.view.HapticFeedbackConstants.KEYBOARD_TAP)
+                v.animate().scaleX(0.97f).scaleY(0.97f).setDuration(120L).setInterpolator(spring).start() }
             android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL ->
                 v.animate().scaleX(1f).scaleY(1f).setDuration(320L).setInterpolator(spring).start() }; false }
     }
@@ -117,22 +129,33 @@ object LainUi {
     } catch (_: Exception) { def }
 
     /** Pastel blob card background, Orion Look & feel style. */
-    fun blobCard(context: Context, seed: Int): android.graphics.drawable.Drawable {
+    fun blobCard(context: Context, seed: Int, animated: Boolean = false): android.graphics.drawable.Drawable {
         apply(context)
         val i = ((seed % 7) + 7) % 7
-        val base = if (dark) intArrayOf(Color.rgb(38,44,84),Color.rgb(58,44,96),Color.rgb(30,62,74),Color.rgb(74,56,44),Color.rgb(36,70,54),Color.rgb(44,74,58),Color.rgb(80,44,72))[i] else PASTEL_BG[i]
-        val blob = if (dark) Color.argb(70,255,255,255) else Color.argb(46,255,255,255)
-        return com.onebitmonochrome.blacksbbox.view.ui.BlobDrawable(base, blob, dp(context, 32).toFloat(), 0)
+        val base = if (dark) intArrayOf(Color.rgb(52,64,112),Color.rgb(78,58,124),Color.rgb(36,84,98),Color.rgb(102,74,52),Color.rgb(42,92,86),Color.rgb(52,96,70),Color.rgb(106,56,96))[i] else PASTEL_BG[i]
+        val blob = if (dark) Color.argb(52,255,255,255) else Color.argb(64,255,255,255)
+        return com.onebitmonochrome.blacksbbox.view.ui.BlobDrawable(base, blob, dp(context, 32).toFloat(), 0, animated && prefBool(context, "smooth_motion", true) && !prefBool(context, "disable_animations", false))
     }
 
-    fun badge(context: Context, seed: Int): android.graphics.drawable.Drawable {
+    fun badge(context: Context, seed: Int, animated: Boolean = false): android.graphics.drawable.Drawable {
         apply(context)
-        val cols = intArrayOf(
-            Color.argb(70,108,92,231), Color.argb(70,0,184,216),
-            Color.argb(70,255,128,171), Color.argb(70,105,200,140),
-            Color.argb(70,255,183,77), Color.argb(70,124,77,255))
+        // Soft tint of the card hue, never near-black on dark cards.
+        val light = intArrayOf(
+            Color.argb(120,120,150,230), Color.argb(120,150,120,235),
+            Color.argb(120,90,190,215), Color.argb(130,240,180,110),
+            Color.argb(120,100,205,195), Color.argb(120,120,205,145),
+            Color.argb(120,235,150,235))
+        val darkC = intArrayOf(
+            Color.argb(150,110,140,220), Color.argb(150,150,125,230),
+            Color.argb(150,90,185,210), Color.argb(150,230,170,105),
+            Color.argb(150,95,200,190), Color.argb(150,115,200,140),
+            Color.argb(150,225,140,225))
+        val cols = if (dark) darkC else light
         val i = ((seed % cols.size) + cols.size) % cols.size
-        return com.onebitmonochrome.blacksbbox.view.ui.SquircleDrawable(cols[i], intArrayOf(7,4,9,5,7,4)[i])
+        return com.onebitmonochrome.blacksbbox.view.ui.SquircleDrawable(
+            cols[i], intArrayOf(7,4,9,5,7,4)[i],
+            animated && prefBool(context, "smooth_motion", true) &&
+                !prefBool(context, "disable_animations", false))
     }
 
     fun enter(view: View, delayMs: Long = 0L) {
@@ -178,17 +201,27 @@ object LainUi {
                 private val p = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
                 override fun draw(c: android.graphics.Canvas) {
                     val b = bounds
-                    p.color = Color.WHITE; p.style = android.graphics.Paint.Style.FILL
+                    p.color = if (checked) Color.WHITE else Color.rgb(120,118,135)
+                    p.style = android.graphics.Paint.Style.FILL
                     c.drawCircle(b.exactCenterX(), b.exactCenterY(),
                         kotlin.math.min(b.width(), b.height()) / 2f - 2f, p)
                     if (checked) {
-                        p.color = rgb(79, 75, 196)
+                        p.color = BLUE
                         p.style = android.graphics.Paint.Style.STROKE
                         p.strokeWidth = 3f; p.strokeCap = android.graphics.Paint.Cap.ROUND
                         val cx = b.exactCenterX(); val cy = b.exactCenterY()
                         val r = kotlin.math.min(b.width(), b.height()) / 2f
                         c.drawLine(cx - r * 0.38f, cy, cx - r * 0.08f, cy + r * 0.34f, p)
                         c.drawLine(cx - r * 0.08f, cy + r * 0.34f, cx + r * 0.42f, cy - r * 0.36f, p)
+                    } else {
+                        // Orion off thumb: white X on gray.
+                        p.color = Color.WHITE
+                        p.style = android.graphics.Paint.Style.STROKE
+                        p.strokeWidth = 3f; p.strokeCap = android.graphics.Paint.Cap.ROUND
+                        val cx = b.exactCenterX(); val cy = b.exactCenterY()
+                        val r = kotlin.math.min(b.width(), b.height()) / 2f * 0.34f
+                        c.drawLine(cx - r, cy - r, cx + r, cy + r, p)
+                        c.drawLine(cx - r, cy + r, cx + r, cy - r, p)
                     }
                 }
                 override fun setAlpha(a: Int) { p.alpha = a }
@@ -200,7 +233,7 @@ object LainUi {
             }
             val trackD = android.graphics.drawable.StateListDrawable().apply {
                 addState(intArrayOf(android.R.attr.state_checked),
-                    pill(intArrayOf(rgb(79,75,196), rgb(79,75,196))))
+                    pill(intArrayOf(BLUE, BLUE)))
                 addState(intArrayOf(), pill(intArrayOf(CARD_INNER, CARD_INNER)))
             }
             val thumbD = android.graphics.drawable.StateListDrawable().apply {

@@ -9,7 +9,7 @@
         android:layout_marginBottom="6dp"
         android:clickable="true"
         android:focusable="true"
-        app:cardBackgroundColor="?attr/colorSurfaceContainer"
+        app:cardBackgroundColor="?attr/colorSurfaceContainerHigh"
         app:cardCornerRadius="28dp"
         app:cardElevation="0dp"
         app:rippleColor="?attr/colorPrimaryContainer"

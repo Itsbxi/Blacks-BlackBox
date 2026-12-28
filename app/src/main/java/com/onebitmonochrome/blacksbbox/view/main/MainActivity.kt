@@ -78,10 +78,20 @@ class MainActivity : LoadingActivity() {
                     com.onebitmonochrome.blacksbbox.view.patch.LainUi
                         .screenBackground(this)
                 viewBinding.contentCard.setCardBackgroundColor(
-                    com.onebitmonochrome.blacksbbox.view.patch.LainUi.PASTEL_BG[0])
+                    com.onebitmonochrome.blacksbbox.view.patch.LainUi.CARD)
                 viewBinding.contentCard.radius =
                     com.onebitmonochrome.blacksbbox.view.patch.LainUi.dp(this, 32).toFloat()
-                viewBinding.contentCard.strokeWidth = 0
+                viewBinding.contentCard.strokeWidth =
+                    com.onebitmonochrome.blacksbbox.view.patch.LainUi.dp(this, 1)
+                viewBinding.contentCard.strokeColor =
+                    com.onebitmonochrome.blacksbbox.view.patch.LainUi.STROKE
+                viewBinding.fab.setTextColor(android.graphics.Color.WHITE)
+                viewBinding.freezeFab.backgroundTintList =
+                    android.content.res.ColorStateList.valueOf(
+                        com.onebitmonochrome.blacksbbox.view.patch.LainUi.CARD_INNER)
+                viewBinding.freezeFab.imageTintList =
+                    android.content.res.ColorStateList.valueOf(
+                        com.onebitmonochrome.blacksbbox.view.patch.LainUi.TEXT)
                 viewBinding.fab.backgroundTintList =
                     android.content.res.ColorStateList.valueOf(
                         com.onebitmonochrome.blacksbbox.view.patch.LainUi.BLUE)
@@ -98,6 +108,22 @@ class MainActivity : LoadingActivity() {
                         resources.displayMetrics.density)
                 viewBinding.toolbarLayout.toolbar.overflowIcon = dots
                 viewBinding.toolbarLayout.toolbar.tag = dots
+                viewBinding.toolbarLayout.toolbar.post {
+                    val tb = viewBinding.toolbarLayout.toolbar
+                    for (i in 0 until tb.childCount) {
+                        val child = tb.getChildAt(i)
+                        if (child is androidx.appcompat.widget.ActionMenuView) {
+                            for (j in 0 until child.childCount) {
+                                child.getChildAt(j).setOnTouchListener { _, e ->
+                                    if (e.actionMasked ==
+                                        android.view.MotionEvent.ACTION_DOWN)
+                                        dots.animateTo(1f)
+                                    false
+                                }
+                            }
+                        }
+                    }
+                }
             } catch (_: Exception) { }
             initViewPager()
             initFab()
@@ -140,6 +166,12 @@ class MainActivity : LoadingActivity() {
 
     override fun onResume() {
         super.onResume()
+        // Menu is closed when we come back: dots, not X.
+        try {
+            (viewBinding.toolbarLayout.toolbar.tag as?
+                com.onebitmonochrome.blacksbbox.view.ui.AnimatedDotsDrawable)
+                ?.reset()
+        } catch (_: Exception) { }
         try {
             updateFreezeFabState()
         } catch (e: Exception) {
@@ -618,11 +650,10 @@ class MainActivity : LoadingActivity() {
     }
 
     override fun onPrepareOptionsMenu(menu: Menu?): Boolean {
-        // Animated three-dot: morph dots -> X with a bounce.
+        // Bounce only. Morphing to X here stuck the icon as X, because
+        // onPrepareOptionsMenu also runs on invalidateOptionsMenu()
+        // with no menu open; the morph now starts on overflow touch.
         try {
-            (viewBinding.toolbarLayout.toolbar.tag as?
-                com.onebitmonochrome.blacksbbox.view.ui.AnimatedDotsDrawable)
-                ?.animateTo(1f)
             val toolbar = viewBinding.toolbarLayout.toolbar
             for (i in 0 until toolbar.childCount) {
                 val child = toolbar.getChildAt(i)
