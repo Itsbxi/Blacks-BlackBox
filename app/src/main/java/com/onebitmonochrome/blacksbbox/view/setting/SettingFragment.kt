@@ -46,6 +46,156 @@ class SettingFragment : PreferenceFragmentCompat() {
                 }
             }
 
+
+    // ---- Orion bento settings hub (pastel cards, drag to reorder) ----
+    private val hubDefault = listOf("look_feel","use_vpn_network","gms_manager","send_logs","about_owner","all")
+    private fun hubOrder(): MutableList<String> {
+        val sp = PreferenceManager.getDefaultSharedPreferences(requireContext())
+        val saved = sp.getString("settings_hub_order", null)
+            ?.split(",")?.filter { it in hubDefault }?.toMutableList()
+        return if (saved != null && saved.size == hubDefault.size) saved else hubDefault.toMutableList()
+    }
+    override fun onCreateView(inflater: android.view.LayoutInflater, container: android.view.ViewGroup?, savedInstanceState: Bundle?): android.view.View {
+        val list = super.onCreateView(inflater, container, savedInstanceState)
+        val ctx = requireContext()
+        com.onebitmonochrome.blacksbbox.view.patch.LainUi.apply(ctx)
+        val ui = com.onebitmonochrome.blacksbbox.view.patch.LainUi
+        fun dp(v:Int)=ui.dp(ctx,v)
+        val root = android.widget.LinearLayout(ctx).apply{
+            orientation=android.widget.LinearLayout.VERTICAL
+            background=ui.screenBackground(ctx) }
+        val scroll = android.widget.ScrollView(ctx)
+        val col = android.widget.LinearLayout(ctx).apply{
+            orientation=android.widget.LinearLayout.VERTICAL
+            setPadding(dp(16),dp(8),dp(16),dp(4)) }
+        // Section header + Reset
+        val head = android.widget.LinearLayout(ctx).apply{
+            orientation=android.widget.LinearLayout.HORIZONTAL
+            gravity=android.view.Gravity.CENTER_VERTICAL }
+        val headTexts = android.widget.LinearLayout(ctx).apply{
+            orientation=android.widget.LinearLayout.VERTICAL
+            layoutParams=android.widget.LinearLayout.LayoutParams(0,android.view.ViewGroup.LayoutParams.WRAP_CONTENT,1f) }
+        headTexts.addView(android.widget.TextView(ctx).apply{
+            text="Everything else"; textSize=19f; setTextColor(ui.ACCENT)
+            typeface=ui.font(ctx) })
+        headTexts.addView(android.widget.TextView(ctx).apply{
+            text="Long-press a card to move it"; textSize=13f; setTextColor(ui.MUTED)
+            typeface=ui.font(ctx) })
+        head.addView(headTexts)
+        head.addView(android.widget.TextView(ctx).apply{
+            text="Reset"; textSize=16f; setTextColor(ui.BLUE); typeface=ui.font(ctx)
+            setPadding(dp(12),dp(8),dp(4),dp(8)); isClickable=true
+            setOnClickListener{
+                PreferenceManager.getDefaultSharedPreferences(ctx).edit()
+                    .remove("settings_hub_order").apply()
+                activity?.recreate() } })
+        col.addView(head)
+        val grid = android.widget.LinearLayout(ctx).apply{ orientation=android.widget.LinearLayout.VERTICAL }
+        col.addView(grid)
+        val meta = mapOf(
+            "look_feel" to arrayOf("◉","Look & feel","Theme, font, motion and density"),
+            "use_vpn_network" to arrayOf("◎","Network","Cloned VPN real TUN"),
+            "gms_manager" to arrayOf("⬢","Google services","GMS manager"),
+            "send_logs" to arrayOf("♫","Send logs","Share, copy or export logs"),
+            "about_owner" to arrayOf("✿","About","Itsbxi on GitHub"),
+            "all" to arrayOf("▦","All settings","Every option below"))
+        fun buildGrid(){
+            grid.removeAllViews()
+            val order = hubOrder()
+            var i=0
+            while(i<order.size){
+                val row = android.widget.LinearLayout(ctx).apply{
+                    orientation=android.widget.LinearLayout.HORIZONTAL
+                    layoutParams=android.widget.LinearLayout.LayoutParams(
+                        android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                        android.view.ViewGroup.LayoutParams.WRAP_CONTENT).apply{ topMargin=dp(12) } }
+                for(j in 0..1){
+                    if(i+j>=order.size) break
+                    val key=order[i+j]; val m=meta[key]!!
+                    val seed=hubDefault.indexOf(key)
+                    val card = android.widget.LinearLayout(ctx).apply{
+                        orientation=android.widget.LinearLayout.VERTICAL
+                        background=ui.blobCard(ctx,seed)
+                        setPadding(dp(20),dp(20),dp(20),dp(20))
+                        minimumHeight=dp(if(key=="look_feel")190 else 132)
+                        layoutParams=android.widget.LinearLayout.LayoutParams(0,android.view.ViewGroup.LayoutParams.WRAP_CONTENT,1f).apply{
+                            if(j==1) leftMargin=dp(12) }
+                        isClickable=true; isLongClickable=true
+                        tag=key
+                    }
+                    card.addView(android.widget.TextView(ctx).apply{
+                        text=m[0]; textSize=20f; gravity=android.view.Gravity.CENTER
+                        setTextColor(ui.pastelFg(seed)); background=ui.badge(ctx,seed)
+                        layoutParams=android.widget.LinearLayout.LayoutParams(dp(48),dp(48)) })
+                    card.addView(android.widget.TextView(ctx).apply{
+                        text=m[1]; textSize=23f; setTextColor(ui.pastelFg(seed))
+                        typeface=ui.font(ctx); setPadding(0,dp(28),0,0) })
+                    card.addView(android.widget.TextView(ctx).apply{
+                        text=m[2]; textSize=13f; setTextColor(ui.pastelFg(seed))
+                        alpha=0.75f; typeface=ui.font(ctx) })
+                    if(key=="look_feel"){
+                        val circles=android.widget.LinearLayout(ctx).apply{
+                            orientation=android.widget.LinearLayout.HORIZONTAL; setPadding(0,dp(10),0,0) }
+                        intArrayOf(ui.BLUE,0xFF5A5A6E.toInt(),0xFF4C7A34.toInt()).forEachIndexed{ci,c->
+                            circles.addView(android.view.View(ctx).apply{
+                                background=android.graphics.drawable.GradientDrawable().apply{
+                                    shape=android.graphics.drawable.GradientDrawable.OVAL; setColor(c)
+                                    setStroke(dp(2),android.graphics.Color.WHITE) }
+                                layoutParams=android.widget.LinearLayout.LayoutParams(dp(26),dp(26)).apply{
+                                    if(ci>0) leftMargin=-dp(7) } }) }
+                        card.addView(circles)
+                        card.addView(android.widget.TextView(ctx).apply{
+                            text="Space Grotesk · Pastel"; textSize=13f
+                            setTextColor(ui.pastelFg(seed)); typeface=ui.font(ctx)
+                            setPadding(0,dp(8),0,0) })
+                    }
+                    ui.press(card)
+                    card.setOnClickListener{
+                        if(key=="all"){ list.requestFocus() }
+                        else findPreference<androidx.preference.Preference>(key)
+                            ?.let{ p ->
+                                if(p is SwitchPreferenceCompat) p.isChecked=!p.isChecked
+                                else p.onPreferenceClickListener?.onPreferenceClick(p) }
+                    }
+                    card.setOnLongClickListener{ v->
+                        v.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+                        v.animate().scaleX(1.03f).scaleY(1.03f).setDuration(200L)
+                            .setInterpolator(ui.spring).start()
+                        if (android.os.Build.VERSION.SDK_INT >= 24)
+                            v.startDragAndDrop(android.content.ClipData.newPlainText("hub",key),
+                                android.view.View.DragShadowBuilder(v),key,0)
+                        else @Suppress("DEPRECATION") v.startDrag(
+                            android.content.ClipData.newPlainText("hub",key),
+                            android.view.View.DragShadowBuilder(v),key,0)
+                        true }
+                    card.setOnDragListener{ v,e->
+                        when(e.action){
+                            android.view.DragEvent.ACTION_DROP -> {
+                                val dragged=e.localState as? String
+                                val target=v.tag as? String
+                                if(dragged!=null&&target!=null&&dragged!=target){
+                                    val o=hubOrder(); o.remove(dragged)
+                                    o.add(o.indexOf(target),dragged)
+                                    PreferenceManager.getDefaultSharedPreferences(ctx).edit()
+                                        .putString("settings_hub_order",o.joinToString(",")).apply()
+                                    buildGrid()
+                                }; true }
+                            else -> true } }
+                    row.addView(card)
+                    ui.enter(card,(i+j)*55L)
+                }
+                grid.addView(row); i+=2
+            }
+        }
+        buildGrid()
+        scroll.addView(col)
+        root.addView(scroll, android.widget.LinearLayout.LayoutParams(
+            android.view.ViewGroup.LayoutParams.MATCH_PARENT,0,1.15f))
+        list?.let{ root.addView(it, android.widget.LinearLayout.LayoutParams(
+            android.view.ViewGroup.LayoutParams.MATCH_PARENT,0,1f)) }
+        return root
+    }
+
     override fun onCreatePreferences(savedInstanceState: Bundle?, rootKey: String?) {
         setPreferencesFromResource(R.xml.setting, rootKey)
 
@@ -185,7 +335,7 @@ class SettingFragment : PreferenceFragmentCompat() {
         val pref = findPreference<Preference>("look_feel") ?: return
         try {
             val sp = PreferenceManager.getDefaultSharedPreferences(requireContext())
-            pref.summary = when (sp.getString("ui_theme", "material")) {
+            pref.summary = when (sp.getString("ui_theme", "orion_light")) {
                 "orion_light" -> "Orion Light · shapes, motion and density"
                 "orion_dusk" -> "Orion Dusk · shapes, motion and density"
                 "orion_dark" -> "Orion Dark · shapes, motion and density"
@@ -222,24 +372,10 @@ class SettingFragment : PreferenceFragmentCompat() {
                 else -> AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM
             }
             val act = activity
-            if (act == null || !Motion.animationsEnabled(requireContext())) {
-                AppCompatDelegate.setDefaultNightMode(mode)
-                act?.recreate()
-            } else {
-                // Crossfade: fade the current screen out, then recreate in
-                // the new theme (window animation fades it back in).
-                val decor = act.window.decorView
-                decor.animate().cancel()
-                decor.animate().alpha(0f)
-                    .setDuration(160L)
-                    .setInterpolator(Motion.emphasizedAccelerate)
-                    .withEndAction {
-                        AppCompatDelegate.setDefaultNightMode(mode)
-                        act.recreate()
-                        act.overridePendingTransition(
-                            android.R.anim.fade_in, android.R.anim.fade_out
-                        )
-                    }.start()
+            if (act != null && !act.isFinishing && !act.isDestroyed) {
+                if (AppCompatDelegate.getDefaultNightMode() != mode)
+                    AppCompatDelegate.setDefaultNightMode(mode)
+                else act.recreate()
             }
             true
         }
@@ -262,20 +398,10 @@ class SettingFragment : PreferenceFragmentCompat() {
                 }
             }
             val act = activity
-            if (act == null || !Motion.animationsEnabled(requireContext())) {
-                AppCompatDelegate.setDefaultNightMode(mode); act?.recreate()
-            } else {
-                // Theme reveal: shrink+fade out, recreate, fade back in.
-                val decor = act.window.decorView
-                decor.animate().cancel()
-                decor.animate().alpha(0f).scaleX(0.98f).scaleY(0.98f)
-                    .setDuration(180L).setInterpolator(Motion.emphasizedAccelerate)
-                    .withEndAction {
-                        AppCompatDelegate.setDefaultNightMode(mode)
-                        act.recreate()
-                        act.overridePendingTransition(
-                            android.R.anim.fade_in, android.R.anim.fade_out)
-                    }.start()
+            if (act != null && !act.isFinishing && !act.isDestroyed) {
+                if (AppCompatDelegate.getDefaultNightMode() != mode)
+                    AppCompatDelegate.setDefaultNightMode(mode)
+                else act.recreate()
             }
             true
         }

@@ -74,8 +74,8 @@ class App : Application() {
             // (Orion has its own fixed gradient palettes).
             try {
                 val uiTheme = PreferenceManager.getDefaultSharedPreferences(this)
-                    .getString("ui_theme", "material")
-                if (uiTheme == null || uiTheme == "material") {
+                    .getString("ui_theme", "orion_light")
+                if (uiTheme == "material") {
                     DynamicColors.applyToActivitiesIfAvailable(this)
                 }
             } catch (e: Exception) {
@@ -93,7 +93,7 @@ class App : Application() {
                         } else {
                             "auto"
                         }
-                val uiTheme = sp.getString("ui_theme", "material")
+                val uiTheme = sp.getString("ui_theme", "orion_light")
                 AppCompatDelegate.setDefaultNightMode(
                         when (uiTheme) {
                             "orion_light" -> AppCompatDelegate.MODE_NIGHT_NO

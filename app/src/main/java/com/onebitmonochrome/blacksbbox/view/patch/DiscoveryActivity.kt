@@ -368,8 +368,8 @@ class DiscoveryActivity : BaseActivity() {
         text = label
         textSize = 16f
         gravity = Gravity.CENTER
-        setTextColor(if (selected) TEXT else MUTED)
-        background = if (selected) round(PILL_SEL, 13) else null
+        setTextColor(if (selected) Color.WHITE else MUTED)
+        background = round(if (selected) PILL_SEL else PILL_BG, 999)
         setPadding(dp(8), dp(13), dp(8), dp(13))
         layoutParams = LinearLayout.LayoutParams(
             0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
@@ -387,8 +387,7 @@ class DiscoveryActivity : BaseActivity() {
         text = label
         textSize = 15f
         setTextColor(if (selected) Color.WHITE else MUTED)
-        background = if (selected) round(BLUE, 10)
-            else outline(10)
+        background = round(if (selected) BLUE else PILL_BG, 999)
         setPadding(dp(18), dp(11), dp(18), dp(11))
         layoutParams = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -402,7 +401,7 @@ class DiscoveryActivity : BaseActivity() {
     ): LinearLayout {
         val box = row()
         box.gravity = Gravity.CENTER_VERTICAL
-        box.background = outline(12)
+        box.background = round(PILL_BG, 999)
         box.setPadding(dp(16), dp(4), dp(12), dp(4))
         box.layoutParams = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, dp(62)
@@ -703,7 +702,7 @@ class DiscoveryActivity : BaseActivity() {
 
     private fun card(): LinearLayout = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
-        background = round(CARD, 24)
+        background = LainUi.blobCard(this, 2)
         setPadding(dp(20), dp(20), dp(20), dp(20))
         layoutParams = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,

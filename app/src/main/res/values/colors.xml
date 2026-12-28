@@ -1,38 +1,36 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Light palette (Google Material style). Dark palette lives in
-         values-night; Android picks by phone theme, and Material You
-         dynamic color overrides these on Android 12+. -->
-    <color name="primary">#0B57D0</color>
-    <color name="primary_dark">#0842A0</color>
-    <color name="primary_light">#D3E3FD</color>
+    <!-- Orion Material 3 Expressive pastel palette -->
+    <color name="primary">#4F4BC4</color>
+    <color name="primary_dark">#3B3899</color>
+    <color name="primary_light">#E1D4FC</color>
     <color name="on_primary">#FFFFFF</color>
-    <color name="primary_container">#D3E3FD</color>
-    <color name="on_primary_container">#041E49</color>
-    <color name="secondary">#444746</color>
+    <color name="primary_container">#E1D4FC</color>
+    <color name="on_primary_container">#4D2B7A</color>
+    <color name="secondary">#0E5B71</color>
     <color name="on_secondary">#FFFFFF</color>
-    <color name="secondary_container">#E1E3E1</color>
-    <color name="on_secondary_container">#191C1B</color>
-    <color name="tertiary">#00639B</color>
+    <color name="secondary_container">#CFEFF8</color>
+    <color name="on_secondary_container">#0E5B71</color>
+    <color name="tertiary">#216036</color>
     <color name="on_tertiary">#FFFFFF</color>
-    <color name="tertiary_container">#C2E7FF</color>
-    <color name="on_tertiary_container">#001E2F</color>
-    <color name="background">#F8FAFD</color>
-    <color name="surface">#F8FAFD</color>
-    <color name="surface_variant">#E1E3E1</color>
-    <color name="on_surface">#1F1F1F</color>
-    <color name="on_surface_variant">#444746</color>
+    <color name="tertiary_container">#D7F1DF</color>
+    <color name="on_tertiary_container">#216036</color>
+    <color name="background">#FAF8FF</color>
+    <color name="surface">#FAF8FF</color>
+    <color name="surface_variant">#EFEDF4</color>
+    <color name="on_surface">#211D3A</color>
+    <color name="on_surface_variant">#6B6785</color>
     <color name="surface_container_lowest">#FFFFFF</color>
-    <color name="surface_container_low">#F0F4F9</color>
-    <color name="surface_container">#E9EEF6</color>
-    <color name="surface_container_high">#E1E9F5</color>
-    <color name="surface_container_highest">#DDE3EA</color>
-    <color name="outline">#747775</color>
-    <color name="outline_variant">#C4C7C5</color>
-    <color name="primary_text">#1F1F1F</color>
-    <color name="secondary_text">#444746</color>
-    <color name="fab_tint">#0B57D0</color>
-    <color name="accent">#0B57D0</color>
+    <color name="surface_container_low">#FDFBFF</color>
+    <color name="surface_container">#D3E4FA</color>
+    <color name="surface_container_high">#E1D4FC</color>
+    <color name="surface_container_highest">#F5D8F6</color>
+    <color name="outline">#B9B3D6</color>
+    <color name="outline_variant">#E3DEF2</color>
+    <color name="primary_text">#211D3A</color>
+    <color name="secondary_text">#6B6785</color>
+    <color name="fab_tint">#4F4BC4</color>
+    <color name="accent">#4F4BC4</color>
     <color name="white">#FFFFFFFF</color>
     <color name="ic_launcher_adaptive_bg">#000000</color>
 </resources>

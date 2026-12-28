@@ -32,9 +32,18 @@ class BlobDrawable(
         canvas.drawRect(rect, paint)
         paint.color = blob
         val w = b.width().toFloat(); val h = b.height().toFloat()
-        canvas.drawCircle(b.right - w * 0.08f, b.bottom - h * 0.05f, min(w, h) * 0.55f, paint)
-        canvas.drawCircle(b.right - w * 0.38f, b.bottom + h * 0.18f, min(w, h) * 0.42f, paint)
-        canvas.drawCircle(b.left + w * 0.05f, b.top - h * 0.25f, min(w, h) * 0.30f, paint)
+        // Scalloped watermark anchored bottom-right, clipped to card.
+        val cx = b.right - w * 0.02f; val cy = b.bottom - h * 0.02f
+        val base = min(w, h) * 0.62f
+        val path = Path()
+        for (i in 0..96) {
+            val a = i / 96.0 * Math.PI * 2
+            val r = base * (0.86f + 0.14f * cos(7 * a).toFloat())
+            val x = cx + r * cos(a).toFloat(); val y = cy + r * sin(a).toFloat()
+            if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+        }
+        path.close(); canvas.drawPath(path, paint)
+        canvas.drawCircle(b.right - w * 0.42f, b.bottom + h * 0.22f, min(w, h) * 0.36f, paint)
         canvas.restore()
         if (stroke != 0) {
             paint.color = stroke; paint.style = Paint.Style.STROKE
@@ -50,7 +59,7 @@ class BlobDrawable(
 }
 
 /** Squircle/blob badge behind an icon glyph. */
-class SquircleDrawable(private val color: Int) : Drawable() {
+class SquircleDrawable(private val color: Int, private val lobes: Int = 4) : Drawable() {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = color }
     override fun draw(canvas: Canvas) {
         val b = bounds
@@ -59,7 +68,7 @@ class SquircleDrawable(private val color: Int) : Drawable() {
         val path = Path()
         for (i in 0..72) {
             val a = i / 72.0 * Math.PI * 2
-            val rr = r * (0.88f + 0.12f * cos(4 * a).toFloat())
+            val rr = r * (0.86f + 0.14f * cos(lobes * a).toFloat())
             val x = cx + rr * cos(a).toFloat(); val y = cy + rr * sin(a).toFloat()
             if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
         }
@@ -81,7 +90,7 @@ class MorphingLoaderView(context: Context) : View(context) {
     private var phase = 0f
     private var animator: ValueAnimator? = null
     private val colors = intArrayOf(
-        Color.rgb(108, 92, 231), Color.rgb(0, 184, 216),
+        Color.rgb(79, 75, 196), Color.rgb(14, 91, 113),
         Color.rgb(255, 128, 171), Color.rgb(105, 200, 140),
         Color.rgb(255, 183, 77))
 
@@ -147,7 +156,7 @@ class MorphingLoaderView(context: Context) : View(context) {
  * Three-dot overflow icon that morphs into an X (progress 0..1):
  * dots slide/rotate into crossing strokes.
  */
-class AnimatedDotsDrawable(private val color: Int) : Drawable() {
+class AnimatedDotsDrawable(private val color: Int, private val density: Float = 3f) : Drawable() {
     var progress: Float = 0f
         set(v) { field = v.coerceIn(0f, 1f); invalidateSelf() }
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -170,7 +179,7 @@ class AnimatedDotsDrawable(private val color: Int) : Drawable() {
         val cx = b.exactCenterX(); val cy = b.exactCenterY()
         val unit = min(b.width(), b.height()).toFloat()
         val gap = unit * 0.30f
-        val dotR = unit * 0.085f * (1f - progress * 0.35f)
+        val dotR = unit * 0.11f * (1f - progress * 0.35f)
         paint.style = Paint.Style.FILL
         // top/bottom dots travel to center while rotating around it
         val ang = progress * (Math.PI / 4).toFloat()
@@ -190,8 +199,9 @@ class AnimatedDotsDrawable(private val color: Int) : Drawable() {
             paint.alpha = 255
         }
     }
-    override fun getIntrinsicWidth(): Int = 24
-    override fun getIntrinsicHeight(): Int = 24
+    override fun getIntrinsicWidth(): Int = (24 * density).toInt()
+    override fun getIntrinsicHeight(): Int = (24 * density).toInt()
+    override fun setTint(tint: Int) { paint.color = tint; invalidateSelf() }
     override fun setAlpha(alpha: Int) { paint.alpha = alpha }
     override fun setColorFilter(cf: ColorFilter?) { paint.colorFilter = cf }
     @Deprecated("Deprecated in Java")

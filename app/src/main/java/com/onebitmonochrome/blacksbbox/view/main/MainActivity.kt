@@ -74,11 +74,19 @@ class MainActivity : LoadingActivity() {
             // Orion theme gradient + forced-update splash gate.
             try {
                 com.onebitmonochrome.blacksbbox.view.patch.LainUi.apply(this)
-                if (com.onebitmonochrome.blacksbbox.view.patch.LainUi.orion) {
-                    viewBinding.root.background =
-                        com.onebitmonochrome.blacksbbox.view.patch.LainUi
-                            .screenBackground(this)
-                }
+                viewBinding.root.background =
+                    com.onebitmonochrome.blacksbbox.view.patch.LainUi
+                        .screenBackground(this)
+                viewBinding.contentCard.setCardBackgroundColor(
+                    com.onebitmonochrome.blacksbbox.view.patch.LainUi.PASTEL_BG[0])
+                viewBinding.contentCard.radius =
+                    com.onebitmonochrome.blacksbbox.view.patch.LainUi.dp(this, 32).toFloat()
+                viewBinding.contentCard.strokeWidth = 0
+                viewBinding.fab.backgroundTintList =
+                    android.content.res.ColorStateList.valueOf(
+                        com.onebitmonochrome.blacksbbox.view.patch.LainUi.BLUE)
+                viewBinding.fab.imageTintList =
+                    android.content.res.ColorStateList.valueOf(android.graphics.Color.WHITE)
             } catch (_: Exception) { }
             com.onebitmonochrome.blacksbbox.view.update.UpdateGate.check(this)
             initToolbar(viewBinding.toolbarLayout.toolbar, R.string.app_name)
@@ -86,7 +94,8 @@ class MainActivity : LoadingActivity() {
             try {
                 val dots = com.onebitmonochrome.blacksbbox.view.ui
                     .AnimatedDotsDrawable(
-                        com.onebitmonochrome.blacksbbox.view.patch.LainUi.TEXT)
+                        com.onebitmonochrome.blacksbbox.view.patch.LainUi.TEXT,
+                        resources.displayMetrics.density)
                 viewBinding.toolbarLayout.toolbar.overflowIcon = dots
                 viewBinding.toolbarLayout.toolbar.tag = dots
             } catch (_: Exception) { }
