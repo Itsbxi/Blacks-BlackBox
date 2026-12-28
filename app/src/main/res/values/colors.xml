@@ -33,4 +33,7 @@
     <color name="accent">#4F4BC4</color>
     <color name="white">#FFFFFFFF</color>
     <color name="ic_launcher_adaptive_bg">#FAF8FF</color>
+    <color name="ic_launcher_midnight_bg">#17142E</color>
+    <color name="ic_launcher_sunset_bg">#FBE4CD</color>
+    <color name="ic_launcher_mint_bg">#CCF0F4</color>
 </resources>
