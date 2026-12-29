@@ -1,6 +1,12 @@
 package top.niunaijun.blackbox.core.patch;
 
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
 import android.content.Context;
+import android.content.Intent;
+import android.os.Build;
 import android.os.Process;
 import android.content.pm.ApplicationInfo;
 import android.util.Log;
@@ -115,7 +121,7 @@ public final class DexOverlayBuilder {
      * before manifest meta-data/removal support) are rebuilt instead
      * of silently reused.
      */
-    static final int ENGINE_VERSION = 41;
+    static final int ENGINE_VERSION = 42;
 
     /** Serialises overlay work within this process; the file lock
      *  below serialises it across guest/UI processes. */
@@ -156,10 +162,16 @@ public final class DexOverlayBuilder {
     }
 
     private static final AtomicBoolean BUILDING = new AtomicBoolean(false);
-    /** Guest launches that deferred a Morphe build to background. */
-    private static final java.util.Set<String> DEFERRED_BUILDS =
+    /** Gate builds/watchers started for a blocked guest launch. */
+    private static final java.util.Set<String> GATE_BUILDS =
             java.util.Collections.synchronizedSet(
                     new java.util.HashSet<String>());
+    private static final java.util.Set<String> GATE_WATCHERS =
+            java.util.Collections.synchronizedSet(
+                    new java.util.HashSet<String>());
+    private static volatile String progressKey = "";
+    private static volatile File progressFile;
+    private static volatile String lastProgressFileText = "";
     private static final AtomicBoolean CANCEL_REQUESTED =
             new AtomicBoolean(false);
 
@@ -244,6 +256,29 @@ public final class DexOverlayBuilder {
         progressState = state;
         if (!"building".equals(state)) {
             progressShownPercent = progressBasePercent;
+        }
+        writeProgressFile();
+    }
+
+    private static void writeProgressFile() {
+        File file = progressFile;
+        if (file == null) return;
+        try {
+            BuildProgress p = currentProgress();
+            String text = "key=" + progressKey + "\nstate=" + p.state
+                    + "\npercent=" + p.percent + "\nphase="
+                    + p.phase.replace("\n", " ") + "\nupdated="
+                    + System.currentTimeMillis() + "\n";
+            // Phase/percent only: updated= changes every call.
+            String comparable = text.substring(0,
+                    text.lastIndexOf("updated="));
+            if (comparable.equals(lastProgressFileText)
+                    && "building".equals(p.state)) return;
+            lastProgressFileText = comparable;
+            File parent = file.getParentFile();
+            if (parent != null) parent.mkdirs();
+            writeText(file, text);
+        } catch (Throwable ignored) {
         }
     }
 
@@ -346,6 +381,427 @@ public final class DexOverlayBuilder {
         run(info, packageName, userId, null, context, false);
     }
 
+    private static List<PatchSteps> loadPatchSteps(
+            EngineScript.Script script, String packageName,
+            int userId, List<String> loadNotes) {
+        List<PatchSteps> patches = new ArrayList<>();
+        for (PatchStore.PatchInfo patchInfo
+                : PatchStore.list(userId, packageName)) {
+            if (!patchInfo.enabled) continue;
+            LainPatch patch;
+            try {
+                patch = PatchStore.loadPatch(patchInfo);
+            } catch (Throwable t) {
+                // One broken patch must not fail the whole
+                // script / block the other patches.
+                loadNotes.add("Patch '" + patchInfo.name
+                        + "' skipped: cannot load ("
+                        + t.getMessage() + ")");
+                continue;
+            }
+            if (patchInfo.repairStatus != null
+                    && !patchInfo.repairStatus.isEmpty()) {
+                loadNotes.add("Patch '" + patchInfo.name + "': "
+                        + patchInfo.repairStatus);
+            }
+            if (patch.steps.isEmpty()) continue;
+            PatchSteps entry = new PatchSteps();
+            entry.info = patchInfo;
+            entry.steps = patch.steps;
+            entry.parsed = patch;
+            patches.add(entry);
+        }
+        // Universal patches may declare overlay needs (smali,
+        // added files/assets, manifest, dex). Turn each enabled
+        // one into synthetic steps so the same cache/lock/
+        // timeout/manifest-diff machinery runs them; per-guest
+        // detection in build() applies only needed parts.
+        for (String universalId : EngineScript.universalIds(
+                script,
+                PatchStore.enabledUniversalPatches(userId,
+                        packageName),
+                packageName, userId)) {
+            UniversalPatch.Definition definition =
+                    UniversalPatch.byId(universalId);
+            if (definition == null) {
+                EngineScript.CustomUniversal custom =
+                        EngineScript.customById(script, universalId);
+                if (custom != null) definition = custom.definition();
+            }
+            if (definition == null || !definition.hasOverlayNeeds()) {
+                continue;
+            }
+            PatchSteps entry = new PatchSteps();
+            entry.info = new PatchStore.PatchInfo();
+            entry.info.id = "universal-" + definition.id;
+            entry.info.name = "Universal: " + definition.title;
+            entry.info.enabled = true;
+            entry.universal = definition;
+            entry.steps = definition.overlaySteps();
+            patches.add(entry);
+        }
+        // Engine-script matchReplace actions become synthetic
+        // overlay steps through the same machinery/cache.
+        List<LainPatch.Step> scriptSteps = EngineScript
+                .overlaySteps(script, packageName, userId);
+        if (!scriptSteps.isEmpty()) {
+            PatchSteps entry = new PatchSteps();
+            entry.info = new PatchStore.PatchInfo();
+            entry.info.id = "engine-script";
+            entry.info.name = "Engine script";
+            entry.info.enabled = true;
+            try {
+                entry.info.dir = EngineScript.scriptFile()
+                        .getParentFile();
+            } catch (Throwable ignored) {
+            }
+            entry.steps = scriptSteps;
+            entry.cacheMaterial = "engine-script\n" + script.text;
+            patches.add(entry);
+        }
+        return patches;
+    }
+
+    // ---- Launch gate -------------------------------------------------
+    // A guest with overlay patches must not launch until its
+    // overlay cache is finished. BlackBoxCore.startActivity (every
+    // host launch path) asks here first; a cache miss starts the
+    // build in the host process and the caller shows the gate
+    // popup instead of launching. A guest that somehow binds
+    // anyway (service/provider/notification bypass) is stopped in
+    // run() below with the same popup. States:
+    // ready | building | needed | failed.
+
+    public static String overlayGateState(ApplicationInfo info,
+                                          String packageName,
+                                          int userId, Context context,
+                                          boolean startBuild) {
+        try {
+            if (info == null || packageName == null) return "ready";
+            EngineScript.Script script = EngineScript.load();
+            List<PatchSteps> patches = loadPatchSteps(script,
+                    packageName, userId, new ArrayList<>());
+            if (patches.isEmpty()) return "ready";
+            if (!VirtualRootManager.isEnabledSafe(userId,
+                    packageName)) {
+                return "ready";
+            }
+            File appDir = PatchStore.appDir(userId, packageName);
+            File cacheDir = new File(appDir,
+                    "overlay-" + cacheKey(info, patches));
+            String key = userId + ":" + packageName;
+            // Finished cache wins even while our own gate thread
+            // is still registered (it checks state right after
+            // buildOnly returns); an explicit rebuild deletes
+            // done.marker and writes building.marker, so a ready
+            // cache with no building marker is genuinely done.
+            if (cacheReady(appDir, cacheDir, patches)) {
+                return "ready";
+            }
+            boolean building = isGateBuilding(key, appDir, cacheDir);
+            if (building) {
+                if (startBuild) watchGateCompletion(info,
+                        packageName, userId, context);
+                return "building";
+            }
+            boolean failed = new File(cacheDir,
+                    "build-failed.marker").isFile()
+                    || "failed".equals(readProgressFile(appDir)[0])
+                    || "cancelled".equals(
+                            readProgressFile(appDir)[0]);
+            if (!startBuild) return failed ? "failed" : "needed";
+            startGateBuild(info, packageName, userId, context);
+            return "building";
+        } catch (Throwable t) {
+            Log.e(TAG, "Overlay gate check failed for "
+                    + packageName, t);
+            // Never brick a clone on a gate-check bug.
+            return "ready";
+        }
+    }
+
+    public static BuildProgress overlayGateProgress(int userId,
+                                                    String packageName) {
+        String key = userId + ":" + packageName;
+        if (key.equals(progressKey)
+                && !"idle".equals(progressState)) {
+            return currentProgress();
+        }
+        try {
+            String[] file = readProgressFile(
+                    PatchStore.appDir(userId, packageName));
+            int percent = 0;
+            try {
+                percent = Integer.parseInt(file[1]);
+            } catch (Throwable ignored) {
+            }
+            return new BuildProgress(percent, file[2], file[0]);
+        } catch (Throwable t) {
+            return currentProgress();
+        }
+    }
+
+    /** state, percent, phase, updatedMs from overlay-progress. */
+    private static String[] readProgressFile(File appDir) {
+        String[] out = {"idle", "0", "", "0"};
+        try {
+            File file = new File(appDir, "overlay-progress.txt");
+            if (!file.isFile()) return out;
+            for (String line : readText(file).split("\n")) {
+                int eq = line.indexOf('=');
+                if (eq <= 0) continue;
+                String name = line.substring(0, eq);
+                String value = line.substring(eq + 1);
+                if ("state".equals(name)) out[0] = value;
+                else if ("percent".equals(name)) out[1] = value;
+                else if ("phase".equals(name)) out[2] = value;
+                else if ("updated".equals(name)) out[3] = value;
+            }
+        } catch (Throwable ignored) {
+        }
+        return out;
+    }
+
+    private static boolean isGateBuilding(String key, File appDir,
+                                          File cacheDir) {
+        if (GATE_BUILDS.contains(key)) return true;
+        if (BUILDING.get() && key.equals(progressKey)) return true;
+        // Another process holds the overlay lock = building.
+        try {
+            appDir.mkdirs();
+            try (RandomAccessFile raf = new RandomAccessFile(
+                    new File(appDir, "overlay.lock"), "rw")) {
+                FileLock lock = null;
+                try {
+                    lock = raf.getChannel().tryLock();
+                } catch (OverlappingFileLockException e) {
+                    return true;
+                }
+                if (lock == null) return true;
+                lock.release();
+            }
+        } catch (Throwable ignored) {
+        }
+        if (new File(cacheDir, "building.marker").isFile()) {
+            String[] progress = readProgressFile(appDir);
+            long updated = 0;
+            try {
+                updated = Long.parseLong(progress[3]);
+            } catch (Throwable ignored) {
+            }
+            // Fresh progress = a live builder; stale marker with
+            // no lock = crashed builder, allow a retry build.
+            return System.currentTimeMillis() - updated < 120000L;
+        }
+        return false;
+    }
+
+    private static void startGateBuild(final ApplicationInfo info,
+                                       final String packageName,
+                                       final int userId,
+                                       final Context context) {
+        final String key = userId + ":" + packageName;
+        if (!GATE_BUILDS.add(key)) return;
+        Thread thread = new Thread(() -> {
+            String terminal = "failed";
+            try {
+                for (int attempt = 0; attempt < 4; attempt++) {
+                    buildOnly(info, packageName, userId, context);
+                    String state = overlayGateState(info,
+                            packageName, userId, context, false);
+                    if ("ready".equals(state)
+                            || "failed".equals(state)) {
+                        terminal = state;
+                        break;
+                    }
+                    // Lock was held by another app's build and
+                    // buildOnly gave up waiting: wait, then retry
+                    // instead of leaving this guest unbuilt.
+                    long deadline = System.currentTimeMillis()
+                            + 16L * 60L * 1000L;
+                    while ("building".equals(state)
+                            && System.currentTimeMillis() < deadline) {
+                        Thread.sleep(1000L);
+                        state = overlayGateState(info, packageName,
+                                userId, context, false);
+                    }
+                    if ("ready".equals(state)
+                            || "failed".equals(state)) {
+                        terminal = state;
+                        break;
+                    }
+                }
+            } catch (Throwable t) {
+                Log.e(TAG, "Gate overlay build failed for "
+                        + packageName, t);
+            } finally {
+                GATE_BUILDS.remove(key);
+            }
+            notifyGateFinished(context, packageName, userId,
+                    "ready".equals(terminal));
+        }, "lainpatch-gate-build");
+        thread.setDaemon(true);
+        thread.start();
+    }
+
+    /** Explicit build already running: notify/pop up at the end. */
+    private static void watchGateCompletion(
+            final ApplicationInfo info, final String packageName,
+            final int userId, final Context context) {
+        final String key = userId + ":" + packageName;
+        if (GATE_BUILDS.contains(key)
+                || !GATE_WATCHERS.add(key)) {
+            return;
+        }
+        Thread thread = new Thread(() -> {
+            String terminal = "failed";
+            try {
+                long deadline = System.currentTimeMillis()
+                        + 20L * 60L * 1000L;
+                while (System.currentTimeMillis() < deadline) {
+                    String state = overlayGateState(info,
+                            packageName, userId, context, false);
+                    if ("ready".equals(state)
+                            || "failed".equals(state)) {
+                        terminal = state;
+                        break;
+                    }
+                    if ("needed".equals(state)) {
+                        // Builder died/gave up without a cache:
+                        // start the gate build ourselves.
+                        GATE_WATCHERS.remove(key);
+                        startGateBuild(info, packageName, userId,
+                                context);
+                        return;
+                    }
+                    Thread.sleep(1000L);
+                }
+            } catch (Throwable t) {
+                Log.e(TAG, "Gate watcher failed for "
+                        + packageName, t);
+            } finally {
+                GATE_WATCHERS.remove(key);
+            }
+            notifyGateFinished(context, packageName, userId,
+                    "ready".equals(terminal));
+        }, "lainpatch-gate-watch");
+        thread.setDaemon(true);
+        thread.start();
+    }
+
+    private static void notifyGateFinished(Context context,
+                                           String packageName,
+                                           int userId,
+                                           boolean ready) {
+        try {
+            Context host = top.niunaijun.blackbox.BlackBoxCore
+                    .getContext();
+            if (host == null) host = context;
+            if (host == null) return;
+            Intent popup = gatePopupIntent(host, packageName,
+                    userId, ready ? "finished" : "failed");
+            // Popup first (singleTop: updates the waiting dialog
+            // if it is still open instead of stacking a second).
+            try {
+                host.startActivity(popup);
+            } catch (Throwable ignored) {
+                // Background-start blocked: notification below.
+            }
+            NotificationManager nm = (NotificationManager)
+                    host.getSystemService(
+                            Context.NOTIFICATION_SERVICE);
+            if (nm == null) return;
+            String channelId = "lainpatch-patch";
+            if (Build.VERSION.SDK_INT >= 26) {
+                nm.createNotificationChannel(new NotificationChannel(
+                        channelId, "LainPatch builds",
+                        NotificationManager.IMPORTANCE_DEFAULT));
+            }
+            int flags = PendingIntent.FLAG_UPDATE_CURRENT
+                    | (Build.VERSION.SDK_INT >= 23
+                            ? PendingIntent.FLAG_IMMUTABLE : 0);
+            PendingIntent pending = PendingIntent.getActivity(host,
+                    (userId + ":" + packageName).hashCode(), popup,
+                    flags);
+            Notification.Builder builder = Build.VERSION.SDK_INT >= 26
+                    ? new Notification.Builder(host, channelId)
+                    : new Notification.Builder(host);
+            Notification notification = builder
+                    .setSmallIcon(android.R.drawable
+                            .stat_sys_download_done)
+                    .setContentTitle(ready
+                            ? "Overlay finished"
+                            : "Overlay build failed")
+                    .setContentText(ready
+                            ? packageName + " is ready to launch"
+                            : packageName
+                                    + " could not be patched; tap"
+                                    + " to retry")
+                    .setContentIntent(pending)
+                    .setAutoCancel(true)
+                    .build();
+            nm.notify(4200 + Math.abs(
+                    (userId + ":" + packageName).hashCode() % 1000),
+                    notification);
+        } catch (Throwable t) {
+            Log.w(TAG, "Gate finished notify failed", t);
+        }
+    }
+
+    private static Intent gatePopupIntent(Context host,
+                                          String packageName,
+                                          int userId, String mode) {
+        Intent popup = new Intent();
+        popup.setClassName(host.getPackageName(),
+                host.getPackageName()
+                        + ".view.patch.OverlayGateActivity");
+        popup.putExtra("pkg", packageName);
+        popup.putExtra("userId", userId);
+        popup.putExtra("mode", mode);
+        popup.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                | Intent.FLAG_ACTIVITY_CLEAR_TOP
+                | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        return popup;
+    }
+
+    /** Guest bound without the pre-launch gate: popup + stop it. */
+    private static void blockGuestLaunch(Context context,
+                                         String packageName,
+                                         int userId,
+                                         List<String> report) {
+        report.add("Overlay build not finished: guest launch "
+                + "BLOCKED (no unpatched launch). Build started/"
+                + "running in host; popup shows progress, then "
+                + "Launch now when finished.");
+        try {
+            Context host = top.niunaijun.blackbox.BlackBoxCore
+                    .getContext();
+            if (host == null) host = context;
+            if (host != null) {
+                host.startActivity(gatePopupIntent(host,
+                        packageName, userId, "building"));
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "Gate popup start failed", t);
+        }
+        finish(userId, packageName, report);
+        String process = "";
+        try {
+            process = android.app.Application.getProcessName();
+        } catch (Throwable ignored) {
+        }
+        String hostPkg = "";
+        try {
+            hostPkg = top.niunaijun.blackbox.BlackBoxCore
+                    .getHostPkg();
+        } catch (Throwable ignored) {
+        }
+        if (process != null && !process.isEmpty()
+                && !process.equals(hostPkg)) {
+            Process.killProcess(Process.myPid());
+        }
+    }
+
     private static void run(ApplicationInfo info,
                             String packageName, int userId,
                             ClassLoader guestClassLoader,
@@ -378,85 +834,12 @@ public final class DexOverlayBuilder {
                         Process.THREAD_PRIORITY_BACKGROUND);
             } catch (Throwable ignored) {
             }
-            List<PatchSteps> patches = new ArrayList<>();
             List<String> loadNotes = new ArrayList<>();
+            List<PatchSteps> patches = loadPatchSteps(script,
+                    packageName, userId, loadNotes);
             int stepCount = 0;
-            for (PatchStore.PatchInfo patchInfo
-                    : PatchStore.list(userId, packageName)) {
-                if (!patchInfo.enabled) continue;
-                LainPatch patch;
-                try {
-                    patch = PatchStore.loadPatch(patchInfo);
-                } catch (Throwable t) {
-                    // One broken patch must not fail the whole
-                    // script / block the other patches.
-                    loadNotes.add("Patch '" + patchInfo.name
-                            + "' skipped: cannot load ("
-                            + t.getMessage() + ")");
-                    continue;
-                }
-                if (patchInfo.repairStatus != null
-                        && !patchInfo.repairStatus.isEmpty()) {
-                    loadNotes.add("Patch '" + patchInfo.name + "': "
-                            + patchInfo.repairStatus);
-                }
-                if (patch.steps.isEmpty()) continue;
-                PatchSteps entry = new PatchSteps();
-                entry.info = patchInfo;
-                entry.steps = patch.steps;
-                entry.parsed = patch;
-                patches.add(entry);
+            for (PatchSteps patch : patches) {
                 stepCount += patch.steps.size();
-            }
-            // Universal patches may declare overlay needs (smali,
-            // added files/assets, manifest, dex). Turn each enabled
-            // one into synthetic steps so the same cache/lock/
-            // timeout/manifest-diff machinery runs them; per-guest
-            // detection in build() applies only needed parts.
-            for (String universalId : EngineScript.universalIds(
-                    script,
-                    PatchStore.enabledUniversalPatches(userId,
-                            packageName),
-                    packageName, userId)) {
-                UniversalPatch.Definition definition =
-                        UniversalPatch.byId(universalId);
-                if (definition == null) {
-                    EngineScript.CustomUniversal custom =
-                            EngineScript.customById(script, universalId);
-                    if (custom != null) definition = custom.definition();
-                }
-                if (definition == null || !definition.hasOverlayNeeds()) {
-                    continue;
-                }
-                PatchSteps entry = new PatchSteps();
-                entry.info = new PatchStore.PatchInfo();
-                entry.info.id = "universal-" + definition.id;
-                entry.info.name = "Universal: " + definition.title;
-                entry.info.enabled = true;
-                entry.universal = definition;
-                entry.steps = definition.overlaySteps();
-                patches.add(entry);
-                stepCount += entry.steps.size();
-            }
-            // Engine-script matchReplace actions become synthetic
-            // overlay steps through the same machinery/cache.
-            List<LainPatch.Step> scriptSteps = EngineScript
-                    .overlaySteps(script, packageName, userId);
-            if (!scriptSteps.isEmpty()) {
-                PatchSteps entry = new PatchSteps();
-                entry.info = new PatchStore.PatchInfo();
-                entry.info.id = "engine-script";
-                entry.info.name = "Engine script";
-                entry.info.enabled = true;
-                try {
-                    entry.info.dir = EngineScript.scriptFile()
-                            .getParentFile();
-                } catch (Throwable ignored) {
-                }
-                entry.steps = scriptSteps;
-                entry.cacheMaterial = "engine-script\n" + script.text;
-                patches.add(entry);
-                stepCount += scriptSteps.size();
             }
             if (patches.isEmpty()) {
                 if (!loadNotes.isEmpty()) {
@@ -470,6 +853,10 @@ public final class DexOverlayBuilder {
                 }
                 return;
             }
+            progressKey = userId + ":" + packageName;
+            progressFile = new File(PatchStore.appDir(userId,
+                    packageName), "overlay-progress.txt");
+            lastProgressFileText = "";
             progressReset("Starting overlay build");
             CANCEL_REQUESTED.set(false);
             BUILDING.set(true);
@@ -501,60 +888,21 @@ public final class DexOverlayBuilder {
             File appDir = PatchStore.appDir(userId, packageName);
             String cacheKey = cacheKey(info, patches);
             File cacheDir = new File(appDir, "overlay-" + cacheKey);
-            // Morphe builds must NEVER run synchronously on the
-            // guest main thread: bindApplication blocks there for
-            // the whole run (90s apply budget), Android ANR-kills
-            // the guest process mid-build (~35s in the HushFeed
-            // v39 log), building.marker survives, the one retry
-            // dies the same way, and every later launch SKIPs.
-            // On a cache miss, launch unpatched this once and
-            // build in a background thread (heavy work still in
-            // the dedicated :patch process, long build budget);
-            // the next launch hits the completed cache. Host
-            // "Build overlay now" (apply=false) is unaffected.
-            boolean hasBundle = false;
-            for (PatchSteps patch : patches) {
-                if (patch.universal == null
-                        && MorpheOverlay.isBundle(patch.info)) {
-                    hasBundle = true;
-                    break;
-                }
-            }
-            if (apply && hasBundle
-                    && !cacheReady(appDir, cacheDir, patches)) {
-                String key = userId + ":" + packageName;
-                boolean spawned = DEFERRED_BUILDS.add(key);
-                if (spawned) {
-                    final ApplicationInfo bgInfo = info;
-                    final Context bgContext = context;
-                    Thread bg = new Thread(() -> {
-                        try {
-                            // Let this launch finish writing its
-                            // log before the build overwrites it.
-                            Thread.sleep(750L);
-                            buildOnly(bgInfo, packageName, userId,
-                                    bgContext);
-                        } catch (Throwable t) {
-                            Log.e(TAG, "Deferred overlay build "
-                                    + "failed for " + packageName, t);
-                        } finally {
-                            DEFERRED_BUILDS.remove(key);
-                        }
-                    }, "lainpatch-deferred-build");
-                    bg.setDaemon(true);
-                    bg.start();
-                }
-                progressFinish("Building overlay in background; "
-                        + "relaunch when done", "skipped");
-                report.add("Overlay build DEFERRED to background: "
-                        + "Morphe bundle cache miss on guest launch; "
-                        + "launching unpatched this once instead of "
-                        + "blocking the guest main thread (ANR kill "
-                        + "mid-build). Background build "
-                        + (spawned ? "started" : "already running")
-                        + "; watch Patch Files log/progress, then "
-                        + "relaunch the app to apply it.");
-                finish(userId, packageName, report);
+            // Launch gate: a cache miss on guest bind must NOT
+            // launch unpatched (old deferred behaviour) and must
+            // NOT build synchronously here either (bindApplication
+            // main thread, ANR kill mid-build). The host pre-launch
+            // gate normally starts the build + popup before the
+            // guest ever binds; this is the bypass path
+            // (service/provider/notification): show the gate popup
+            // (it starts/watches the host build) and stop this
+            // guest process. Host "Build overlay now"
+            // (apply=false) is unaffected.
+            if (apply && !cacheReady(appDir, cacheDir, patches)) {
+                progressFinish("Overlay not finished; launch "
+                        + "blocked", "skipped");
+                blockGuestLaunch(context, packageName, userId,
+                        report);
                 return;
             }
             // Several guest processes (main, :push, ...) plus the UI
@@ -576,6 +924,13 @@ public final class DexOverlayBuilder {
                 } finally {
                     lock.release();
                 }
+            }
+            if (apply && !cacheReady(appDir, cacheDir, patches)) {
+                // Lock/crash/abort path left no finished overlay:
+                // block instead of launching unpatched.
+                blockGuestLaunch(context, packageName, userId,
+                        report);
+                return;
             }
         } catch (Throwable t) {
             if ("building".equals(progressState)) {

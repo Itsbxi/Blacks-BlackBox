@@ -1026,7 +1026,80 @@ public class BlackBoxCore extends ClientConfiguration {
         return BRActivityThread.get().currentActivityThread();
     }
 
+    /** Original launch intent held while the overlay gate popup
+     *  waits, so Launch now opens what the user actually tapped
+     *  (specific activity), not just the launcher entry. */
+    private static final Map<String, Intent> PENDING_GATE_LAUNCHES =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    public static Intent takePendingGateLaunch(String packageName,
+                                               int userId) {
+        return PENDING_GATE_LAUNCHES.remove(userId + ":"
+                + packageName);
+    }
+
     public void startActivity(Intent intent, int userId) {
+        String packageName = intent == null ? null
+                : intent.getComponent() != null
+                        ? intent.getComponent().getPackageName()
+                        : intent.getPackage();
+        if (packageName == null || packageName.isEmpty()
+                || packageName.equals(getHostPkg())) {
+            startActivityUnchecked(intent, userId);
+            return;
+        }
+        // Overlay launch gate, on every host launch path (app
+        // list, shortcut, Patch screen, gallery, redirects):
+        // check off the main thread (patch load + cache key),
+        // launch only when the overlay is finished, otherwise
+        // show the gate popup with progress. The build itself
+        // runs in the host process; completion pops up Launch
+        // now (see DexOverlayBuilder gate).
+        final Intent launchIntent = intent;
+        final String pkg = packageName;
+        Thread gate = new Thread(() -> {
+            String state = "ready";
+            try {
+                ApplicationInfo info = getBPackageManager()
+                        .getApplicationInfo(pkg, 0, userId);
+                if (info != null) {
+                    state = top.niunaijun.blackbox.core.patch
+                            .PatchEngineUpdater.engine(getContext())
+                            .overlayGateState(info, pkg, userId,
+                                    getContext(), true);
+                }
+            } catch (Throwable t) {
+                Slog.w(TAG, "Overlay gate check failed for " + pkg,
+                        t);
+                state = "ready";
+            }
+            if ("ready".equals(state)) {
+                startActivityUnchecked(launchIntent, userId);
+                return;
+            }
+            PENDING_GATE_LAUNCHES.put(userId + ":" + pkg,
+                    launchIntent);
+            try {
+                Intent popup = new Intent();
+                popup.setClassName(getHostPkg(), getHostPkg()
+                        + ".view.patch.OverlayGateActivity");
+                popup.putExtra("pkg", pkg);
+                popup.putExtra("userId", userId);
+                popup.putExtra("mode", "building");
+                popup.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                        | Intent.FLAG_ACTIVITY_CLEAR_TOP
+                        | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                getContext().startActivity(popup);
+            } catch (Throwable t) {
+                Slog.e(TAG, "Overlay gate popup failed for " + pkg,
+                        t);
+            }
+        }, "lainpatch-launch-gate");
+        gate.setDaemon(true);
+        gate.start();
+    }
+
+    private void startActivityUnchecked(Intent intent, int userId) {
         if (mClientConfiguration.isEnableLauncherActivity()) {
             LauncherActivity.launch(intent, userId);
         } else {

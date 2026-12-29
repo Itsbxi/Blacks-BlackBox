@@ -128,15 +128,9 @@ class PatchManagerActivity : BaseActivity() {
      * to the app list first.
      */
     private fun launchApp(button: Button? = null) {
-        if (overlayBuilding) {
-            Toast.makeText(
-                this,
-                "Overlay is still building — wait for it to finish, " +
-                    "then launch.",
-                Toast.LENGTH_LONG
-            ).show()
-            return
-        }
+        // No local guard: BlackBoxCore's launch gate shows the
+        // progress popup and blocks until the overlay finishes,
+        // then offers Launch now.
         button?.isEnabled = false
         lifecycleScope.launch {
             val result = try {

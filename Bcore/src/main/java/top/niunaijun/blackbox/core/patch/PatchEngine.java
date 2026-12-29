@@ -57,6 +57,25 @@ public interface PatchEngine {
 
     Progress progress();
 
+    /**
+     * Launch gate: ready | building | needed | failed. With
+     * startBuild, a cache miss starts the host build (and a
+     * completion popup/notification watcher) and returns
+     * building. Default keeps old downloaded engines launching
+     * as before; bundled v42+ overrides.
+     */
+    default String overlayGateState(ApplicationInfo info,
+                                    String packageName, int userId,
+                                    Context context,
+                                    boolean startBuild) {
+        return "ready";
+    }
+
+    default Progress overlayGateProgress(int userId,
+                                         String packageName) {
+        return progress();
+    }
+
     /** Runtime hooks (universal patches + patch-file rules). */
     void installRuntime(Application application, String packageName,
                         int userId);

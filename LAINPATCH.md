@@ -478,3 +478,25 @@ cached by module fingerprint so retries skip the merge.
   "patch process died" joins the transient-failure list (not cached).
 - Engine v41 invalidates the v40 declarative-fallback cache.
   Needs new APK once (service/proxy/runner are APK-side).
+
+## Overlay launch gate (engine v42)
+- A guest with overlay patches no longer launches unpatched
+  while its overlay builds (replaces the v40 deferred launch).
+  BlackBoxCore.startActivity — app list, shortcut, Patch screen,
+  gallery, redirects — checks the gate off the main thread:
+  cache ready launches normally; cache miss starts the build in
+  the host process and shows OverlayGateActivity ("can't open
+  yet", live 0-100% progress from overlay-progress.txt, Close /
+  Cancel build) instead of launching.
+- When the build finishes the popup switches to "Overlay
+  finished" with Launch now (original tapped intent preserved);
+  if closed, completion reopens the popup (singleTop) and posts
+  a notification as background-start fallback. Failure shows
+  Retry build / Close, never a silent unpatched launch.
+- Bypass paths (guest binds via service/provider/notification
+  with no finished cache) show the same popup and stop the guest
+  process instead of launching unpatched.
+- Engine v42 invalidates v41 caches. Needs new APK once (gate
+  activity + BlackBoxCore interception are APK-side); the new
+  PatchEngine gate methods are default methods so older
+  downloaded engines keep launching as before.

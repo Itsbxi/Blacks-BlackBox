@@ -69,6 +69,24 @@ public final class PatchEngineImpl implements PatchEngine {
     }
 
     @Override
+    public String overlayGateState(ApplicationInfo info,
+                                   String packageName, int userId,
+                                   Context context,
+                                   boolean startBuild) {
+        return DexOverlayBuilder.overlayGateState(info, packageName,
+                userId, context, startBuild);
+    }
+
+    @Override
+    public Progress overlayGateProgress(int userId,
+                                        String packageName) {
+        DexOverlayBuilder.BuildProgress p =
+                DexOverlayBuilder.overlayGateProgress(userId,
+                        packageName);
+        return new Progress(p.percent, p.phase, p.state);
+    }
+
+    @Override
     public void installRuntime(Application application,
                                String packageName, int userId) {
         RuntimePatchEngine.installIfEnabled(application, packageName,

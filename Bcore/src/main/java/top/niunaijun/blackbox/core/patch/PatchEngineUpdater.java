@@ -373,6 +373,22 @@ public final class PatchEngineUpdater {
         }
 
         @Override
+        public String overlayGateState(
+                final ApplicationInfo info,
+                final String packageName, final int userId,
+                final Context ctx, final boolean startBuild) {
+            return guarded(engine -> engine.overlayGateState(info,
+                    packageName, userId, ctx, startBuild));
+        }
+
+        @Override
+        public Progress overlayGateProgress(final int userId,
+                                            final String packageName) {
+            return guarded(engine -> engine.overlayGateProgress(
+                    userId, packageName));
+        }
+
+        @Override
         public void installRuntime(final Application application,
                                    final String packageName,
                                    final int userId) {

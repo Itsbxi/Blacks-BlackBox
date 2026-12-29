@@ -85,6 +85,12 @@
         <activity android:name=".view.toki.TokiActivity" />
         <activity android:name=".view.superuser.SuperuserManagerActivity" />
         <activity android:name=".view.patch.PatchManagerActivity" />
+        <activity
+            android:name=".view.patch.OverlayGateActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:launchMode="singleTop"
+            android:label="Building overlay" />
         <activity android:name=".view.patch.EngineEditorActivity" />
         <activity android:name=".view.patch.DiscoveryActivity" />
         <activity android:name=".view.patch.PatchesManagerActivity" android:exported="false" android:label="Patches Manager" />
