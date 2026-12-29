@@ -74,12 +74,12 @@ class OverlayGateActivity : BaseActivity() {
             else -> "building"
         }
         showDialog()
-        if (state != "ready") {
-            // Blocked launch: audible error cue with the popup.
-            try {
-                LainSounds.play(this, "error")
-            } catch (_: Throwable) {
-            }
+        try {
+            LainSounds.play(
+                this,
+                if (state == "ready") "success" else "error"
+            )
+        } catch (_: Throwable) {
         }
         handler.removeCallbacks(poll)
         if (state == "building") {
@@ -232,13 +232,12 @@ class OverlayGateActivity : BaseActivity() {
                     handler.removeCallbacks(poll)
                     cancelNotification()
                     showDialog()
-                    if (next == "failed") {
-                        try {
-                            LainSounds.play(
-                                this@OverlayGateActivity, "error"
-                            )
-                        } catch (_: Throwable) {
-                        }
+                    try {
+                        LainSounds.play(
+                            this@OverlayGateActivity,
+                            if (next == "ready") "success" else "error"
+                        )
+                    } catch (_: Throwable) {
                     }
                 }
             }
