@@ -118,6 +118,13 @@ class App : Application() {
                 Log.e("App", "Error starting Tor: ${e.message}")
             }
 
+            // Preload UI sounds (tap/toggle now, the rest delayed).
+            try {
+                com.onebitmonochrome.blacksbbox.util.LainSounds.init(this)
+            } catch (e: Exception) {
+                Log.e("App", "Error init sounds: ${e.message}")
+            }
+
             AppManager.doOnCreate(mContext)
         } catch (e: Exception) {
             Log.e("App", "Error in onCreate: ${e.message}")

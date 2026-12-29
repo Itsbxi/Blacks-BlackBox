@@ -432,7 +432,8 @@ class LookFeelActivity : com.onebitmonochrome.blacksbbox.view.base.BaseActivity(
             addOnChangeListener { _, v, fromUser ->
                 sp.edit().putInt("sound_volume", v.toInt()).apply()
                 if (fromUser) com.onebitmonochrome.blacksbbox.util
-                    .LainSounds.play(this@LookFeelActivity, "tap")
+                    .LainSounds.play(this@LookFeelActivity,
+                        "volume_adjust")
             }
         }
         motionCard.addView(soundSlider)
@@ -482,7 +483,13 @@ class LookFeelActivity : com.onebitmonochrome.blacksbbox.view.base.BaseActivity(
                 "IconSunsetAlias"),
             arrayOf<Any>("mint", "Mint",
                 com.onebitmonochrome.blacksbbox.R.mipmap.lainbox_ic_mint,
-                "IconMintAlias")
+                "IconMintAlias"),
+            arrayOf<Any>("box", "Box Girl",
+                com.onebitmonochrome.blacksbbox.R.mipmap.lainbox_ic_box,
+                "IconBoxAlias"),
+            arrayOf<Any>("purple", "Purple Head",
+                com.onebitmonochrome.blacksbbox.R.mipmap.lainbox_ic_purple,
+                "IconPurpleAlias")
         ).forEachIndexed { i, spec ->
             val v = spec[0] as String
             val label = spec[1] as String
@@ -622,7 +629,9 @@ class LookFeelActivity : com.onebitmonochrome.blacksbbox.view.base.BaseActivity(
             "classic" to "IconClassicAlias",
             "midnight" to "IconMidnightAlias",
             "sunset" to "IconSunsetAlias",
-            "mint" to "IconMintAlias")
+            "mint" to "IconMintAlias",
+            "box" to "IconBoxAlias",
+            "purple" to "IconPurpleAlias")
         try {
             val pm = packageManager
             fun component(name: String) = android.content.ComponentName(

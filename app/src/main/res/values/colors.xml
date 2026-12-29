@@ -36,4 +36,6 @@
     <color name="ic_launcher_midnight_bg">#17142E</color>
     <color name="ic_launcher_sunset_bg">#FBE4CD</color>
     <color name="ic_launcher_mint_bg">#CCF0F4</color>
+    <color name="ic_launcher_box_bg">#000000</color>
+    <color name="ic_launcher_purple_bg">#BD9CF2</color>
 </resources>

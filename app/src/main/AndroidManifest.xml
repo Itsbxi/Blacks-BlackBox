@@ -234,6 +234,32 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity-alias>
+        <activity-alias
+            android:name=".view.main.IconBoxAlias"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/lainbox_ic_box"
+            android:label="@string/app_name"
+            android:roundIcon="@mipmap/lainbox_ic_box_round"
+            android:targetActivity=".view.main.WelcomeActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".view.main.IconPurpleAlias"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/lainbox_ic_purple"
+            android:label="@string/app_name"
+            android:roundIcon="@mipmap/lainbox_ic_purple_round"
+            android:targetActivity=".view.main.WelcomeActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
         <activity android:name=".view.files.FileManagerActivity" android:exported="false" android:label="File Manager" />
         <activity android:name=".view.list.ListActivity" />
         <activity android:name=".view.fake.FakeManagerActivity" />

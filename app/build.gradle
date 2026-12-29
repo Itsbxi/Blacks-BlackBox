@@ -119,19 +119,27 @@ tasks.register("copyBlackBoxGuestGalleryApk", Copy) {
 // decoded/resized into PNG resources at build time, so the icon can be
 // updated through text-only tooling.
 def lainboxIconSource = layout.projectDirectory.file("src/main/icon/lainbox-icon.jpg.b64")
+def lainboxIconBoxSource = layout.projectDirectory.file("src/main/icon/lainbox-icon-box.jpg.b64")
+def lainboxIconPurpleSource = layout.projectDirectory.file("src/main/icon/lainbox-icon-purple.jpg.b64")
 def lainboxIconsResDir = layout.buildDirectory.dir("generated/lainboxIcons/res")
 
 tasks.register("generateLainBoxIcons") {
-    inputs.file(lainboxIconSource)
+    inputs.files(lainboxIconSource, lainboxIconBoxSource, lainboxIconPurpleSource)
     outputs.dir(lainboxIconsResDir)
     doLast {
-        def encoded = lainboxIconSource.asFile.text.replaceAll(/\s/, "")
-        def source = ImageIO.read(new ByteArrayInputStream(Base64.decoder.decode(encoded)))
-        if (source == null) {
-            throw new GradleException("Could not decode LainBox Virtual icon source")
+        def decodeIcon = { iconFile ->
+            def encoded = iconFile.asFile.text.replaceAll(/\s/, "")
+            def decoded = ImageIO.read(new ByteArrayInputStream(Base64.decoder.decode(encoded)))
+            if (decoded == null) {
+                throw new GradleException("Could not decode LainBox Virtual icon source: ${iconFile}")
+            }
+            decoded
         }
+        def source = decodeIcon(lainboxIconSource)
+        def boxSource = decodeIcon(lainboxIconBoxSource)
+        def purpleSource = decodeIcon(lainboxIconPurpleSource)
         def resDir = lainboxIconsResDir.get().asFile
-        def writeIcon = { String relativePath, int size, boolean round, int bg = 0 ->
+        def writeIcon = { String relativePath, int size, boolean round, int bg = 0, iconSource = source ->
             def image = new BufferedImage(size, size, BufferedImage.TYPE_INT_ARGB)
             def graphics = image.createGraphics()
             try {
@@ -145,7 +153,7 @@ tasks.register("generateLainBoxIcons") {
                     graphics.setColor(new java.awt.Color(bg, true))
                     graphics.fillRect(0, 0, size, size)
                 }
-                graphics.drawImage(source, 0, 0, size, size, null)
+                graphics.drawImage(iconSource, 0, 0, size, size, null)
             } finally {
                 graphics.dispose()
             }
@@ -156,6 +164,8 @@ tasks.register("generateLainBoxIcons") {
             }
         }
         writeIcon("drawable-nodpi/lainbox_icon_foreground.png", 512, false)
+        writeIcon("drawable-nodpi/lainbox_icon_box_foreground.png", 512, false, 0, boxSource)
+        writeIcon("drawable-nodpi/lainbox_icon_purple_foreground.png", 512, false, 0, purpleSource)
         [
             "mipmap-ldpi"   : 36,
             "mipmap-mdpi"   : 48,
@@ -172,6 +182,10 @@ tasks.register("generateLainBoxIcons") {
             writeIcon("${dir}/lainbox_ic_sunset_round.png", size, true, 0xFFFBE4CD as int)
             writeIcon("${dir}/lainbox_ic_mint.png", size, false, 0xFFCCF0F4 as int)
             writeIcon("${dir}/lainbox_ic_mint_round.png", size, true, 0xFFCCF0F4 as int)
+            writeIcon("${dir}/lainbox_ic_box.png", size, false, 0, boxSource)
+            writeIcon("${dir}/lainbox_ic_box_round.png", size, true, 0, boxSource)
+            writeIcon("${dir}/lainbox_ic_purple.png", size, false, 0, purpleSource)
+            writeIcon("${dir}/lainbox_ic_purple_round.png", size, true, 0, purpleSource)
         }
     }
 }

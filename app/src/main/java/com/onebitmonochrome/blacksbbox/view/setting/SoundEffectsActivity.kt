@@ -136,12 +136,18 @@ class SoundEffectsActivity : BaseActivity() {
                 volLabel.text = "${v.toInt()}% volume"
                 sp.edit().putInt("sound_volume", v.toInt()).apply()
                 if (fromUser) LainSounds.play(
-                    this@SoundEffectsActivity, "tap")
+                    this@SoundEffectsActivity, "volume_adjust",
+                    preview = true)
             }
         }
         volLabel.text = "${slider.value.toInt()}% volume"
         mainCard.addView(slider)
         mainCard.addView(volLabel)
+        mainCard.addView(divider())
+        val quiet = row("☾", "Respect silent mode",
+            "No sounds on silent, vibrate or Do Not Disturb")
+        quiet.addView(pill("sound_respect_silent", true))
+        mainCard.addView(quiet)
         root.addView(mainCard)
 
         root.addView(text("Per action", 15f, LainUi.ACCENT, true).apply {
@@ -156,7 +162,9 @@ class SoundEffectsActivity : BaseActivity() {
             val r = row("♪", label, "Tap row to test")
             r.addView(pill("sound_$key", true))
             r.isClickable = true
-            r.setOnClickListener { LainSounds.play(this, key) }
+            r.setOnClickListener {
+                LainSounds.play(this, key, preview = true)
+            }
             actionsCard.addView(r)
             if (i < LainSounds.ACTIONS.size - 1)
                 actionsCard.addView(divider())
