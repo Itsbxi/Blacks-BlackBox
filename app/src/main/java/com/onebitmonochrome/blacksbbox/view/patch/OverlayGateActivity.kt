@@ -32,17 +32,19 @@ class OverlayGateActivity : BaseActivity() {
     private var messageView: TextView? = null
     private var progressBar: ProgressBar? = null
     private var state: String = "building"
-    private var tick: Int = 0
     private var cachedLabel: String? = null
+    @Volatile private var checking = false
+    private var doneSeenAt = 0L
     private val handler = Handler(Looper.getMainLooper())
     private val poll = object : Runnable {
         override fun run() {
             if (isFinishing || isDestroyed) return
             updateProgress()
-            tick++
-            // Full state check (patch load + cache key) is
-            // heavier than the progress file: every ~3s.
-            if (tick % 4 == 0 && state == "building") checkState()
+            // Poll the real gate state every tick (guarded so
+            // checks never stack): the old every-~3s check plus
+            // ignoring terminal progress left the popup stuck
+            // at "100% · Overlay build complete" (build-148).
+            if (state == "building") checkState()
             handler.postDelayed(this, 750L)
         }
     }
@@ -68,6 +70,7 @@ class OverlayGateActivity : BaseActivity() {
             return
         }
         cancelNotification()
+        doneSeenAt = 0L
         state = when (mode) {
             "finished" -> "ready"
             "failed" -> "failed"
@@ -154,6 +157,7 @@ class OverlayGateActivity : BaseActivity() {
                 progressBar?.visibility = android.view.View.GONE
                 builder.setPositiveButton("Retry build") { _, _ ->
                     state = "building"
+                    doneSeenAt = 0L
                     showDialog()
                     ensureBuild()
                     handler.removeCallbacks(poll)
@@ -182,6 +186,7 @@ class OverlayGateActivity : BaseActivity() {
     }
 
     private fun updateProgress() {
+        if (state != "building") return
         try {
             val progress = PatchEngineUpdater.engine(this)
                 .overlayGateProgress(userId, pkg)
@@ -190,6 +195,41 @@ class OverlayGateActivity : BaseActivity() {
             messageView?.text =
                 "${appLabel()} can't open yet — overlay " +
                     "${progress.percent}% · $phase"
+            // Terminal progress is authoritative: never sit on
+            // "100% · complete" in the building dialog. Confirm
+            // with a state check first; if the gate still says
+            // building after a short grace (stale registration),
+            // switch to finished anyway — Launch now re-runs
+            // the gate, so it can never launch unpatched.
+            when (progress.state) {
+                "done" -> {
+                    if (doneSeenAt == 0L) {
+                        doneSeenAt = System.currentTimeMillis()
+                        checkState()
+                    } else if (System.currentTimeMillis() -
+                        doneSeenAt > 2500L
+                    ) {
+                        transition("ready")
+                    }
+                }
+                "failed", "cancelled" -> checkState()
+                else -> if (progress.percent < 100) doneSeenAt = 0L
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun transition(next: String) {
+        if (isFinishing || isDestroyed || state == next) return
+        state = next
+        handler.removeCallbacks(poll)
+        cancelNotification()
+        showDialog()
+        try {
+            LainSounds.play(
+                this,
+                if (next == "ready") "success" else "error"
+            )
         } catch (_: Throwable) {
         }
     }
@@ -211,6 +251,8 @@ class OverlayGateActivity : BaseActivity() {
     }
 
     private fun checkState() {
+        if (checking || state != "building") return
+        checking = true
         Thread {
             val next = try {
                 val info = BlackBoxCore.getBPackageManager()
@@ -224,22 +266,10 @@ class OverlayGateActivity : BaseActivity() {
             } catch (_: Throwable) {
                 "building"
             }
+            checking = false
             if (next == "needed") ensureBuild()
             if (next == "ready" || next == "failed") {
-                handler.post {
-                    if (isFinishing || isDestroyed) return@post
-                    state = next
-                    handler.removeCallbacks(poll)
-                    cancelNotification()
-                    showDialog()
-                    try {
-                        LainSounds.play(
-                            this@OverlayGateActivity,
-                            if (next == "ready") "success" else "error"
-                        )
-                    } catch (_: Throwable) {
-                    }
-                }
+                handler.post { transition(next) }
             }
         }.apply { isDaemon = true }.start()
     }

@@ -500,3 +500,12 @@ cached by module fingerprint so retries skip the merge.
   activity + BlackBoxCore interception are APK-side); the new
   PatchEngine gate methods are default methods so older
   downloaded engines keep launching as before.
+- Stuck-at-100% fix (build-148 screenshot, still engine v42 so
+  finished caches stay valid): the gate build thread saw its
+  own GATE_BUILDS entry when re-checking state after buildOnly
+  and waited on itself forever. It now identifies itself via a
+  ThreadLocal and falls through to lock/marker checks; progress
+  "done" + done.marker also counts as ready. The popup polls
+  gate state every 750ms (guarded) and treats terminal progress
+  as authoritative, switching to finished + success sound +
+  Launch now instead of sitting on "100% complete".

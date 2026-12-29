@@ -169,6 +169,13 @@ public final class DexOverlayBuilder {
     private static final java.util.Set<String> GATE_WATCHERS =
             java.util.Collections.synchronizedSet(
                     new java.util.HashSet<String>());
+    /** Key whose gate build THIS thread owns. The gate thread
+     *  re-checks state after buildOnly returns; without this it
+     *  saw its own GATE_BUILDS entry, reported "building" to
+     *  itself, and waited on itself forever at 100% complete
+     *  (build-148 Proton screenshot). */
+    private static final ThreadLocal<String> GATE_OWNER =
+            new ThreadLocal<>();
     private static volatile String progressKey = "";
     private static volatile File progressFile;
     private static volatile String lastProgressFileText = "";
@@ -498,6 +505,17 @@ public final class DexOverlayBuilder {
             if (cacheReady(appDir, cacheDir, patches)) {
                 return "ready";
             }
+            // Progress says done and the done marker exists:
+            // ready even if a stale building.marker or a missing
+            // manifest diff makes cacheReady() say no. The
+            // progress file is written after done.marker, so
+            // this cannot fire mid-build; a genuine rebuild
+            // resets progress to "building" first.
+            String[] progress = readProgressFile(appDir);
+            if ("done".equals(progress[0])
+                    && new File(cacheDir, "done.marker").isFile()) {
+                return "ready";
+            }
             boolean building = isGateBuilding(key, appDir, cacheDir);
             if (building) {
                 if (startBuild) watchGateCompletion(info,
@@ -564,7 +582,12 @@ public final class DexOverlayBuilder {
 
     private static boolean isGateBuilding(String key, File appDir,
                                           File cacheDir) {
-        if (GATE_BUILDS.contains(key)) return true;
+        // Our own gate thread asking after buildOnly returned:
+        // its GATE_BUILDS entry is itself, not a live builder.
+        // Fall through to lock/marker checks, which reflect any
+        // other process still building.
+        if (!key.equals(GATE_OWNER.get())
+                && GATE_BUILDS.contains(key)) return true;
         if (BUILDING.get() && key.equals(progressKey)) return true;
         // Another process holds the overlay lock = building.
         try {
@@ -604,6 +627,7 @@ public final class DexOverlayBuilder {
         if (!GATE_BUILDS.add(key)) return;
         Thread thread = new Thread(() -> {
             String terminal = "failed";
+            GATE_OWNER.set(key);
             try {
                 for (int attempt = 0; attempt < 4; attempt++) {
                     buildOnly(info, packageName, userId, context);
@@ -635,6 +659,7 @@ public final class DexOverlayBuilder {
                 Log.e(TAG, "Gate overlay build failed for "
                         + packageName, t);
             } finally {
+                GATE_OWNER.remove();
                 GATE_BUILDS.remove(key);
             }
             notifyGateFinished(context, packageName, userId,
