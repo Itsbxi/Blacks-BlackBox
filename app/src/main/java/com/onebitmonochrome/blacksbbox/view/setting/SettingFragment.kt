@@ -234,6 +234,40 @@ class SettingFragment : PreferenceFragmentCompat() {
                         }
                         child.setPadding(dp(18), dp(14), dp(14), dp(14))
                     }
+                    // Guarantee the switch is present and sized: fixed
+                    // widget frame on the right, switch visible inside it.
+                    // If AndroidX ever fails to inflate the widget, add
+                    // one bound to the preference at this position.
+                    val frame = child.findViewById<android.view.ViewGroup>(android.R.id.widget_frame)
+                    frame?.let { f ->
+                        f.visibility = android.view.View.VISIBLE
+                        f.layoutParams = f.layoutParams.apply {
+                            width = dp(72); height = dp(48) }
+                        var sw = f.findViewById<android.view.View>(android.R.id.switch_widget)
+                        if (sw == null && pos >= 0) {
+                            val pref = (rv.adapter as? androidx.preference.PreferenceGroupAdapter)
+                                ?.getItem(pos) as? SwitchPreferenceCompat
+                            if (pref != null) {
+                                val created = androidx.appcompat.widget.SwitchCompat(ctx).apply {
+                                    id = android.R.id.switch_widget
+                                    isChecked = pref.isChecked
+                                    isClickable = false
+                                    isFocusable = false
+                                }
+                                f.addView(created, android.widget.FrameLayout.LayoutParams(
+                                    dp(64), dp(40), android.view.Gravity.CENTER))
+                                sw = created
+                            }
+                        }
+                        sw?.let { w ->
+                            w.visibility = android.view.View.VISIBLE
+                            w.alpha = 1f
+                            w.minimumWidth = dp(64)
+                            w.minimumHeight = dp(40)
+                            w.layoutParams = w.layoutParams.apply {
+                                width = dp(64); height = dp(40) }
+                        }
+                    }
                     ui.styleXmlTree(ctx, child)
                     } catch (_: Throwable) {}
                 }

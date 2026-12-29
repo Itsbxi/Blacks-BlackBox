@@ -371,8 +371,15 @@
         <item name="android:colorAccent">#B23C78</item>
         <item name="colorControlActivated">#B23C78</item>
     </style>
+    <!-- switchPreferenceCompatStyle must point at a STYLE, not a
+         layout: pointing it at @layout/... left widgetLayout unset,
+         so AndroidX never inflated the switch widget at all. -->
+    <style name="Preference.BlackBox.SwitchPreferenceCompat" parent="@style/Preference.SwitchPreferenceCompat.Material">
+        <item name="android:layout">@layout/preference_lain_switch</item>
+        <item name="widgetLayout">@layout/preference_widget_switch_compat</item>
+    </style>
     <style name="PreferenceThemeOverlay.BlackBox" parent="@style/PreferenceThemeOverlay">
-        <item name="switchPreferenceCompatStyle">@layout/preference_widget_switch_compat</item>
+        <item name="switchPreferenceCompatStyle">@style/Preference.BlackBox.SwitchPreferenceCompat</item>
         <item name="android:textColorPrimary">?attr/colorOnSurface</item>
         <item name="android:textColorSecondary">?attr/colorOnSurfaceVariant</item>
         <item name="android:colorAccent">?attr/colorPrimary</item>

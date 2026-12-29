@@ -14,19 +14,27 @@
 
 
         <SwitchPreferenceCompat
+                app:layout="@layout/preference_lain_switch"
+                app:widgetLayout="@layout/preference_widget_switch_compat"
                 app:key="root_hide"
                 app:title="@string/hide_root" />
 
         <SwitchPreferenceCompat
+                app:layout="@layout/preference_lain_switch"
+                app:widgetLayout="@layout/preference_widget_switch_compat"
                 app:key="daemon_enable"
                 app:title="@string/daemon_enable" />
 
         <SwitchPreferenceCompat
+                app:layout="@layout/preference_lain_switch"
+                app:widgetLayout="@layout/preference_widget_switch_compat"
                 app:key="use_vpn_network"
                 app:title="@string/use_vpn_network"
                 app:summary="@string/use_vpn_network_summary" />
 
         <SwitchPreferenceCompat
+                app:layout="@layout/preference_lain_switch"
+                app:widgetLayout="@layout/preference_widget_switch_compat"
                 app:key="disable_flag_secure"
                 app:title="@string/disable_flag_secure"
                 app:summary="@string/disable_flag_secure_summary" />
@@ -38,12 +46,16 @@
                 android:summary="Theme, shapes, motion and density" />
 
         <SwitchPreferenceCompat
+                app:layout="@layout/preference_lain_switch"
+                app:widgetLayout="@layout/preference_widget_switch_compat"
                 app:key="host_signing_fallback"
                 app:title="@string/host_signing_fallback_title"
                 app:summary="@string/host_signing_fallback_summary"
                 app:defaultValue="false" />
 
         <SwitchPreferenceCompat
+                app:layout="@layout/preference_lain_switch"
+                app:widgetLayout="@layout/preference_widget_switch_compat"
                 app:key="freeze_app_instantly"
                 app:title="@string/freeze_app_instantly_title"
                 app:summary="@string/freeze_app_instantly_summary"

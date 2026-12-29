@@ -3,10 +3,10 @@
     android:id="@+android:id/switch_widget"
     android:layout_width="64dp"
     android:layout_height="40dp"
+    android:layout_gravity="center"
     android:minWidth="64dp"
     android:minHeight="40dp"
-    android:paddingStart="6dp"
-    android:paddingEnd="6dp"
+    android:visibility="visible"
     android:showText="false"
     android:track="@drawable/lain_switch_track"
     android:thumb="@drawable/lain_switch_thumb" />
