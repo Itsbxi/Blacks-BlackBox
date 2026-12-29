@@ -1,12 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <selector xmlns:android="http://schemas.android.com/apk/res/android">
-    <item android:state_enabled="false"><shape android:shape="rectangle">
-        <corners android:radius="16dp"/><size android:width="52dp" android:height="32dp"/>
-        <solid android:color="@color/outline_variant"/></shape></item>
     <item android:state_checked="true"><shape android:shape="rectangle">
         <corners android:radius="16dp"/><size android:width="52dp" android:height="32dp"/>
-        <solid android:color="@color/primary"/></shape></item>
+        <stroke android:width="2dp" android:color="#BEB6E6"/>
+        <solid android:color="#6C66E8"/></shape></item>
     <item><shape android:shape="rectangle">
         <corners android:radius="16dp"/><size android:width="52dp" android:height="32dp"/>
-        <solid android:color="@color/surface_variant"/></shape></item>
+        <stroke android:width="2dp" android:color="#BEB6E6"/>
+        <solid android:color="#5A5570"/></shape></item>
 </selector>

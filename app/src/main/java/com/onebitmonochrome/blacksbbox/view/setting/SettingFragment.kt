@@ -209,6 +209,36 @@ class SettingFragment : PreferenceFragmentCompat() {
             listWrap.addView(it, android.widget.LinearLayout.LayoutParams(
                 android.view.ViewGroup.LayoutParams.MATCH_PARENT,0,1f)) }
         list?.let { ui.styleXmlTree(ctx, it) }
+        // Pastel card rows + visible switches in the full list.
+        listView?.let { rv ->
+            rv.setPadding(dp(4), dp(4), dp(4), dp(24))
+            rv.clipToPadding = false
+            rv.addOnChildAttachStateChangeListener(object :
+                androidx.recyclerview.widget.RecyclerView.OnChildAttachStateChangeListener {
+                override fun onChildViewAttachedToWindow(child: android.view.View) {
+                    val pos = rv.getChildAdapterPosition(child)
+                    val title = child.findViewById<android.widget.TextView>(android.R.id.title)
+                    val summary = child.findViewById<android.widget.TextView>(android.R.id.summary)
+                    val isCategory = summary == null &&
+                        child.findViewById<android.view.View>(android.R.id.widget_frame) == null
+                    if (isCategory) {
+                        child.background = null
+                        title?.setTextColor(ui.ACCENT)
+                    } else {
+                        child.background = ui.blobCard(ctx, if (pos >= 0) pos else 0)
+                        title?.setTextColor(ui.TEXT)
+                        summary?.setTextColor(ui.MUTED)
+                        (child.layoutParams as? android.view.ViewGroup.MarginLayoutParams)?.let { lp ->
+                            lp.setMargins(dp(12), dp(6), dp(12), dp(6))
+                            child.layoutParams = lp
+                        }
+                        child.setPadding(dp(18), dp(14), dp(14), dp(14))
+                    }
+                    ui.styleXmlTree(ctx, child)
+                }
+                override fun onChildViewDetachedFromWindow(child: android.view.View) {}
+            })
+        }
         showList = {
             scroll.visibility=android.view.View.GONE
             listWrap.visibility=android.view.View.VISIBLE
@@ -222,6 +252,16 @@ class SettingFragment : PreferenceFragmentCompat() {
 
     override fun onCreatePreferences(savedInstanceState: Bundle?, rootKey: String?) {
         setPreferencesFromResource(R.xml.setting, rootKey)
+        // Colored squircle icon badge on every row.
+        run {
+            val ui = com.onebitmonochrome.blacksbbox.view.patch.LainUi
+            val keys = listOf("gms_manager","root_hide","daemon_enable","use_vpn_network",
+                "disable_flag_secure","look_feel","host_signing_fallback",
+                "freeze_app_instantly","send_logs","about_owner")
+            keys.forEachIndexed { i, k ->
+                findPreference<Preference>(k)?.icon = ui.badge(requireContext(), i)
+            }
+        }
 
         initGms()
 

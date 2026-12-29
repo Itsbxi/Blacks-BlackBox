@@ -234,12 +234,13 @@ object LainUi {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(ctx, 20).toFloat()
                 setSize(dp(ctx, 52), dp(ctx, 32))
+                setStroke(dp(ctx, 2), if (dark) Color.rgb(190,182,230) else STROKE)
             }
             fun thumb(checked: Boolean) = object : android.graphics.drawable.Drawable() {
                 private val p = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
                 override fun draw(c: android.graphics.Canvas) {
                     val b = bounds
-                    p.color = if (checked) Color.WHITE else Color.rgb(120,118,135)
+                    p.color = Color.WHITE
                     p.style = android.graphics.Paint.Style.FILL
                     c.drawCircle(b.exactCenterX(), b.exactCenterY(),
                         kotlin.math.min(b.width(), b.height()) / 2f - 2f, p)
@@ -252,8 +253,8 @@ object LainUi {
                         c.drawLine(cx - r * 0.38f, cy, cx - r * 0.08f, cy + r * 0.34f, p)
                         c.drawLine(cx - r * 0.08f, cy + r * 0.34f, cx + r * 0.42f, cy - r * 0.36f, p)
                     } else {
-                        // Orion off thumb: white X on gray.
-                        p.color = Color.WHITE
+                        // Off thumb: dark X on white, visible on OLED too.
+                        p.color = Color.rgb(90,85,112)
                         p.style = android.graphics.Paint.Style.STROKE
                         p.strokeWidth = 3f; p.strokeCap = android.graphics.Paint.Cap.ROUND
                         val cx = b.exactCenterX(); val cy = b.exactCenterY()
@@ -272,7 +273,7 @@ object LainUi {
             val trackD = android.graphics.drawable.StateListDrawable().apply {
                 addState(intArrayOf(android.R.attr.state_checked),
                     pill(intArrayOf(BLUE, BLUE)))
-                addState(intArrayOf(), pill(intArrayOf(CARD_INNER, CARD_INNER)))
+                addState(intArrayOf(), pill(intArrayOf(if (dark) Color.rgb(90,85,112) else CARD_INNER, if (dark) Color.rgb(90,85,112) else CARD_INNER)))
             }
             val thumbD = android.graphics.drawable.StateListDrawable().apply {
                 addState(intArrayOf(android.R.attr.state_checked), thumb(true))
@@ -288,6 +289,12 @@ object LainUi {
                 is SwitchCompat -> { view.thumbTintList = null; view.trackTintList = null }
                 is Switch -> { view.thumbTintList = null; view.trackTintList = null }
             }
+            view.visibility = View.VISIBLE
+            view.alpha = 1f
+            view.minimumWidth = dp(ctx, 64)
+            view.minimumHeight = dp(ctx, 40)
+            view.setPadding(dp(ctx, 6), dp(ctx, 4), dp(ctx, 6), dp(ctx, 4))
+            view.requestLayout()
             view.setOnTouchListener { v, e ->
                 if (e.actionMasked == android.view.MotionEvent.ACTION_DOWN)
                     v.animate().scaleX(1.08f).scaleY(1.08f)
