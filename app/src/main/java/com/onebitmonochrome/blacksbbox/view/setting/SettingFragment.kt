@@ -215,7 +215,7 @@ class SettingFragment : PreferenceFragmentCompat() {
             rv.clipToPadding = false
             rv.addOnChildAttachStateChangeListener(object :
                 androidx.recyclerview.widget.RecyclerView.OnChildAttachStateChangeListener {
-                override fun onChildViewAttachedToWindow(child: android.view.View) {
+                override fun onChildViewAttachedToWindow(child: android.view.View) { try {
                     val pos = rv.getChildAdapterPosition(child)
                     val title = child.findViewById<android.widget.TextView>(android.R.id.title)
                     val summary = child.findViewById<android.widget.TextView>(android.R.id.summary)
@@ -235,6 +235,7 @@ class SettingFragment : PreferenceFragmentCompat() {
                         child.setPadding(dp(18), dp(14), dp(14), dp(14))
                     }
                     ui.styleXmlTree(ctx, child)
+                    } catch (_: Throwable) {}
                 }
                 override fun onChildViewDetachedFromWindow(child: android.view.View) {}
             })
@@ -259,7 +260,7 @@ class SettingFragment : PreferenceFragmentCompat() {
                 "disable_flag_secure","look_feel","host_signing_fallback",
                 "freeze_app_instantly","send_logs","about_owner")
             keys.forEachIndexed { i, k ->
-                findPreference<Preference>(k)?.icon = ui.badge(requireContext(), i)
+                try { findPreference<Preference>(k)?.icon = ui.badge(requireContext(), i) } catch (_: Throwable) {}
             }
         }
 

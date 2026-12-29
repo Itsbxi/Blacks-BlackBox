@@ -191,7 +191,7 @@ object LainUi {
         val cols = if (dark) darkC else light
         val i = ((seed % cols.size) + cols.size) % cols.size
         return com.onebitmonochrome.blacksbbox.view.ui.SquircleDrawable(
-            cols[i], intArrayOf(7,4,9,5,7,4)[i],
+            cols[i], intArrayOf(7,4,9,5,7,4,8)[i % 7],
             animated && prefBool(context, "smooth_motion", true) &&
                 !prefBool(context, "disable_animations", false))
     }
@@ -516,6 +516,9 @@ object LainUi {
      * rows (preference, superuser, modules, apps) are covered too.
      */
     fun styleXmlTree(context: Context, view: View) {
+        try { styleXmlTreeInner(context, view) } catch (_: Throwable) {}
+    }
+    private fun styleXmlTreeInner(context: Context, view: View) {
         apply(context)
         when (view) {
             is CompoundButton -> styleOption(view)
